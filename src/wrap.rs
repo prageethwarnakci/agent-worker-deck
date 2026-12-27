@@ -3019,7 +3019,7 @@ pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
 /// A platform that is neither Unix nor Windows has no wrapper runtime.
 #[cfg(not(any(unix, windows)))]
 pub fn run_wrap(_agent_override: Option<&str>, _command: &[String]) -> ExitCode {
-    eprintln!("Error: `dot-agent-deck wrap` is not supported on this platform yet.");
+    eprintln!("Error: `agent-worker-deck wrap` is not supported on this platform yet.");
     ExitCode::FAILURE
 }
 
@@ -3101,7 +3101,7 @@ fn start_session(
 pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
     let Some((program, args)) = command.split_first() else {
         eprintln!(
-            "Error: `wrap` requires a command after `--`, e.g. `dot-agent-deck wrap -- codex`."
+            "Error: `wrap` requires a command after `--`, e.g. `agent-worker-deck wrap -- codex`."
         );
         return ExitCode::FAILURE;
     };

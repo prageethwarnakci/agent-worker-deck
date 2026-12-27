@@ -936,7 +936,7 @@ pub const DISMISS_ALL_NEEDS_YES: &str = "Refused: there is no terminal to confir
 /// The person answered no to dismissing every item.
 pub const NOTHING_DISMISSED: &str = "Nothing was dismissed.";
 /// The running daemon does not advertise interrupted work.
-pub const UNSUPPORTED: &str = "The running deck daemon does not support interrupted work. Stop it with `dot-agent-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
+pub const UNSUPPORTED: &str = "The running deck daemon does not support interrupted work. Stop it with `agent-worker-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
 /// No daemon answered.
 pub const NO_DAEMON: &str = "No deck daemon is running.";
 /// Before the error of a request the daemon did not answer.
@@ -1024,13 +1024,15 @@ pub fn more_reports_sentence(count: usize, id: &str) -> String {
     } else {
         format!("{count} more reports are kept")
     };
-    format!("{lead}; read one with `dot-agent-deck interrupted show {id} --report <report id>`.")
+    format!("{lead}; read one with `agent-worker-deck interrupted show {id} --report <report id>`.")
 }
 
 /// How to list an item's kept reports from the `next`-th on: `dot-agent-deck
 /// interrupted show <id> --reports-from <next>`.
 pub fn next_reports_sentence(id: &str, next: usize) -> String {
-    format!("List the next ones with `dot-agent-deck interrupted show {id} --reports-from {next}`.")
+    format!(
+        "List the next ones with `agent-worker-deck interrupted show {id} --reports-from {next}`."
+    )
 }
 
 /// Which of an item's `total` kept reports a page holds, counted from one.
@@ -1106,7 +1108,7 @@ pub fn bodies_omitted_sentence(count: usize, id: &str) -> String {
     } else {
         format!("{count} reports are not shown here, to keep the answer small")
     };
-    format!("{lead}; read one with `dot-agent-deck interrupted show {id} --report <report id>`.")
+    format!("{lead}; read one with `agent-worker-deck interrupted show {id} --report <report id>`.")
 }
 
 /// An item's progress on one line: its attempts, the roles they ran as, and
@@ -1490,7 +1492,7 @@ pub const START_OVER_NEEDS_YES: &str =
 /// question was replaced before the confirmed action reached it.
 pub const RESTORE_DAEMON_REPLACED: &str = "Refused: the deck daemon was restarted or replaced while you were answering, so nothing was started. Ask again.";
 /// The running daemon does not advertise the restore verbs.
-pub const RESTORE_UNSUPPORTED: &str = "The running deck daemon does not support restoring agents. Stop it with `dot-agent-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
+pub const RESTORE_UNSUPPORTED: &str = "The running deck daemon does not support restoring agents. Stop it with `agent-worker-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
 /// PR #2497 review: restore asked for an item that lists no agent. The TUI
 /// offers neither `s` nor its hint for such an item; the desktop's Interrupted
 /// work view answers with this.
@@ -2094,7 +2096,7 @@ pub fn send_saved_task_key_hint(key: &str) -> String {
 /// sends agent `agent`'s held saved task. `agent` must be an id
 /// [`is_command_agent_id`] accepts; [`saved_task_command_sentence`] checks.
 pub fn send_saved_task_command_hint(agent: &str) -> String {
-    format!("Run `dot-agent-deck send-saved-task {agent}` to send it.")
+    format!("Run `agent-worker-deck send-saved-task {agent}` to send it.")
 }
 /// What the CLI says of a held saved task when it cannot name the new agent
 /// in a command: the daemon named no new agent, or named it with an id the

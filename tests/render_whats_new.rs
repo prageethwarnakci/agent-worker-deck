@@ -134,7 +134,7 @@ fn whats_new_list_001_groups_releases_with_removals_first() {
     );
 
     assert_eq!(
-        screen.matches("Docs: dot-agent-deck docs ").count(),
+        screen.matches("Docs: agent-worker-deck docs ").count(),
         5,
         "every item shows its docs command:\n{screen}"
     );
@@ -251,7 +251,7 @@ fn whats_new_ask_004_the_form_shows_only_the_command() {
         screen.contains("Ask your agent about what's new")
             && flat(&screen).contains(
                 "Starts an agent to explain everything in this What's new list. If it asks, trust \
-                 its folder and let it run `dot-agent-deck docs`."
+                 its folder and let it run `agent-worker-deck docs`."
             ),
         "the title and the lines below it say what the form is for and may ask:\n{screen}"
     );

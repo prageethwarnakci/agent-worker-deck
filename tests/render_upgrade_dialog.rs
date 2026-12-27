@@ -372,7 +372,7 @@ fn upgrade_dialog_003_show_command_plan_offers_only_close() {
         for step in [
             "Installed with Scoop",
             "Quit the TUI, then stop the daemon, which also stops its agents:",
-            "dot-agent-deck daemon stop",
+            "agent-worker-deck daemon stop",
             if global {
                 "Then upgrade it in a terminal opened with Run as administrator:"
             } else {

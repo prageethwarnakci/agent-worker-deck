@@ -124,7 +124,7 @@ pub(super) fn run_wrap(agent_override: Option<&str>, command: &[String]) -> Exit
 fn run(agent_override: Option<&str>, command: &[String]) -> i32 {
     let Some((program, args)) = command.split_first() else {
         eprintln!(
-            "Error: `wrap` requires a command after `--`, e.g. `dot-agent-deck wrap -- codex`."
+            "Error: `wrap` requires a command after `--`, e.g. `agent-worker-deck wrap -- codex`."
         );
         return 1;
     };

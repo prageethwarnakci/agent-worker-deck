@@ -531,7 +531,7 @@ fn remote_connect_004_partial_upgrade_connects_to_the_upgraded_homebrew_binary()
     assert!(
         text.contains("reinstalling the hooks failed")
             && text.contains(&format!(
-                "Run `dot-agent-deck remote upgrade {DECK}` again to finish."
+                "Run `agent-worker-deck remote upgrade {DECK}` again to finish."
             )),
         "connect must still report the incomplete upgrade: {text}"
     );

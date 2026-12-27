@@ -118,15 +118,15 @@ What's new in DOT Deck (dot-agent-deck) since v1.0.0
 
 v2.0.0
   Removed
-  - The tiled layout is removed.  Instead: Zoom the focused pane with z.  (docs: dot-agent-deck docs keyboard-shortcuts)
-  - The legacy session file is no longer read.  (docs: dot-agent-deck docs session-management)
+  - The tiled layout is removed.  Instead: Zoom the focused pane with z.  (docs: agent-worker-deck docs keyboard-shortcuts)
+  - The legacy session file is no longer read.  (docs: agent-worker-deck docs session-management)
   New and changed
-  - Agents can be renamed from their dashboard card.  (docs: dot-agent-deck docs session-management)
-  - The orchestration sidebar shows each role's model.  (docs: dot-agent-deck docs orchestration)
+  - Agents can be renamed from their dashboard card.  (docs: agent-worker-deck docs session-management)
+  - The orchestration sidebar shows each role's model.  (docs: agent-worker-deck docs orchestration)
 
 v1.5.0
   New and changed
-  - Schedules can run on a cron expression.  (docs: dot-agent-deck docs scheduled-tasks)";
+  - Schedules can run on a cron expression.  (docs: agent-worker-deck docs scheduled-tasks)";
     assert_eq!(
         stdout(&output).trim_end(),
         expected,
@@ -476,7 +476,7 @@ fn whats_new_006_the_embedded_entries_are_listed() {
         output_text(&output)
     );
     assert!(
-        text.contains("dot-agent-deck docs desktop/settings"),
+        text.contains("agent-worker-deck docs desktop/settings"),
         "the removal names its docs page; {}",
         output_text(&output)
     );

@@ -1705,11 +1705,11 @@ fn fleet_view_request_001_only_target_dispatcher_is_asked_and_requests_dedupe() 
     assert_eq!(message["bind_agent"], dispatcher.agent);
     let text = message_body(message);
     assert!(
-        text.contains("dot-agent-deck fleet catalog"),
+        text.contains("agent-worker-deck fleet catalog"),
         "request: {text}"
     );
     assert!(
-        text.contains("dot-agent-deck fleet send"),
+        text.contains("agent-worker-deck fleet send"),
         "request: {text}"
     );
     assert!(

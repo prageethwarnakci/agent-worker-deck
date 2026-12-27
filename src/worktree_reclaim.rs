@@ -878,7 +878,7 @@ pub fn format_reclaim_human(outcome: &ReclaimOutcome) -> String {
         for r in &outcome.pending {
             out.push_str(&format!("  - {}\n", display_path(&r.path)));
         }
-        out.push_str("Run `dot-agent-deck worktree reclaim --yes` to remove them.\n\n");
+        out.push_str("Run `agent-worker-deck worktree reclaim --yes` to remove them.\n\n");
     }
 
     if !outcome.removed.is_empty() {

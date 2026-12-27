@@ -33,7 +33,7 @@ export const STOP_REFUSED_TITLE = "Stop refused";
  * `--force`, the TUI's `STOP_ANYWAY_HINT` in `src/daemon_stop.rs`. Neither
  * client offers an in-app force.
  */
-export const STOP_ANYWAY_HINT = "To stop anyway, run: dot-agent-deck daemon stop --force";
+export const STOP_ANYWAY_HINT = "To stop anyway, run: agent-worker-deck daemon stop --force";
 
 /** Where a Stop daemon confirmation says the daemon runs: this machine, or the deck's name. */
 function where(connection: ConnectionView): string {

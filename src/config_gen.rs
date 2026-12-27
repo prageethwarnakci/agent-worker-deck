@@ -644,9 +644,6 @@ fn fill(text: &str, dir: &str, roles: &str) -> String {
         if let Some(after) = tail.strip_prefix("{dir}") {
             out.push_str(dir);
             rest = after;
-        } else if let Some(after) = tail.strip_prefix("{bin}") {
-            out.push_str(&crate::platform::paths::binary_name());
-            rest = after;
         } else if let Some(after) = tail.strip_prefix("{roles}") {
             out.push_str(roles);
             rest = after;
@@ -894,6 +891,19 @@ mod tests {
         assert!(!prompt.contains("{dir}"));
     }
 
+    /// The request names the program by its bare installed name, because the
+    /// agent copies it into a file that is committed: the running binary's
+    /// path must not reach it.
+    #[test]
+    fn the_request_names_the_installed_binary_and_never_the_running_path() {
+        let dir = "/nonexistent/project";
+        let request = config_gen_prompt_for(dir, &ExistingConfig::Absent);
+        assert!(request.contains("agent-worker-deck delegate --to <role>"));
+        assert!(request.contains("`agent-worker-deck work-done`"));
+        assert!(!request.contains(&crate::platform::paths::binary_name()));
+        assert!(!request.contains("{bin}"));
+    }
+
     #[test]
     fn prompt_existing_config_is_read_and_updated_only_after_approval() {
         let directory = tempfile::tempdir().unwrap();
@@ -904,7 +914,6 @@ mod tests {
             CONFIG_GEN_PROMPT_TEMPLATE
                 .replace("{dir}", cwd)
                 .replace("{roles}", &render_roles_section(role_library()))
-                .replace("{bin}", &crate::platform::paths::binary_name())
         );
         let path = directory.path().join(".dot-agent-deck.toml");
         std::fs::create_dir(&path).unwrap();
@@ -1024,7 +1033,6 @@ mod tests {
             CONFIG_GEN_PROMPT_TEMPLATE
                 .replace("{dir}", dir)
                 .replace("{roles}", &render_roles_section(role_library()))
-                .replace("{bin}", &crate::platform::paths::binary_name())
         );
     }
 
@@ -1771,8 +1779,7 @@ mod tests {
             config_gen_prompt_for(dir, &ExistingConfig::Absent),
             CONFIG_GEN_PROMPT_TEMPLATE
                 .replace("{dir}", dir)
-                .replace("{roles}", &render_roles_section(role_library()))
-                .replace("{bin}", &crate::platform::paths::binary_name()),
+                .replace("{roles}", &render_roles_section(role_library())),
             "the Absent request is today's, byte for byte"
         );
     }

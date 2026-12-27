@@ -1128,7 +1128,7 @@ pub(crate) fn stop_daemon_reason(endpoint: &Endpoint, wire_stop: bool) -> Option
         return None;
     }
     Some(
-        "This daemon is too old to be stopped from this app. Stop it from a terminal on its machine with `dot-agent-deck daemon stop`, or upgrade it."
+        "This daemon is too old to be stopped from this app. Stop it from a terminal on its machine with `agent-worker-deck daemon stop`, or upgrade it."
             .to_string(),
     )
 }
@@ -6758,7 +6758,7 @@ mod tests {
         assert_eq!(stop_daemon_reason(&local, true), None);
         assert_eq!(stop_daemon_reason(&remote, true), None);
         let reason = stop_daemon_reason(&remote, false).expect("an older remote deck says why");
-        assert!(reason.contains("dot-agent-deck daemon stop"), "{reason}");
+        assert!(reason.contains("agent-worker-deck daemon stop"), "{reason}");
 
         let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
         hello.capabilities = Some(vec![

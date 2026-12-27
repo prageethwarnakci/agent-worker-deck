@@ -718,7 +718,7 @@ pub fn run_setup(pi_present: bool, target_dir: &Path) -> std::io::Result<SetupRe
             success: false,
             message: format!(
                 "pi is not installed or not on PATH — cannot enable the orchestrator extension.\n\
-                 Install pi, then re-run `dot-agent-deck orchestrator setup`:\n\
+                 Install pi, then re-run `agent-worker-deck orchestrator setup`:\n\
                  {PI_INSTALL_HINT}"
             ),
             written: Vec::new(),

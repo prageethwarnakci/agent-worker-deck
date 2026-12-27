@@ -503,7 +503,7 @@ fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent(
             panic!("the seed, the agent's first inbox message, names {text:?} in the list's order: {first}")
         });
         after += at;
-        let docs = format!("dot-agent-deck docs {page}");
+        let docs = format!("agent-worker-deck docs {page}");
         assert!(first.contains(&docs), "the seed asks for `{docs}`: {first}");
     }
     assert!(

@@ -455,7 +455,7 @@ fn remote_test_006_a_windows_host_is_reached_over_proxy_stdio() {
     let text = output_text(&output);
     assert_eq!(output.status.code(), Some(0), "{text}");
     assert!(text.contains("remote test sandbox: Reachable"), "{text}");
-    assert!(text.contains("dot-agent-deck connect sandbox"), "{text}");
+    assert!(text.contains("agent-worker-deck connect sandbox"), "{text}");
     assert!(
         text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
         "{text}"
@@ -493,7 +493,7 @@ fn remote_test_007_an_older_remote_deck_is_told_to_upgrade() {
         "{text}"
     );
     assert!(
-        text.contains("Run: dot-agent-deck remote upgrade sandbox"),
+        text.contains("Run: agent-worker-deck remote upgrade sandbox"),
         "{text}"
     );
     fixture.assert_proxy_stdio_transport(&text);
@@ -994,8 +994,8 @@ fn remote_test_017_a_missing_default_deck_is_reported_as_not_started_not_as_refu
             "{case}: the output does not say to install the deck with Scoop\n{text}"
         );
         assert!(
-            text.contains("dot-agent-deck remote add"),
-            "{case}: the output does not say to run `dot-agent-deck remote add` again\n{text}"
+            text.contains("agent-worker-deck remote add"),
+            "{case}: the output does not say to run `agent-worker-deck remote add` again\n{text}"
         );
         fixture.assert_ssh_reaped();
     }

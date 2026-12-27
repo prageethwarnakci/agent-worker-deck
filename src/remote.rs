@@ -2325,7 +2325,7 @@ pub struct AddOptions {
 #[derive(Debug, Error)]
 pub enum RemoteAddError {
     #[error(
-        "A remote named '{name}' already exists. Use `dot-agent-deck remote remove {name}` first or pick a different name."
+        "A remote named '{name}' already exists. Use `agent-worker-deck remote remove {name}` first or pick a different name."
     )]
     DuplicateName { name: String },
     #[error("Invalid remote name: {0}.")]
@@ -2420,7 +2420,7 @@ pub enum RemoteAddError {
     /// PRD #164: `remote upgrade` on a Windows host, which it cannot install
     /// onto.
     #[error(
-        "The remote is Windows, and installing or upgrading the deck there waits for Windows releases. Upgrade it on the host yourself, then run `dot-agent-deck remote test {name}`."
+        "The remote is Windows, and installing or upgrading the deck there waits for Windows releases. Upgrade it on the host yourself, then run `agent-worker-deck remote test {name}`."
     )]
     WindowsUpgradeUnavailable { name: String },
     #[error(transparent)]
@@ -3001,7 +3001,7 @@ fn install_or_upgrade(
         let next = if run_brew_upgrade {
             "Homebrew installs its tap's latest release and cannot install a chosen one"
         } else {
-            "Run `dot-agent-deck remote upgrade` to upgrade it through Homebrew"
+            "Run `agent-worker-deck remote upgrade` to upgrade it through Homebrew"
         };
         let _ = writeln!(
             out,
@@ -3261,7 +3261,7 @@ fn add_windows(
     let entry = crate::deck_list::add(remotes_path, entry)?;
     let _ = writeln!(
         out,
-        "Added remote '{}' (ssh: {}, version {}, deck at {}). Run `dot-agent-deck connect {}` to attach.",
+        "Added remote '{}' (ssh: {}, version {}, deck at {}). Run `agent-worker-deck connect {}` to attach.",
         opts.name,
         opts.target,
         entry.version,
@@ -3419,7 +3419,7 @@ pub fn add_reporting_to(
     //    leaves unsaid.
     let _ = writeln!(
         out,
-        "Added remote '{}' (ssh: {}, version {}, deck at {}). Run `dot-agent-deck connect {}` to attach.",
+        "Added remote '{}' (ssh: {}, version {}, deck at {}). Run `agent-worker-deck connect {}` to attach.",
         opts.name,
         opts.target,
         entry.version,
@@ -3478,7 +3478,7 @@ pub fn list(remotes_path: &Path, out: &mut dyn std::io::Write) -> Result<(), Rem
     if registry.remotes.is_empty() {
         writeln!(
             out,
-            "No remotes configured. Use `dot-agent-deck remote add <name> <host>` to add one."
+            "No remotes configured. Use `agent-worker-deck remote add <name> <host>` to add one."
         )
         .map_err(|source| RemoteConfigError::Io {
             path: remotes_path.display().to_string(),
@@ -3546,7 +3546,7 @@ fn write_table_row(
 #[derive(Debug, Error)]
 pub enum RemoteRemoveError {
     #[error(
-        "No remote named '{name}'. Run `dot-agent-deck remote list` to see configured remotes."
+        "No remote named '{name}'. Run `agent-worker-deck remote list` to see configured remotes."
     )]
     UnknownName { name: String },
     #[error(transparent)]
@@ -3579,7 +3579,7 @@ pub struct UpgradeOptions {
 #[derive(Debug, Error)]
 pub enum RemoteUpgradeError {
     #[error(
-        "No remote named '{name}'. Run `dot-agent-deck remote list` to see configured remotes."
+        "No remote named '{name}'. Run `agent-worker-deck remote list` to see configured remotes."
     )]
     UnknownName { name: String },
     /// The install + version-check pipeline shared with `add` already covers
@@ -3594,7 +3594,7 @@ pub enum RemoteUpgradeError {
     /// another address while the upgrade ran (PRD #1487, Greptile
     /// 4208066970). Nothing is recorded over the row.
     #[error(
-        "the deck list's row for '{name}' was changed to reach a different machine while the upgrade ran, so the result was not recorded over it. Check the row with `dot-agent-deck remote list` and run the upgrade again."
+        "the deck list's row for '{name}' was changed to reach a different machine while the upgrade ran, so the result was not recorded over it. Check the row with `agent-worker-deck remote list` and run the upgrade again."
     )]
     RouteChanged { name: String },
     /// The new build is already in place on the remote, and a step after it —

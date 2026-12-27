@@ -503,9 +503,9 @@ page = "desktop/settings"
             "The old filter syntax is removed.",
             "the search box's filter chips",
             "Fifty-two.",
-            "dot-agent-deck docs dashboard",
-            "dot-agent-deck docs scheduling",
-            "dot-agent-deck docs desktop/settings",
+            "agent-worker-deck docs dashboard",
+            "agent-worker-deck docs scheduling",
+            "agent-worker-deck docs desktop/settings",
         ] {
             assert!(seed.contains(text), "the seed lacks {text:?}:\n{seed}");
         }

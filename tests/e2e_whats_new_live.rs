@@ -246,7 +246,7 @@ fn whats_new_ask_002_a_live_claude_reads_the_items_page_and_answers() {
     for page in [PAGE, REMOVAL_PAGE] {
         assert!(
             common::wait_until(Duration::from_secs(10), || ran_docs(&log, page)),
-            "the agent never ran `dot-agent-deck docs {page}`; the wrapper logged:\n{}\n{}",
+            "the agent never ran `agent-worker-deck docs {page}`; the wrapper logged:\n{}\n{}",
             logged(&log),
             deck.snapshot_grid()
         );

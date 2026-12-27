@@ -26,7 +26,7 @@ use crate::untrusted_text::escape_control_and_bidi;
 pub const APPROVE_QUESTION: &str = "Approve these commands and prompts? [y/N] ";
 
 /// What `approve` says inside a deck pane.
-pub const IN_PANE_REFUSAL: &str = "dot-agent-deck trust approve refuses to run inside a pane the \
+pub const IN_PANE_REFUSAL: &str = "agent-worker-deck trust approve refuses to run inside a pane the \
      deck started, so an agent cannot approve commands on your behalf: run it from a terminal \
      outside the deck, or approve from the deck's own prompt (choose the orchestration in the \
      New Agent form).";

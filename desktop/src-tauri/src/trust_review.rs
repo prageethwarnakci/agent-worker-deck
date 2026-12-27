@@ -208,7 +208,7 @@ pub(crate) fn older_deck_refusal(path: &str, orchestration: &str) -> String {
     safe_message(format!(
         "This deck's daemon is older than this app and cannot show the review of the \
          orchestration's commands and prompts, so nothing was started. Upgrade that deck's \
-         daemon, or on its host review and approve them with `dot-agent-deck trust approve \
+         daemon, or on its host review and approve them with `agent-worker-deck trust approve \
          {} --orchestration {}` and start the orchestration from the TUI there.",
         escape_control_and_bidi(path),
         escape_control_and_bidi(orchestration),
@@ -637,7 +637,10 @@ mod tests {
     #[test]
     fn the_older_deck_refusal_names_the_approving_command() {
         let reason = older_deck_refusal("/srv/demo\u{1b}]0;x\u{7}", "review");
-        assert!(reason.contains("dot-agent-deck trust approve"), "{reason}");
+        assert!(
+            reason.contains("agent-worker-deck trust approve"),
+            "{reason}"
+        );
         assert!(reason.contains("--orchestration review"), "{reason}");
         assert!(reason.contains("nothing was started"), "{reason}");
         assert!(!reason.contains('\u{1b}'), "{reason}");

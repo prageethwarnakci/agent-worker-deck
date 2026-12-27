@@ -7,9 +7,9 @@ use crate::project_config::CONFIG_FILE_NAME;
 
 const TEMPLATE: &str = r#"# dot-agent-deck project configuration
 # Defines an orchestration: a team of agents in one tab, where the start role
-# (the orchestrator) delegates work to the others with `dot-agent-deck delegate`.
+# (the orchestrator) delegates work to the others with `agent-worker-deck delegate`.
 # Open it from the New Agent form (Ctrl+N) by picking "Orch: team" on the Mode
-# row. Run `dot-agent-deck validate` after editing.
+# row. Run `agent-worker-deck validate` after editing.
 
 [[orchestrations]]
 name = "team"
@@ -22,7 +22,7 @@ start = true
 # agent = "claude"  # declare the agent when `command` is a launcher script
 prompt_template = """
 You coordinate the team. Break the user's request into tasks and delegate each
-one to the worker with `dot-agent-deck delegate`; do not implement it yourself.
+one to the worker with `agent-worker-deck delegate`; do not implement it yourself.
 """
 
 [[orchestrations.roles]]

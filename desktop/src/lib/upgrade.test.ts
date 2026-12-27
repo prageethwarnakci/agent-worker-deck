@@ -110,7 +110,7 @@ describe("outcomeView (CLAUDE.md rule 21)", () => {
     ["stale confirmation", { outcome: "installed-not-restarted", installedVersion: "0.45.0", reason: { kind: "stale-confirmation", atStake: AT_STAKE } }],
     ["another restart running", { outcome: "installed-not-restarted", installedVersion: "0.45.0", reason: { kind: "another-restart-in-progress" } }],
     ["no daemon running", { outcome: "installed-not-restarted", installedVersion: "0.45.0", reason: { kind: "no-daemon-running" } }],
-    ["daemon too old", { outcome: "installed-daemon-too-old", installedVersion: "0.45.0", daemonVersion: "0.30.0", remedy: "Connect with `dot-agent-deck connect build-box` and accept its restart prompt." }],
+    ["daemon too old", { outcome: "installed-daemon-too-old", installedVersion: "0.45.0", daemonVersion: "0.30.0", remedy: "Connect with `agent-worker-deck connect build-box` and accept its restart prompt." }],
     ["failed installing", { outcome: "failed", stage: "installing", reason: "ssh: connection timed out" }],
     ["failed restarting", { outcome: "failed", stage: "restarting", reason: "the installed build did not answer", installedVersion: "0.45.0" }],
     ["failed verifying", { outcome: "failed", stage: "verifying", reason: "the new daemon did not answer within 20s", installedVersion: "0.45.0" }],
@@ -134,7 +134,7 @@ describe("outcomeView (CLAUDE.md rule 21)", () => {
     const view = outcomeView(outcomes[11][1], "build-box", "upgrade");
     expect(view.tone).toBe("neutral");
     expect(view.body[0]).toBe("0.40.0 is installed on build-box. That version is too old to restart the daemon from this app, so the daemon keeps running.");
-    expect(view.body[1]).toContain("run `dot-agent-deck connect build-box` in a terminal");
+    expect(view.body[1]).toContain("run `agent-worker-deck connect build-box` in a terminal");
   });
 
   it("says what was stopped, and only when something was", () => {
@@ -214,7 +214,7 @@ describe("outcomeView (CLAUDE.md rule 21)", () => {
   it("carries the crate's remedy for a daemon too old to restart itself", () => {
     const view = outcomeView(outcomes[7][1], "build-box", "upgrade");
     expect(view.body[0]).toContain("the daemon running there (0.30.0) is too old to be restarted from this app");
-    expect(view.body[1]).toContain("dot-agent-deck connect build-box");
+    expect(view.body[1]).toContain("agent-worker-deck connect build-box");
   });
 
   it("says which stage failed and what is still running", () => {

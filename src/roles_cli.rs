@@ -375,7 +375,7 @@ pub fn client_error_output(error: &CloseAgentsError) -> CliOutput {
         | CloseAgentsError::KeepWorktreeUnsupported { daemon_version } => CliOutput::stderr(
             format!(
                 "inbox send: the running daemon{} is too old for `inbox send`; nothing was \
-                 sent. Restart it onto this build with `dot-agent-deck daemon restart`.",
+                 sent. Restart it onto this build with `agent-worker-deck daemon restart`.",
                 daemon_version
                     .as_deref()
                     .map(|v| format!(" ({})", cell(v)))

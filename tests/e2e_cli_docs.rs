@@ -125,7 +125,7 @@ fn docs_002_prints_top_level_and_nested_pages_unmodified() {
         };
         let preamble = std::str::from_utf8(&output.stdout[..newline]).expect("UTF-8 preamble");
         assert!(
-            preamble.contains("dot-agent-deck docs"),
+            preamble.contains("agent-worker-deck docs"),
             "`docs {slug}` preamble must explain how to follow docs links: {preamble:?}"
         );
         assert_eq!(

@@ -833,7 +833,7 @@ pub fn classify(inputs: &DoctorInputs) -> Vec<CheckResult> {
             CheckId::RemoteBinary,
             Verdict::Fail,
             "the deck was not found at its expected install path on the remote",
-            "Run `dot-agent-deck remote upgrade <name>` to (re)install it.",
+            "Run `agent-worker-deck remote upgrade <name>` to (re)install it.",
         ),
         // The hint has to follow the evidence. A probe that never ran because
         // ssh could not open a session at all is a different story from one
@@ -883,7 +883,7 @@ pub fn classify(inputs: &DoctorInputs) -> Vec<CheckResult> {
             CheckId::ProtocolCompatible,
             Verdict::Fail,
             "the remote did not answer the attach handshake, so attaching is refused",
-            "Run `dot-agent-deck remote upgrade <name>` to reinstall — `dot-agent-deck connect <name>` refuses a remote whose `daemon hello` it cannot get an answer from, so this is not advisory. Either the installed binary predates the handshake or the install is broken. A version *difference* is not what this reports: since issue #491 the remote's protocol version is never compared against this laptop's, because the remote's TUI and daemon are one install and the laptop is only ssh plus a terminal.",
+            "Run `agent-worker-deck remote upgrade <name>` to reinstall — `agent-worker-deck connect <name>` refuses a remote whose `daemon hello` it cannot get an answer from, so this is not advisory. Either the installed binary predates the handshake or the install is broken. A version *difference* is not what this reports: since issue #491 the remote's protocol version is never compared against this laptop's, because the remote's TUI and daemon are one install and the laptop is only ssh plus a terminal.",
         ),
         None => CheckResult::new(
             CheckId::ProtocolCompatible,

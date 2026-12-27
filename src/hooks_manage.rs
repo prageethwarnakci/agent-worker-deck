@@ -232,7 +232,7 @@ impl ClaudeHookGates {
         Some(crate::hooks_refresh::InstallNote {
             text: format!(
                 "Claude Code's version could not be checked: `claude --version` gave no version \
-                 within {} seconds. Hooks that need a newer Claude Code {}. Run `dot-agent-deck \
+                 within {} seconds. Hooks that need a newer Claude Code {}. Run `agent-worker-deck \
                  hooks refresh` to check again.",
                 CLAUDE_VERSION_PROBE_TIMEOUT.as_secs(),
                 outcome.join("; others "),

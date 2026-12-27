@@ -450,7 +450,7 @@ fn repair_with(
             agent = name,
             ?failed,
             "hooks: could not repair the agent's hooks before it started, so its status may \
-             not arrive; `dot-agent-deck hooks refresh` reports why"
+             not arrive; `agent-worker-deck hooks refresh` reports why"
         );
     }
     Some(attempt)

@@ -340,7 +340,7 @@ export function reviewDeckChangedNotice(review: Pick<ShownReview, "busy" | "deck
   const deck = review.deckName === undefined ? "the daemon it was sent to" : `daemon ${review.deckName}`;
   return {
     message: `The project commands review was closed because the selected daemon changed. Nothing was started, but the approval already sent may still be recorded on ${deck}`,
-    detail: `to undo it, run dot-agent-deck trust revoke ${review.view.project} --orchestration ${review.view.orchestration} on that daemon's host`,
+    detail: `to undo it, run agent-worker-deck trust revoke ${review.view.project} --orchestration ${review.view.orchestration} on that daemon's host`,
   };
 }
 

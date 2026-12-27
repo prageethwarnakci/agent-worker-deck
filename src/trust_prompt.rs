@@ -1153,7 +1153,7 @@ mod tests {
                     assert!(message.contains("'team'"), "{message}");
                     assert!(
                         message.contains(
-                            "dot-agent-deck trust approve /work/project --orchestration team"
+                            "agent-worker-deck trust approve /work/project --orchestration team"
                         ),
                         "{message}"
                     );
@@ -1307,7 +1307,7 @@ mod tests {
             Gate::Refuse(message) => {
                 assert!(message.starts_with(OLDER_DAEMON_NOTE), "{message}");
                 assert!(
-                    message.contains("dot-agent-deck trust approve"),
+                    message.contains("agent-worker-deck trust approve"),
                     "{message}"
                 );
             }

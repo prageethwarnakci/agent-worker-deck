@@ -660,7 +660,7 @@ fn not_installed(deck: &RemoteDeck<impl SshExecutor>) -> StartProblem {
     StartProblem::new(
         StartFailure::NotInstalled,
         format!(
-            "dot-agent-deck is not installed on {}. To install it with Homebrew, run `brew install vfarcic/tap/dot-agent-deck` there; otherwise `dot-agent-deck remote add` installs it in ~/.local/bin from this machine.",
+            "dot-agent-deck is not installed on {}. To install it with Homebrew, run `brew install vfarcic/tap/dot-agent-deck` there; otherwise `agent-worker-deck remote add` installs it in ~/.local/bin from this machine.",
             deck.host
         ),
         Some(detail),
@@ -698,7 +698,7 @@ fn remote_problem(deck: &RemoteDeck<impl SshExecutor>, error: RemoteDaemonError)
         RemoteDaemonError::Unsupported { stderr } => StartProblem::new(
             StartFailure::TooOld,
             format!(
-                "The dot-agent-deck on {} is too old to report whether its daemon is running. Upgrade it with `dot-agent-deck remote upgrade`.",
+                "The dot-agent-deck on {} is too old to report whether its daemon is running. Upgrade it with `agent-worker-deck remote upgrade`.",
                 deck.host
             ),
             Some(stderr),
@@ -1351,7 +1351,7 @@ mod tests {
             assert_eq!(problem.failure, StartFailure::NotInstalled);
             assert_eq!(
                 problem.message,
-                "dot-agent-deck is not installed on deploy@build-box:2222. To install it with Homebrew, run `brew install vfarcic/tap/dot-agent-deck` there; otherwise `dot-agent-deck remote add` installs it in ~/.local/bin from this machine."
+                "dot-agent-deck is not installed on deploy@build-box:2222. To install it with Homebrew, run `brew install vfarcic/tap/dot-agent-deck` there; otherwise `agent-worker-deck remote add` installs it in ~/.local/bin from this machine."
             );
             assert_eq!(
                 problem.detail.as_deref(),
@@ -1547,7 +1547,7 @@ mod tests {
             panic!("a deck too old to say cannot tell");
         };
         assert_eq!(problem.failure, StartFailure::TooOld);
-        assert!(problem.message.contains("dot-agent-deck remote upgrade"));
+        assert!(problem.message.contains("agent-worker-deck remote upgrade"));
     }
 
     #[test]

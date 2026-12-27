@@ -6804,7 +6804,7 @@ pub fn compose_undelivered_notice(
     format!(
         "Task {message_id} to the worker in role {} has not reached the worker: it is {held}. \
          Wake path: {}, {path}; the doorbell has rung {rings} time(s) for it so far.{holding} \
-         The deck keeps the task and keeps trying. Check the worker's pane; `dot-agent-deck \
+         The deck keeps the task and keeps trying. Check the worker's pane; `agent-worker-deck \
          inbox list --all` shows where the task is. Decide whether to wait, re-delegate with \
          --supersede, or notify the user.",
         crate::state::quote_untrusted_role(role),

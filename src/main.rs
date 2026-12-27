@@ -3511,7 +3511,7 @@ fn main() -> ExitCode {
                         eprintln!(
                             "orchestrator setup: HOME is not set — cannot locate Pi's extension \
                              directory (~/.pi/agent/extensions/dot-agent-deck). Set HOME and \
-                             re-run `dot-agent-deck orchestrator setup`."
+                             re-run `agent-worker-deck orchestrator setup`."
                         );
                         ExitCode::FAILURE
                     }
@@ -6152,7 +6152,7 @@ async fn run_daemon_serve_cli(
         if e.is_live_daemon() && dot_agent_deck::service_wait::under_service_manager() {
             eprintln!(
                 "another daemon is serving this deck, so the service stops instead of retrying. \
-                 To switch back to the service: `dot-agent-deck daemon stop`, then start it again"
+                 To switch back to the service: `agent-worker-deck daemon stop`, then start it again"
             );
             return ExitCode::SUCCESS;
         }

@@ -417,7 +417,7 @@ export const REPORT_UNREADABLE = "This report cannot be shown:";
 export const NOTHING_DISMISSED = "Nothing was dismissed.";
 export const DISMISS_STOPPED_REPLACED = "the deck daemon was replaced. List the interrupted work again.";
 export const DISMISS_STOPPED_FAILED = "the deck daemon did not answer. List the interrupted work again.";
-export const UNSUPPORTED = "The running deck daemon does not support interrupted work. Stop it with `dot-agent-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
+export const UNSUPPORTED = "The running deck daemon does not support interrupted work. Stop it with `agent-worker-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
 export const DAEMON_FAILED = "The deck daemon could not answer:";
 /** PRD #1790 stage 3: the restore question's words, copies of the Rust constants of the same names. */
 export const RESTORE_ACTION = "Restore";
@@ -444,7 +444,7 @@ export const SAVED_TASK_NOT_SENT = "The deck could not give the new agent its sa
 export const RESTORE_NOT_RECORDED = "The deck could not record this, so the item may be listed again. Dismiss it if it is.";
 /** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const NOTHING_RESTORED = "Nothing was restored.";
-export const RESTORE_UNSUPPORTED = "The running deck daemon does not support restoring agents. Stop it with `dot-agent-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
+export const RESTORE_UNSUPPORTED = "The running deck daemon does not support restoring agents. Stop it with `agent-worker-deck daemon restart`, then start one from this build: open the TUI, or press Start daemon in the desktop app.";
 export const NO_AGENT_TO_RESTORE = "This item lists no agent to restore.";
 export const MAX_SHOWN_CHARS = 300;
 /** `MAX_SHOWN_REPORTS`: the most reports one page shows; Previous reports falls back on it with no page to go back to. */

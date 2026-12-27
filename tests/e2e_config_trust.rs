@@ -80,7 +80,7 @@ fn assert_refusal(message: &str, project: &Path, why: &str) {
         ORCH,
         project.as_str(),
         why,
-        "dot-agent-deck trust approve",
+        "agent-worker-deck trust approve",
         &format!("--orchestration {ORCH}"),
     ] {
         assert!(
@@ -2258,7 +2258,7 @@ fn schedule_003_a_forged_gitfile_does_not_borrow_another_checkouts_approval() {
     let settled = common::wait_until(common::load_scaled(Duration::from_secs(15)), || {
         marker.exists() || {
             let listed = schedule_list();
-            listed.contains("dot-agent-deck trust approve") && listed.contains(&forged_canonical)
+            listed.contains("agent-worker-deck trust approve") && listed.contains(&forged_canonical)
         }
     });
     let in_b = |r: &AgentRecord| {

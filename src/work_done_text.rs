@@ -132,13 +132,13 @@ pub fn deck_unavailable(dir: &str) -> String {
     format!(
         "{NOTHING}: the deck daemon hit an internal error and has stopped taking reports (its \
          log has the details). This attempt saved nothing new. The daemon does not recover from \
-         this by itself: ask the person to restart it to take reports again (dot-agent-deck daemon \
+         this by itself: ask the person to restart it to take reports again (agent-worker-deck daemon \
          stop, then start the deck; stopping the daemon also stops the agents it runs). From an \
          agent's pane the stop is refused until the person lets agents stop the deck, which \
-         DOT Deck asks them once. dot-agent-deck daemon stop refuses while orchestration roles that would not come back with their \
+         DOT Deck asks them once. agent-worker-deck daemon stop refuses while orchestration roles that would not come back with their \
          conversation are live, and forcing it leaves those orchestrations unable to delegate: \
          read 'The deck stopped taking reports or \
-         dispatches' in dot-agent-deck docs troubleshooting-orchestration first. Reports it \
+         dispatches' in agent-worker-deck docs troubleshooting-orchestration first. Reports it \
          already saved stay in {dir}, also after the restart, and are not delivered; Interrupted \
          work then lists the ones nobody received. A restart also loses any dispatch result the \
          deck holds only in memory."
@@ -283,9 +283,9 @@ fn saved_for_recovery(report_id: Option<&str>) -> String {
         None => "the deck saved the report to a file.".to_string(),
     };
     format!(
-        "{saved} `dot-agent-deck interrupted list` can list a saved report with the work \
-         that sent it, and `dot-agent-deck interrupted show <id>` shows it; so does Interrupted work \
-         in the TUI and the desktop app. `dot-agent-deck docs troubleshooting-orchestration`, \
+        "{saved} `agent-worker-deck interrupted list` can list a saved report with the work \
+         that sent it, and `agent-worker-deck interrupted show <id>` shows it; so does Interrupted work \
+         in the TUI and the desktop app. `agent-worker-deck docs troubleshooting-orchestration`, \
          section \"Saved results and reports\", says where the file is."
     )
 }
@@ -403,12 +403,12 @@ mod tests {
         );
         assert!(!text.contains("listed in Interrupted work"), "{text}");
         assert!(
-            text.contains("'The deck stopped taking reports or dispatches' in dot-agent-deck docs troubleshooting-orchestration"),
+            text.contains("'The deck stopped taking reports or dispatches' in agent-worker-deck docs troubleshooting-orchestration"),
             "{text}"
         );
         assert!(
             text.contains(
-                "dot-agent-deck daemon stop refuses while orchestration roles that would not \
+                "agent-worker-deck daemon stop refuses while orchestration roles that would not \
                  come back with their conversation are live, and forcing it leaves those \
                  orchestrations unable to delegate"
             ),
@@ -422,10 +422,10 @@ mod tests {
 
     #[test]
     fn recovered_reports_name_their_id_and_the_troubleshooting_section() {
-        let tail = "the deck saved the report to a file, report 0123abcd. `dot-agent-deck \
+        let tail = "the deck saved the report to a file, report 0123abcd. `agent-worker-deck \
                     interrupted list` can list a saved report with the work that sent it, and \
-                    `dot-agent-deck interrupted show <id>` shows it; so does Interrupted work \
-                    in the TUI and the desktop app. `dot-agent-deck docs \
+                    `agent-worker-deck interrupted show <id>` shows it; so does Interrupted work \
+                    in the TUI and the desktop app. `agent-worker-deck docs \
                     troubleshooting-orchestration`, section \"Saved results and reports\", \
                     says where the file is.";
         let cases = [
@@ -474,7 +474,7 @@ mod tests {
         let line = cli_answer(&reply, Some("m-1"), false).stdout.unwrap();
         assert!(
             line.contains(
-                "so the deck saved the report to a file. `dot-agent-deck interrupted list`"
+                "so the deck saved the report to a file. `agent-worker-deck interrupted list`"
             ),
             "{line}"
         );
