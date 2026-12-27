@@ -3191,6 +3191,15 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ### Dashboard panes
 
+#### dashboard/title
+
+##### dashboard/title/001 — The dashboard title reads `agent-worker-deck`.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_dashboard_title.rs`).
+- **Agent:** none (empty `minimal` fixture).
+- **Asserts:** with no agents, the title row reads `agent-worker-deck — 0 agent(s)` and no title reads `dot-agent-deck`.
+- **Does not assert:** the installed file name, or deck names elsewhere on screen.
+- **Platform coverage:** mac+linux.
+
 #### dashboard/pane
 
 ##### dashboard/pane/001 — A pane appears in the next free layout region when an agent is started.
@@ -3668,7 +3677,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/filter/005 — A filter that matches no card says "No agents match filter." (issue #1369).
 - **Layer:** L1 (in-module `src/ui.rs` test: `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the title and message rows).
 - **Agent:** none (two synthetic dashboard cards).
-- **Asserts:** with two cards and a filter matching neither, the sidebar title reads `dot-agent-deck — 0/2 agent(s)` and the message reads `No agents match filter.` — the glossary's word (#1045), so a return to "sessions" fails the snapshot.
+- **Asserts:** with two cards and a filter matching neither, the sidebar title reads `agent-worker-deck — 0/2 agent(s)` and the message reads `No agents match filter.` — the glossary's word (#1045), so a return to "sessions" fails the snapshot.
 - **Does not assert:** how the filter is typed or applied (covered by `dashboard/filter/001`-`004`); the zero-agent empty state.
 - **Platform coverage:** mac+linux+windows.
 
@@ -5715,7 +5724,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### prompt/new-pane/008 — Submitting the built-in `schedule` authoring option opens a single-agent dashboard card.
 - **Layer:** L2 (no public L1 render seam for the dialog or the post-submit layout — same constraint as `prompt/new-pane/007`; the real TUI is driven via PTY keystrokes and asserted on the rendered vt100 grid).
 - **Agent:** none (a synthetic command keeps the dashboard card alive without an LLM).
-- **Asserts:** after selecting `schedule` and submitting, the dashboard's `dot-agent-deck — N agent(s)` title is present and no `×` tab-close glyph appears.
+- **Asserts:** after selecting `schedule` and submitting, the dashboard's `agent-worker-deck — N agent(s)` title is present and no `×` tab-close glyph appears.
 - **Does not assert:** authoring seed delivery or the spawned agent's command behavior.
 - **Platform coverage:** mac+linux.
 

@@ -6243,9 +6243,10 @@ pub fn compose_addendum_overdue_notice(addendum_id: &str, task_id: &str, role: &
         "Addendum {addendum_id} to task {task_id} for the worker in role {} has not reached the \
          worker yet: it is still queued, and the worker gets it when it next takes its messages. \
          Do not send it again, which would deliver it twice. Check the worker's pane: if it is \
-         waiting at a prompt, answer it there. `dot-agent-deck inbox list --all`, run in your own \
+         waiting at a prompt, answer it there. `{bin} inbox list --all`, run in your own \
          pane, shows where the addendum is. You are told if it reaches the worker or cannot.",
         crate::state::quote_untrusted_role(role),
+        bin = crate::platform::paths::binary_name()
     )
 }
 

@@ -3,7 +3,7 @@ source: tests/render_on_demand_instances.rs
 expression: before
 ---
  orchestration
- dot-agent-deck — 3 agent(s)             ┏orchestrator━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+ agent-worker-deck — 3 agent(s)          ┏orchestrator━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┏ ▸ 1 ClaudeCode · orchestrator  ● Idle ┓┃                                                                             ┃
 ┃Dir:  —                                ┃┃                                                                             ┃
 ┃                                       ┃┃                                                                             ┃

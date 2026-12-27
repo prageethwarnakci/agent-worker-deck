@@ -1724,8 +1724,9 @@ pub async fn handle_dispatch_at(
         Err(e) if kept_for_restart => DispatchResult {
             message: format!(
                 "dispatch: {e}. Nothing was removed: {} is kept, and once the deck is running \
-                 again the unit is listed by `dot-agent-deck interrupted list`.",
-                unit_dir.display()
+                 again the unit is listed by `{} interrupted list`.",
+                unit_dir.display(),
+                crate::platform::paths::binary_name()
             ),
             worktree_dir: unit_dir,
             success: false,

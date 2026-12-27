@@ -2379,16 +2379,19 @@ fn delegate_verdict(
     // Issue #929 named the way back from the third: a cold restore brings a role
     // whose pane was closed back as an empty card, and only `pane spawn` starts
     // it.
-    let causes = "(A role reaches no worker when it is absent from \
+    let causes = format!(
+        "(A role reaches no worker when it is absent from \
                   .dot-agent-deck.toml, when it is the delegating orchestrator \
                   itself — an orchestrator cannot delegate to itself — when \
-                  its worker pane has been closed — `dot-agent-deck pane spawn \
+                  its worker pane has been closed — `{bin} pane spawn \
                   <role>` starts it — when its worker has exited \
-                  and the role is not `clear = true` — `dot-agent-deck pane \
+                  and the role is not `clear = true` — `{bin} pane \
                   restart <role>` starts it again — or when the role was renamed \
                   or added in .dot-agent-deck.toml after this orchestration \
                   started — running panes keep the role names they were started \
-                  with until the orchestration is restarted.)";
+                  with until the orchestration is restarted.)",
+        bin = dot_agent_deck::platform::paths::binary_name()
+    );
     if resp.delivered.is_empty() {
         notes.insert(
             0,
@@ -2439,10 +2442,11 @@ fn run_delegate_addendum(pane_id: String, task: String, to: Vec<String>) -> Exit
         Gated::Unconfirmed(why) => (
             format!(
                 "Error: the addendum for {} was sent, but the daemon did not confirm it ({why}). \
-                 It may or may not have reached the worker: run `dot-agent-deck inbox list \
+                 It may or may not have reached the worker: run `{} inbox list \
                  --all` here, in your own pane, which lists your workers' messages, or ask the \
                  user, before you send it again.",
-                signal.to.join(", ")
+                signal.to.join(", "),
+                dot_agent_deck::platform::paths::binary_name()
             ),
             true,
         ),
@@ -2458,10 +2462,11 @@ fn run_delegate_addendum(pane_id: String, task: String, to: Vec<String>) -> Exit
                 None => (
                     format!(
                         "Error: the daemon's answer to the addendum for {} could not be read, so \
-                         it may or may not have reached the worker: run `dot-agent-deck inbox \
+                         it may or may not have reached the worker: run `{} inbox \
                          list --all` here, in your own pane, which lists your workers' \
                          messages, before you send it again.",
-                        signal.to.join(", ")
+                        signal.to.join(", "),
+                        dot_agent_deck::platform::paths::binary_name()
                     ),
                     true,
                 ),
@@ -7340,9 +7345,10 @@ mod tests {
         // brings back as an empty card, has its own way back, and the message
         // names it (Qodo on PR #2267).
         assert!(
-            msg.contains(
-                "its worker pane has been closed — `dot-agent-deck pane spawn <role>` starts it"
-            ),
+            msg.contains(&format!(
+                "its worker pane has been closed — `{} pane spawn <role>` starts it",
+                dot_agent_deck::platform::paths::binary_name()
+            )),
             "the closed-pane cause must name `pane spawn <role>`: {msg}"
         );
     }

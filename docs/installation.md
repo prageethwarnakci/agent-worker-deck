@@ -235,15 +235,19 @@ Change `settings` and `keybindings` rather than editing the files or running `do
 
 ## Build from Source
 
-Requires Rust 1.99.1 or newer.
+Requires Rust 1.99.1 or newer. This is how you install `agent-worker-deck` on Linux or macOS: the Homebrew, release download and Nix methods on this page install upstream's `dot-agent-deck`.
 
 ```bash
-git clone https://github.com/vfarcic/dot-agent-deck.git
-cd dot-agent-deck
+git clone https://github.com/prageethwarnakci/agent-worker-deck.git
+cd agent-worker-deck
 cargo build --release --locked
+mkdir -p ~/.local/bin
+cp target/release/dot-agent-deck ~/.local/bin/.agent-worker-deck.new
+mv -f ~/.local/bin/.agent-worker-deck.new ~/.local/bin/agent-worker-deck
+agent-worker-deck hooks install
 ```
 
-Copy `target/release/dot-agent-deck` onto your `PATH` rather than running it from `target/`, because agent hooks record the binary's path.
+The build produces a file called `dot-agent-deck`, and the copy gives it the name you run. Run it from `~/.local/bin` or another directory on your `PATH` rather than from `target/`, because agent hooks record the binary's path. Do not use `cargo install --path .`, which installs it as `dot-agent-deck`. Where other pages say `dot-agent-deck <command>`, run `agent-worker-deck <command>`.
 
 ## Verify
 

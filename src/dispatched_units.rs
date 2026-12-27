@@ -767,8 +767,11 @@ impl DispatchedUnits {
         }
         Err(Refused::new(
             RefusalReason::UnknownUnit,
-            "no live unit has that name (units are not remembered across a daemon restart; \
-             `dot-agent-deck interrupted list` shows the ones a restart interrupted)",
+            format!(
+                "no live unit has that name (units are not remembered across a daemon restart; \
+                 `{} interrupted list` shows the ones a restart interrupted)",
+                crate::platform::paths::binary_name()
+            ),
         ))
     }
 
@@ -793,11 +796,14 @@ impl DispatchedUnits {
             return Err(already_ended(stone));
         }
         let message = if self.is_foreign_id(id) {
-            "that unit id was issued by a daemon that has since restarted, and its live unit \
-             registration did not survive the restart. `dot-agent-deck interrupted list` \
-             shows the work a restart interrupted"
+            format!(
+                "that unit id was issued by a daemon that has since restarted, and its live unit \
+                 registration did not survive the restart. `{} interrupted list` \
+                 shows the work a restart interrupted",
+                crate::platform::paths::binary_name()
+            )
         } else {
-            "no live unit has that id"
+            "no live unit has that id".to_string()
         };
         Err(Refused::new(RefusalReason::UnknownUnit, message))
     }
@@ -1316,7 +1322,10 @@ mod tests {
         assert!(!message.contains("nothing it recorded"), "{message}");
         assert!(message.contains("live unit registration"), "{message}");
         assert!(
-            message.contains("`dot-agent-deck interrupted list`"),
+            message.contains(&format!(
+                "`{} interrupted list`",
+                crate::platform::paths::binary_name()
+            )),
             "{message}"
         );
     }

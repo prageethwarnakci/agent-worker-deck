@@ -24015,7 +24015,7 @@ fn deck_title_line(
     };
     let mut spans = vec![
         Span::styled(
-            " dot-agent-deck ",
+            " agent-worker-deck ",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -24721,7 +24721,7 @@ mod deck_attention_tests {
             |width| frame_top_row(&["Dashboard"], &attention, "✉ 2 held", width, false, 1).0;
         let row = title(30);
         assert!(row.starts_with("✉ 2 held "), "{row:?}");
-        assert!(row.contains("dot-agent-deck"), "{row:?}");
+        assert!(row.contains("agent-worker-deck"), "{row:?}");
         assert!(title(40).contains("agent(s)  ✉ 2 held"), "{:?}", title(40));
         // Wide enough, the words, after the title.
         assert!(
@@ -58390,7 +58390,7 @@ mod tests {
         insta::assert_snapshot!(
             format!("{}\n{}", title.trim(), message.trim()),
             @"
-            dot-agent-deck — 0/2 agent(s)
+            agent-worker-deck — 0/2 agent(s)
             No agents match filter.
             "
         );
