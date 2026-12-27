@@ -174,6 +174,9 @@ mod e2e_shard_selection;
 /// stand-in.
 #[cfg(all(test, unix))]
 mod filed_issues;
+/// Issue #8: what this repository removed or turned off stays that way after
+/// an upstream sync. A live rule, rule 22 in [`RULES`], with its own tests.
+mod fork_declined_items;
 /// Issue #1850: the OpenTelemetry spans `affected-checks --run` sends, off
 /// unless the standard `OTEL_*` variables turn them on.
 mod gate_telemetry;
@@ -1165,6 +1168,12 @@ const RULES: &[Rule] = &[
         summary: removed_feature_guard::SUMMARY,
         check: rule_removed_feature_guard,
     },
+    Rule {
+        number: 22,
+        name: fork_declined_items::NAME,
+        summary: fork_declined_items::SUMMARY,
+        check: rule_fork_declined_items,
+    },
 ];
 
 /// Everything the rules read, resolved once before any of them runs.
@@ -2038,6 +2047,11 @@ fn duplicate_heading_failures(headings: &BTreeMap<String, Vec<CatalogHeading>>) 
 /// `removed_feature_guard`.
 fn rule_removed_feature_guard(inputs: &Inputs) -> Vec<String> {
     removed_feature_guard::run(&inputs.root)
+}
+
+/// Rule 22 (issue #8); see `fork_declined_items`.
+fn rule_fork_declined_items(inputs: &Inputs) -> Vec<String> {
+    fork_declined_items::run(&inputs.root)
 }
 
 fn rule_catalog_heading_used_once(inputs: &Inputs) -> Vec<String> {
