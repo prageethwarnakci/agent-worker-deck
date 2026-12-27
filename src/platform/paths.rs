@@ -6082,10 +6082,10 @@ mod tests {
     }
 
     /// Issue #1135: the `DOT_AGENT_DECK_LOG=1` default is a location the host
-    /// actually has. The Unix value is pinned byte-for-byte because this is a
-    /// documented path (`docs/configuration.md`, `docs/troubleshooting.md`);
-    /// the Windows value is pinned to the system temp directory, which is what
-    /// the docs now name and what `\tmp\dot-agent-deck.log` was not.
+    /// actually has. This build no longer writes there; the Unix value is pinned
+    /// byte-for-byte because it is the file upstream builds write, which a test
+    /// process has to recognise, and the Windows value is pinned to the system
+    /// temp directory, which `\tmp\dot-agent-deck.log` was not.
     #[test]
     fn default_debug_log_path_is_platform_appropriate() {
         let path = default_debug_log_path();

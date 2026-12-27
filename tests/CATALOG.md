@@ -6137,13 +6137,13 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** L1 unit (src/hook_log.rs).
 - **Agent:** none.
 - **Asserts:** a file one byte under the cap takes the next line without rotating; at the cap the file moves to `hook.log.1` and a fresh `hook.log` holds only the new line; a second rotation replaces the old `.1`; a created file has mode 0600 on Unix.
-- **Does not assert:** two hooks rotating at the same instant, where a few lines may be lost.
+- **Does not assert:** two hooks rotating at the same instant, where up to 1 MiB of old lines may be lost.
 - **Platform coverage:** mac+linux+windows.
 
-##### hooks/bound/005 — The hook.log destination follows `DOT_AGENT_DECK_LOG`, and an unusable destination is swallowed (issue #874).
+##### hooks/bound/005 — hook.log is in the state directory, and an unusable destination is swallowed (issue #874).
 - **Layer:** L1 unit (src/hook_log.rs).
 - **Agent:** none.
-- **Asserts:** an explicit log path puts `hook.log` in its parent; unset, empty, `1` and a bare file name use the state directory; a missing directory, a parent that is a regular file and a symlink at the path write nothing, panic nowhere, and leave the symlink's target unwritten.
+- **Asserts:** the path is `hook.log` in the state directory; a missing directory, a parent that is a regular file and a symlink at the path write nothing, panic nowhere, and leave the symlink's target unwritten.
 - **Does not assert:** the state directory's creation, or the test-process write guard (`config_write_guard` tests).
 - **Platform coverage:** mac+linux+windows.
 
@@ -6198,7 +6198,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 ##### hooks/bound/013 — A daemon that reads slowly but steadily is cut by the overall watchdog, not by the per-write idle timeout (issue #874).
 - **Layer:** L2 subprocess (the built hook binary against a fake daemon on a temp Unix socket).
-- **Agent:** none; a 1 MiB `PreToolUse` Bash payload; the daemon reads 64 KiB every 400 ms, inside the 500 ms idle timeout.
+- **Agent:** none; a 1 MiB `PreToolUse` Bash payload; the daemon reads 64 KiB every 200 ms, inside an idle timeout set to 1.2 s.
 - **Asserts:** exit code 0 in under 2.5 s with the 20 s guard; one `hook.log` line with `outcome=watchdog stage=write` and `exit=0`; no command text in `hook.log`.
 - **Does not assert:** the exact watchdog instant, or an 8 s production budget (the test shortens it with `DOT_AGENT_DECK_HOOK_BUDGET_MS`).
 - **Platform coverage:** mac+linux.
@@ -6237,6 +6237,41 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Asserts:** a watchdog that won the log claim and whose write never finishes still calls its exit within seconds; a watchdog that lost the claim exits without calling its write at all.
 - **Does not assert:** the real `process::exit` or the production line (`hooks/bound/013` and `hooks/bound/016` run the real binary).
 - **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/019 — At the stdin deadline only a part payload that names a status-only event is given up (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** a part payload of a `PermissionRequest`, `Stop`, `UserPromptSubmit` or `SessionStart`, one that has not named its event yet, and one that only quotes a status name inside another value are read to the end; a part payload of each of the nine status events is given up, also when its name arrives after the deadline.
+- **Does not assert:** the real binary (`hooks/bound/022`).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/020 — The status-only hook events are exactly nine, for Claude Code only (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** the exact list; `Stop`, `SessionStart`, `UserPromptSubmit`, `PermissionRequest` and the other agents are not status-only.
+- **Does not assert:** what a status-only run does (`hooks/bound/011` to `016`).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/021 — A disarmed status-hook watchdog never fires (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** disarming takes the watchdog away, its action never runs past the budget, the log claim stays free, and a second disarm does nothing.
+- **Does not assert:** which runs disarm; none of the nine status events announces or holds today.
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/022 — A `PermissionRequest` or `Stop` payload still arriving at the stdin deadline is waited for (issue #874).
+- **Layer:** L2 subprocess (the built hook binary against a fake daemon on a temp Unix socket).
+- **Agent:** none; each payload is written in two parts, the second 900 ms after the first, past the 300 ms stdin deadline.
+- **Asserts:** exit code 0; the daemon receives the event; one `hook.log` line with the event name and no `stdin_timeout`.
+- **Does not assert:** `UserPromptSubmit` and `SessionStart` (`hooks/bound/019`).
+- **Platform coverage:** mac+linux.
+
+##### hooks/bound/023 — hook.log stays in the state directory when `DOT_AGENT_DECK_LOG` names another directory (issue #874).
+- **Layer:** L2 subprocess (the built hook binary; no daemon).
+- **Agent:** none; a `PreToolUse` Bash payload.
+- **Asserts:** exit code 0; `hook.log` in the state directory and none beside the named log file.
+- **Does not assert:** where `deck.log` itself goes.
+- **Platform coverage:** mac+linux.
 
 #### hooks/delivery
 

@@ -2,10 +2,10 @@
 //!
 //! One line per hook run in `hook.log`, so the next time a status hook is slow
 //! or stuck there is a record of which stage it reached, even when `deck.log`
-//! is off. The log is best effort and must never get in the hook's way: every
-//! step swallows its error, nothing here panics, and nothing here can block
-//! (the file is opened `O_NONBLOCK`, so a FIFO planted at the path fails to
-//! open instead of hanging the agent).
+//! is off. The log is best effort: every step swallows its error and nothing here
+//! panics. The file is opened `O_NONBLOCK`, so a FIFO planted at the path
+//! fails to open, but a stalled filesystem can still block a write; the caller
+//! bounds the wait (`record_bounded_with` in `hook.rs`).
 //!
 //! **Privacy.** A line carries only the fields of [`HookLogEntry`]: the agent,
 //! the event name, the tool name, timings and an outcome. It never carries
@@ -16,7 +16,6 @@
 //! This file initialises no logger and prints nothing: the hook process sets
 //! none up, and stderr from a hook that exits non-zero is shown to the user.
 
-use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
@@ -27,8 +26,9 @@ use serde_json::Value;
 
 use crate::hook::STATUS_HOOK_SLOW_RUN;
 
-/// The file name; it sits beside an explicit `DOT_AGENT_DECK_LOG`, else in the
-/// per-user state directory.
+/// The file name; it sits in the per-user state directory, whatever
+/// `DOT_AGENT_DECK_LOG` says, so it is never a fixed name in a shared or
+/// project directory.
 pub const HOOK_LOG_FILE: &str = "hook.log";
 /// A file of at least this many bytes is moved to `hook.log.1` before the next
 /// line is appended, so the two files together stay near twice this size.
@@ -37,8 +37,6 @@ pub const HOOK_LOG_MAX_BYTES: u64 = 1024 * 1024;
 pub const HOOK_LOG_MAX_LINE_BYTES: usize = 512;
 /// The cap on `agent`, `event`, `tool` and an io error kind in a line.
 const FIELD_MAX_BYTES: usize = 64;
-/// The variable that names `deck.log`; `hook.log` goes beside it.
-const LOG_ENV: &str = "DOT_AGENT_DECK_LOG";
 
 /// What kind of run it was, decided from the event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,35 +244,15 @@ pub fn format_line(entry: &HookLogEntry, ts: DateTime<Utc>, pid: u32) -> String 
     cap_line(line)
 }
 
-/// Where the log goes, and whether that is the per-user state directory (which
-/// the caller then creates owner-only). `log_env` is `DOT_AGENT_DECK_LOG`:
-/// an explicit path with a non-empty parent puts `hook.log` in that parent;
-/// anything else (unset, empty, `1`, or a bare file name, which would land in
-/// the agent's working directory) puts it in the state directory.
-fn destination(log_env: Option<&OsStr>, state_dir: impl FnOnce() -> PathBuf) -> (PathBuf, bool) {
-    let explicit_parent = log_env
-        .filter(|value| !value.is_empty() && *value != OsStr::new("1"))
-        .and_then(|value| Path::new(value).parent())
-        .filter(|parent| !parent.as_os_str().is_empty());
-    match explicit_parent {
-        Some(parent) => (parent.join(HOOK_LOG_FILE), false),
-        None => (state_dir().join(HOOK_LOG_FILE), true),
-    }
-}
-
-/// The path of `hook.log` for this process. Creates nothing.
+/// The path of `hook.log`. Creates nothing.
 pub fn hook_log_path() -> PathBuf {
-    destination(
-        std::env::var_os(LOG_ENV).as_deref(),
-        crate::config::state_dir,
-    )
-    .0
+    crate::config::state_dir().join(HOOK_LOG_FILE)
 }
 
 /// Move a regular file of at least `max` bytes to `<path>.1`, replacing the old
 /// one. A symlink or anything else is left for the open to refuse. Two hooks
-/// rotating at once can lose a few lines; that is accepted for a best-effort
-/// log.
+/// rotating at once can replace `.1` with a nearly empty file and so lose up to
+/// `max` bytes of old lines; that is accepted for a best-effort log.
 fn rotate_if_full(path: &Path, max: u64) {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return;
@@ -317,15 +295,11 @@ fn append_best_effort(path: &Path, line: &str, max_bytes: u64) {
 /// nothing written, and no message, when the destination is refused (a test
 /// process outside its owned root), cannot be created or cannot be opened.
 pub fn record(entry: &HookLogEntry) {
-    let (path, in_state_dir) = destination(
-        std::env::var_os(LOG_ENV).as_deref(),
-        crate::config::state_dir,
-    );
+    let path = hook_log_path();
     if !crate::config_write_guard::log_write_allowed(&path) {
         return;
     }
-    if in_state_dir
-        && let Some(dir) = path.parent()
+    if let Some(dir) = path.parent()
         && crate::platform::fsperm::ensure_owner_only_dir(dir).is_err()
     {
         return;
@@ -527,27 +501,14 @@ mod tests {
         }
     }
 
-    /// Scenario: Resolve where the log goes for an explicit log path, an unset one, an empty one, `1` and a bare file name, then write to a directory that does not exist, to one under a regular file, and through a symlink. Nothing panics, no file appears, and the symlink's target is not written.
+    /// Scenario: Resolve where the log goes, which is the state directory, then write to a directory that does not exist, to one under a regular file, and through a symlink. Nothing panics, no file appears, and the symlink's target is not written.
     #[spec("hooks/bound/005")]
     #[test]
     fn hooks_bound_005_destination_and_failures_are_swallowed() {
-        let state = || PathBuf::from("/state");
-        let beside = |value: &str| destination(Some(OsStr::new(value)), state);
         assert_eq!(
-            beside("/work/x/deck.log"),
-            (PathBuf::from("/work/x/hook.log"), false)
+            hook_log_path(),
+            crate::config::state_dir().join(HOOK_LOG_FILE)
         );
-        assert_eq!(
-            destination(None, state),
-            (PathBuf::from("/state/hook.log"), true)
-        );
-        for fallback in ["", "1", "deck.log"] {
-            assert_eq!(
-                beside(fallback),
-                (PathBuf::from("/state/hook.log"), true),
-                "{fallback:?}"
-            );
-        }
 
         let dir = crate::test_temp::tempdir().expect("create log directory");
         let missing = dir.path().join("no-such-dir").join(HOOK_LOG_FILE);

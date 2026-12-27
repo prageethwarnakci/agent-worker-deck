@@ -10,8 +10,8 @@
 //! Every test runs the real `dot-agent-deck hook --agent claude-code` binary
 //! as a subprocess with the three test overrides that shorten the budgets
 //! (`DOT_AGENT_DECK_HOOK_STDIN_MS`, `DOT_AGENT_DECK_HOOK_SEND_MS`,
-//! `DOT_AGENT_DECK_HOOK_BUDGET_MS`) and reads the `hook.log` that sits next to
-//! the `DOT_AGENT_DECK_LOG` path. Each test also carries its own hard guard,
+//! `DOT_AGENT_DECK_HOOK_BUDGET_MS`) and reads the `hook.log` in the state
+//! directory (`DOT_AGENT_DECK_STATE_DIR`). Each test also carries its own hard guard,
 //! so a hook that hangs fails the test instead of stalling CI.
 //!
 //! Deliberately not linking `tests/common/mod.rs`: the crate-internal
@@ -55,7 +55,7 @@ const BIG_COMMAND_BYTES: usize = 1024 * 1024;
 enum Behaviour {
     /// Accept and hold the connection open without ever reading from it.
     NeverRead,
-    /// Read at most 64 KiB every 400 ms, so each write of the hook moves
+    /// Read at most 64 KiB every 200 ms, so each write of the hook moves
     /// within its idle timeout and only the watchdog can end the run.
     SlowRead,
     /// Read everything the peer sends until it closes.
@@ -157,7 +157,7 @@ fn serve(
                 if let Ok(0) = stream.read(&mut buf) {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(400));
+                std::thread::sleep(Duration::from_millis(200));
             }
             Behaviour::Collect => match stream.read(&mut buf) {
                 Ok(0) => break,
@@ -187,8 +187,8 @@ fn hook_command(dir: &Path, budget_ms: &str) -> Command {
         .args(["hook", "--agent", "claude-code"])
         .env("HOME", dir)
         .env("DOT_AGENT_DECK_SOCKET", dir.join("hook.sock"))
-        // hook.log lands next to this path, so it is `<dir>/hook.log`.
         .env("DOT_AGENT_DECK_LOG", dir.join("deck.log"))
+        // hook.log lands here, so it is `<dir>/hook.log`.
         .env("DOT_AGENT_DECK_STATE_DIR", dir)
         .env("DOT_AGENT_DECK_PANE_ID", PANE)
         .env("DOT_AGENT_DECK_HOOK_STDIN_MS", STDIN_MS)
@@ -374,13 +374,16 @@ fn hooks_bound_012_a_daemon_that_never_reads_ends_the_hook() {
     assert!(outcome.starts_with("write_failed:"), "{line}");
 }
 
-/// Scenario: The daemon reads 64 KiB every 400 ms, so every write of the hook moves within its 500 ms idle timeout and only the overall watchdog can end the run. The hook exits 0 at about the 1.5 s budget and hook.log records `outcome=watchdog stage=write`.
+/// Scenario: The daemon reads 64 KiB every 200 ms, so every write of the hook moves within its 1.2 s idle timeout and only the overall watchdog can end the run. The hook exits 0 at about the 1.5 s budget and hook.log records `outcome=watchdog stage=write`.
 #[spec("hooks/bound/013")]
 #[test]
 fn hooks_bound_013_a_slow_daemon_is_cut_by_the_watchdog() {
     let temp = test_temp::tempdir().expect("create hook directory");
     let _daemon = FakeDaemon::start(&temp.path().join("hook.sock"), Behaviour::SlowRead);
     let mut child = hook_command(temp.path(), BUDGET_MS)
+        // One second above the reader's pause, so a loaded runner does not end
+        // the run at the idle timeout before the watchdog does.
+        .env("DOT_AGENT_DECK_HOOK_SEND_MS", "1200")
         .spawn()
         .expect("spawn hook");
     let started = Instant::now();
@@ -516,4 +519,84 @@ fn hooks_bound_016_a_slow_event_build_is_cut_by_the_watchdog() {
     assert_eq!(field(&line, "event"), Some("StopFailure"), "{line}");
     assert_eq!(field(&line, "outcome"), Some("watchdog"), "{line}");
     assert_eq!(field(&line, "stage"), Some("build"), "{line}");
+}
+
+/// Write `payload` to the child's stdin in two parts, the second one long after
+/// the 300 ms stdin deadline, then close it.
+fn feed_stdin_in_two_parts(child: &mut Child, payload: Vec<u8>) -> JoinHandle<()> {
+    let mut stdin = child.stdin.take().expect("hook stdin");
+    std::thread::spawn(move || {
+        // All but the last bytes, so the event name is in the first part.
+        let (first, rest) = payload.split_at(payload.len() - 8);
+        let _ = stdin.write_all(first);
+        let _ = stdin.flush();
+        std::thread::sleep(Duration::from_millis(900));
+        let _ = stdin.write_all(rest);
+        drop(stdin);
+    })
+}
+
+/// Scenario: A `PermissionRequest` and a `Stop` payload each arrive in two parts, the second one well after the stdin deadline. Both runs wait for the whole payload: the daemon gets the event and hook.log records no `stdin_timeout`.
+#[spec("hooks/bound/022")]
+#[test]
+fn hooks_bound_022_a_late_non_status_payload_is_waited_for() {
+    let stop = json!({
+        "session_id": SESSION,
+        "cwd": "/home/user/code/wt",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "done",
+    });
+    for payload in [permission_request_question(), stop] {
+        let name = payload["hook_event_name"].clone();
+        let temp = test_temp::tempdir().expect("create hook directory");
+        let daemon = FakeDaemon::start(&temp.path().join("hook.sock"), Behaviour::HoldThenClose);
+        let mut child = hook_command(temp.path(), BUDGET_MS)
+            .spawn()
+            .expect("spawn hook");
+        let started = Instant::now();
+        let feeder = feed_stdin_in_two_parts(&mut child, payload.to_string().into_bytes());
+
+        let finished = wait_with_guard(child, started);
+        let _ = feeder.join();
+
+        assert_exit_zero(&finished);
+        let connections = daemon.wait_for_connections(1, Duration::from_secs(5));
+        assert!(
+            connections.iter().any(|sent| !sent.is_empty()),
+            "{name}: the daemon got no event: {connections:?}"
+        );
+        let line = only_hook_log_line(temp.path());
+        assert_log_shape(&line);
+        assert_eq!(field(&line, "event"), name.as_str(), "{line}");
+        assert_ne!(field(&line, "outcome"), Some("stdin_timeout"), "{line}");
+    }
+}
+
+/// Scenario: `DOT_AGENT_DECK_LOG` names a file in another directory than the state directory. The hook writes `hook.log` in the state directory and nothing beside the named file.
+#[spec("hooks/bound/023")]
+#[test]
+fn hooks_bound_023_hook_log_stays_in_the_state_directory() {
+    let temp = test_temp::tempdir().expect("create hook directory");
+    let elsewhere = temp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("create the log directory");
+    let mut child = hook_command(temp.path(), BUDGET_MS)
+        .env("DOT_AGENT_DECK_LOG", elsewhere.join("deck.log"))
+        .spawn()
+        .expect("spawn hook");
+    let started = Instant::now();
+    let feeder = feed_stdin(
+        &mut child,
+        pre_tool_use_bash("true").to_string().into_bytes(),
+    );
+
+    let finished = wait_with_guard(child, started);
+    let _ = feeder.join();
+
+    assert_exit_zero(&finished);
+    assert_log_shape(&only_hook_log_line(temp.path()));
+    assert!(
+        !elsewhere.join("hook.log").exists(),
+        "hook.log must not be written beside DOT_AGENT_DECK_LOG"
+    );
 }

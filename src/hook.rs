@@ -642,7 +642,9 @@ fn question_version_line(program: &str) -> Option<String> {
 pub fn handle_hook(agent: &str) -> ExitCode {
     let mut run = HookRun::new();
     let code = handle_hook_inner(agent, &mut run);
-    // Issue #874: every run leaves one line in `hook.log`. The watchdog of a
+    // Issue #874: a run that gets this far leaves one line in `hook.log`; a
+    // held question that the agent kills, or that `exit_when_orphaned` ends,
+    // leaves none. The watchdog of a
     // status-only run may have taken the claim first; it then logs and exits.
     // The write is bounded too: a stalled filesystem cannot hold the exit.
     if claim_log(&run.claim) {
@@ -689,11 +691,18 @@ fn handle_hook_inner(agent: &str, run: &mut HookRun) -> ExitCode {
     let budgets = StatusHookBudgets::from_env();
     // Every Claude Code run reads stdin under a deadline: the event name is
     // inside the payload, so the deadline cannot wait for the class (issue
-    // #874). A payload that is whole JSON by then is kept. Other agents read
-    // as they always did.
+    // #874). At the deadline only a status-only payload, or a stdin that has
+    // sent nothing, is given up; any other payload is still waited for. A
+    // payload that is whole JSON by then is kept. Other agents read as they
+    // always did.
     let stdin_started = std::time::Instant::now();
     let read = if is_claude {
-        read_stdin_within(std::io::stdin(), MAX_HOOK_STDIN_BYTES, budgets.stdin)
+        read_stdin_within_unless(
+            std::io::stdin(),
+            MAX_HOOK_STDIN_BYTES,
+            budgets.stdin,
+            may_give_up_on_stdin,
+        )
     } else {
         read_stdin().map_or(StdinRead::Failed, StdinRead::Complete)
     };
@@ -1460,7 +1469,8 @@ fn exit_when_orphaned() {
 }
 
 /// How long a status-only Claude Code hook waits for its payload on stdin
-/// before it gives up and exits 0 (issue #874).
+/// before it gives up and exits 0 (issue #874). A payload of any other event
+/// that is still arriving then is waited for ([`may_give_up_on_stdin`]).
 pub const STATUS_HOOK_STDIN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a status-only hook waits to connect to the daemon, and the idle
 /// timeout of each write to it (issue #874).
@@ -1628,12 +1638,13 @@ pub(crate) fn claim_log(claim: &std::sync::atomic::AtomicBool) -> bool {
         .is_ok()
 }
 
-/// What [`read_stdin_within`] found.
+/// What [`read_stdin_within_unless`] found.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StdinRead {
     /// Stdin reached its end inside the deadline: the whole payload.
     Complete(String),
-    /// The deadline passed first: the bytes that had arrived.
+    /// The deadline passed and the read was given up: the bytes that had
+    /// arrived.
     TimedOut(Vec<u8>),
     /// More than the cap arrived.
     OverCap,
@@ -1641,15 +1652,32 @@ pub(crate) enum StdinRead {
     Failed,
 }
 
-/// Read `reader` until it ends, for at most `wait`. The reader runs on a thread
-/// of its own that hands over each chunk as it arrives, so a stdin nobody closes
-/// costs the wait and never the run, and the bytes read before the deadline are
-/// kept. The cap rule is [`read_stdin`]'s: over the cap is rejected, never cut.
-pub(crate) fn read_stdin_within<R>(mut reader: R, cap: u64, wait: std::time::Duration) -> StdinRead
+/// [`read_stdin_within_unless`] with a deadline that always holds.
+#[cfg(test)]
+pub(crate) fn read_stdin_within<R>(reader: R, cap: u64, wait: std::time::Duration) -> StdinRead
 where
     R: std::io::Read + Send + 'static,
 {
-    let deadline = std::time::Instant::now() + wait;
+    read_stdin_within_unless(reader, cap, wait, |_| true)
+}
+
+/// Read `reader` until it ends, giving up once `wait` has passed and `give_up`
+/// agrees on the bytes read so far. When it does not agree, the read goes on to
+/// the end, and `give_up` is asked again after each later chunk. The reader runs on a thread
+/// of its own that hands over each chunk as it arrives, so a stdin nobody closes
+/// costs the wait and never the run, and the bytes read before the deadline are
+/// kept. The cap rule is [`read_stdin`]'s: over the cap is rejected, never cut.
+pub(crate) fn read_stdin_within_unless<R>(
+    mut reader: R,
+    cap: u64,
+    wait: std::time::Duration,
+    give_up: impl Fn(&[u8]) -> bool,
+) -> StdinRead
+where
+    R: std::io::Read + Send + 'static,
+{
+    // `None` once the deadline passed and the payload has to be waited for.
+    let mut deadline = Some(std::time::Instant::now() + wait);
     let (tx, rx) = std::sync::mpsc::sync_channel::<std::io::Result<Vec<u8>>>(4);
     std::thread::spawn(move || {
         let mut chunk = vec![0_u8; 64 * 1024];
@@ -1669,12 +1697,22 @@ where
     });
     let mut bytes = Vec::new();
     loop {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        match rx.recv_timeout(left) {
+        let next = match deadline {
+            Some(deadline) => {
+                rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            }
+            None => rx
+                .recv()
+                .map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+        };
+        match next {
             Ok(Ok(chunk)) => {
                 bytes.extend_from_slice(&chunk);
                 if bytes.len() as u64 > cap {
                     return StdinRead::OverCap;
+                }
+                if deadline.is_none() && give_up(&bytes) {
+                    return StdinRead::TimedOut(bytes);
                 }
             }
             Ok(Err(_)) => return StdinRead::Failed,
@@ -1683,10 +1721,64 @@ where
                 return String::from_utf8(bytes).map_or(StdinRead::Failed, StdinRead::Complete);
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                return StdinRead::TimedOut(bytes);
+                if give_up(&bytes) {
+                    return StdinRead::TimedOut(bytes);
+                }
+                deadline = None;
             }
         }
     }
+}
+
+/// Whether a Claude Code run may stop waiting for stdin once its deadline has
+/// passed: nothing has arrived, the payload is already whole, or what has
+/// arrived names a status-only event. A part payload of any other event, or
+/// one that has not named its event yet, is waited for.
+fn may_give_up_on_stdin(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return true;
+    }
+    // Parsed only when it can be whole, so a long payload that is still
+    // arriving is not parsed again at every chunk.
+    let whole = bytes.trim_ascii_end().ends_with(b"}")
+        && serde_json::from_slice::<serde_json::Map<String, Value>>(bytes).is_ok();
+    whole
+        || partial_hook_event_name(bytes)
+            .is_some_and(|name| STATUS_ONLY_HOOK_EVENTS.contains(&name.as_str()))
+}
+
+/// The top-level `hook_event_name` of a payload that may be cut off, `None`
+/// when the bytes end before it. A key of that name inside another value (a
+/// command, a prompt) is not it.
+fn partial_hook_event_name(bytes: &[u8]) -> Option<String> {
+    struct EventName<'a>(&'a mut Option<String>);
+
+    impl<'de> serde::de::Visitor<'de> for EventName<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a hook payload")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "hook_event_name" {
+                    *self.0 = Some(map.next_value()?);
+                    break;
+                }
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut name = None;
+    // The error is expected: the object is left before its end.
+    let _ = serde::de::Deserializer::deserialize_map(
+        &mut serde_json::Deserializer::from_slice(bytes),
+        EventName(&mut name),
+    );
+    name
 }
 
 /// The text of `bytes` when it is one whole JSON object already: the writer
@@ -2067,6 +2159,129 @@ mod status_hook_bound_tests {
         assert_eq!(read, StdinRead::TimedOut(Vec::new()));
         assert_eq!(whole_json_payload(Vec::new()), None);
         drop(tx);
+    }
+
+    /// Scenario: A stdin that is still open at the deadline has sent part of a payload. It is given up only when that part names one of the status-only events: a `PermissionRequest`, `Stop`, `UserPromptSubmit` or `SessionStart`, a part that has not named its event yet, and one that only quotes a status name inside another value are each read to the end.
+    #[spec("hooks/bound/019")]
+    #[test]
+    fn hooks_bound_019_only_a_status_payload_is_given_up_at_the_stdin_deadline() {
+        let in_two_parts = |first: &str, rest: &str| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(first.as_bytes().to_vec()).expect("send the start");
+            let rest = rest.as_bytes().to_vec();
+            let writer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(700));
+                // The reader is gone when the read was given up.
+                let _ = tx.send(rest);
+            });
+            let read = read_stdin_within_unless(
+                HeldOpen(rx),
+                1024,
+                Duration::from_millis(200),
+                may_give_up_on_stdin,
+            );
+            writer.join().expect("writer");
+            read
+        };
+        for (first, rest) in [
+            (
+                r#"{"hook_event_name":"PermissionRequest","to"#,
+                r#"ol_name":"Bash"}"#,
+            ),
+            (
+                r#"{"hook_event_name":"Stop","last_assistant_message":"a"#,
+                r#"b"}"#,
+            ),
+            (
+                r#"{"hook_event_name":"UserPromptSubmit","prompt":"a"#,
+                r#"b"}"#,
+            ),
+            (
+                r#"{"hook_event_name":"SessionStart","sou"#,
+                r#"rce":"startup"}"#,
+            ),
+            (r#"{"session_id":"s","hook_ev"#, r#"ent_name":"Stop"}"#),
+            (
+                r#"{"tool_input":{"hook_event_name":"PreToolUse"},"prompt":"a"#,
+                r#"","hook_event_name":"Stop"}"#,
+            ),
+        ] {
+            assert_eq!(
+                in_two_parts(first, rest),
+                StdinRead::Complete(format!("{first}{rest}")),
+                "{first}"
+            );
+        }
+        for name in STATUS_ONLY_HOOK_EVENTS {
+            let first = format!(r#"{{"session_id":"s","hook_event_name":"{name}","cwd":"/w"#);
+            assert_eq!(
+                in_two_parts(&first, r#""}"#),
+                StdinRead::TimedOut(first.clone().into_bytes()),
+                "{name}"
+            );
+        }
+        // A status name that only shows up after the deadline ends the wait.
+        assert!(matches!(
+            in_two_parts(
+                r#"{"session_id":"s","#,
+                r#""hook_event_name":"PreToolUse","#
+            ),
+            StdinRead::TimedOut(_)
+        ));
+    }
+
+    /// Scenario: The status-only list is exactly the nine events that only report status, for Claude Code's agent names only. `Stop`, `SessionStart`, `UserPromptSubmit` and `PermissionRequest`, and every other agent, are outside the bounds.
+    #[spec("hooks/bound/020")]
+    #[test]
+    fn hooks_bound_020_the_status_only_list_is_exactly_nine_events() {
+        assert_eq!(
+            STATUS_ONLY_HOOK_EVENTS,
+            [
+                "PreToolUse",
+                "PostToolUse",
+                "PostToolUseFailure",
+                "Notification",
+                "PreCompact",
+                "SubagentStart",
+                "SubagentStop",
+                "StopFailure",
+                "SessionEnd",
+            ]
+        );
+        for agent in ["claude-code", "claude_code", "claude"] {
+            for name in STATUS_ONLY_HOOK_EVENTS {
+                assert!(status_only_hook(agent, name), "{agent} {name}");
+            }
+            for name in [
+                "Stop",
+                "SessionStart",
+                "UserPromptSubmit",
+                "PermissionRequest",
+            ] {
+                assert!(!status_only_hook(agent, name), "{agent} {name}");
+            }
+        }
+        for agent in ["codex", "opencode", "devin", "antigravity"] {
+            assert!(!status_only_hook(agent, "PreToolUse"), "{agent}");
+        }
+    }
+
+    /// Scenario: A run that turns out not to be status-only disarms its watchdog. The watchdog is taken away, its action never runs, the log claim stays free, and disarming a run with no watchdog does nothing.
+    #[spec("hooks/bound/021")]
+    #[test]
+    fn hooks_bound_021_disarming_stops_the_watchdog() {
+        let claim = Arc::new(AtomicBool::new(false));
+        let (watchdog, fired) = arm_reporting(Duration::from_millis(200), HookStage::Build, &claim);
+        let mut watchdog = Some(watchdog);
+        disarm(&mut watchdog);
+        assert!(watchdog.is_none());
+        assert_eq!(
+            fired.recv_timeout(Duration::from_millis(600)),
+            Err(mpsc::RecvTimeoutError::Disconnected),
+            "a disarmed watchdog must never fire"
+        );
+        disarm(&mut watchdog);
+        assert!(claim_log(&claim), "the run still owns its log line");
     }
 
     /// Scenario: The last hook.log write of a run is stuck, as on a stalled filesystem. The bounded write gives up at its wait and returns, well before the stuck write would, and a write that finishes in time is reported as finished.
