@@ -356,3 +356,39 @@ fn ref_ancestor_dirs_run_nearest_first_and_stop_at_the_namespace() {
     assert!(ref_ancestor_dirs("refs/heads").is_empty());
     assert!(ref_ancestor_dirs("HEAD").is_empty());
 }
+
+/// The update check, `upgrade`, release downloads and provenance verification
+/// all read `repo_identity`, so none of them may name upstream's repository.
+/// Spelled out as literals so that an upstream sync which restores upstream's
+/// slug fails here.
+#[test]
+fn releases_come_from_this_repository_and_never_upstream() {
+    use dot_agent_deck::repo_identity;
+
+    assert_eq!(repo_identity::SLUG, "prageethwarnakci/agent-worker-deck");
+    assert_eq!(
+        repo_identity::RELEASES_API_URL,
+        "https://api.github.com/repos/prageethwarnakci/agent-worker-deck/releases/latest"
+    );
+    assert_eq!(
+        repo_identity::RELEASES_LIST_API_URL,
+        "https://api.github.com/repos/prageethwarnakci/agent-worker-deck/releases?per_page=100"
+    );
+    assert_eq!(
+        repo_identity::RELEASE_DOWNLOAD_BASE,
+        "https://github.com/prageethwarnakci/agent-worker-deck/releases/download"
+    );
+
+    assert_eq!(
+        dot_agent_deck::remote::RELEASE_BASE,
+        "https://github.com/prageethwarnakci/agent-worker-deck/releases/download"
+    );
+
+    // Under `e2e` the environment may point a source at a fake release server.
+    if !cfg!(feature = "e2e") {
+        let source = dot_agent_deck::self_upgrade::ReleaseSource::from_build();
+        assert_eq!(source.api_url, repo_identity::RELEASES_API_URL);
+        assert_eq!(source.list_url, repo_identity::RELEASES_LIST_API_URL);
+        assert_eq!(source.download_base, repo_identity::RELEASE_DOWNLOAD_BASE);
+    }
+}

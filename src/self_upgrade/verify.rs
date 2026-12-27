@@ -435,8 +435,9 @@ mod tests {
     const MANIFEST: &[u8] = b"the manifest bytes\n";
 
     fn verify_line(version: &str) -> String {
+        let repo = crate::repo_identity::SLUG;
         format!(
-            "{GH} attestation verify /s/checksums.txt --repo vfarcic/dot-agent-deck --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml --source-ref refs/tags/v{version} --format json"
+            "{GH} attestation verify /s/checksums.txt --repo {repo} --signer-workflow {repo}/.github/workflows/release.yml --source-ref refs/tags/v{version} --format json"
         )
     }
 
