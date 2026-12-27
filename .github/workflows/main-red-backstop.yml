@@ -40,6 +40,8 @@ concurrency:
 
 jobs:
   backstop:
+    # Off outside upstream: it messages upstream's maintainer.
+    if: github.repository == 'vfarcic/dot-agent-deck'
     runs-on: ubuntu-latest
     permissions:
       contents: read   # check out the script

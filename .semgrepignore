@@ -1,0 +1,19 @@
+# Build output -- not source, nothing to scan.
+target/
+
+# Generated test fixtures -- terminal-capture snapshots, not hand-written code.
+tests/snapshots/
+
+# Per-clone dev state, never committed.
+.dot-agent-deck/
+
+# Docusaurus build output and its node_modules.
+site/build/
+site/node_modules/
+
+# The desktop app is not built or shipped here. Its tests and sources embed
+# bidirectional control characters on purpose, to prove they are stripped.
+desktop/
+
+# Holds a made-up AWS access key id that the secret-redaction check feeds in.
+tests/support/codex_head_echo_export_checks.py

@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   stale:
+    # Off outside upstream: nothing here is closed for inactivity.
+    if: github.repository == 'vfarcic/dot-agent-deck'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11

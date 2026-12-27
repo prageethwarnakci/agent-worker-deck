@@ -695,12 +695,13 @@ jobs:
   # `*-pc-windows-*` leg either); and a Windows GUI cannot reach a remote Linux
   # daemon instead, because the IPC transport is a named pipe on Windows and a
   # Unix socket everywhere else. See PRD #740 Decision 1, and issue #741.
+  # The desktop app is not released here; upstream only.
   desktop-bundle:
     needs: prepare
     # `inputs` is empty on a tag push, so this is true and the default is to
     # bundle on every release. The input is an escape hatch for cutting a
     # release while the bundler is known-broken, not an opt-in.
-    if: ${{ !inputs.skip_desktop }}
+    if: ${{ github.repository == 'vfarcic/dot-agent-deck' && !inputs.skip_desktop }}
     strategy:
       # One platform's bundler breaking must not cancel the other's; a macOS
       # app is still worth signing and publishing when the Linux leg fails.
@@ -1000,6 +1001,7 @@ jobs:
   # `desktop-publish` still uploads the `.deb` when this job fails. It does
   # stop the release being published (issue #2878): there is no `.dmg`, so the
   # gate leaves the release a draft.
+  # The desktop app is not released here; upstream only.
   desktop-sign:
     needs: [desktop-bundle]
     # `!cancelled()` because `needs` on the bundle MATRIX resolves to the
@@ -1007,7 +1009,7 @@ jobs:
     # away a macOS app that built fine -- the #768 defect `desktop-publish`
     # already guards against. Whether the macOS leg itself produced an app is
     # answered by the download step below.
-    if: ${{ !cancelled() && !inputs.skip_desktop }}
+    if: ${{ github.repository == 'vfarcic/dot-agent-deck' && !cancelled() && !inputs.skip_desktop }}
     runs-on: macos-latest
     environment: desktop-signing
     # Job-level permissions replace the workflow-level `contents: write`. This
@@ -1741,6 +1743,7 @@ jobs:
   # partial set is still right: the draft is invisible until `publish`, and a
   # platform already on it is one fewer thing for a rerun, or for a person
   # leaving the other platform out, to supply.
+  # The desktop app is not released here; upstream only.
   desktop-publish:
     # `desktop-sign` because the macOS `.dmg` is now its output, not the bundle
     # matrix's; `desktop-bundle` still, because the Linux `.deb` comes from
@@ -1759,7 +1762,7 @@ jobs:
     # which can see the artifacts and say which platforms are missing. The same
     # holds for `desktop-sign`: when it fails there is no `.dmg`, and the `.deb`
     # is still published.
-    if: ${{ !cancelled() && needs.finalize.result == 'success' && !inputs.skip_desktop }}
+    if: ${{ github.repository == 'vfarcic/dot-agent-deck' && !cancelled() && needs.finalize.result == 'success' && !inputs.skip_desktop }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
