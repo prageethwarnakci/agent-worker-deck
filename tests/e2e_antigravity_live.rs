@@ -69,7 +69,7 @@ impl Agy {
         deck.wait_for_string("No active agents");
         seed_home(deck.home_dir(), deck.workdir()).expect("seed isolated Antigravity HOME");
         let binary = common::contained_deck_binary();
-        let installed = deck.home_dir().join(".local/bin/dot-agent-deck");
+        let installed = deck.home_dir().join(".local/bin/agent-worker-deck");
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         if !installed.exists() && std::fs::hard_link(binary, &installed).is_err() {
             std::fs::copy(binary, &installed).unwrap();

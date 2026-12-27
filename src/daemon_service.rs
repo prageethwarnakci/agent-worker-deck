@@ -1115,7 +1115,7 @@ async fn install_task_scheduler(
             println!(
                 "a daemon not started by the task is running, so task {name} was registered \
                  but not started; it starts at your next logon. To switch now: \
-                 `dot-agent-deck daemon stop`, then `schtasks /Run /TN {name}`"
+                 `agent-worker-deck daemon stop`, then `schtasks /Run /TN {name}`"
             );
         }
     }
@@ -1181,7 +1181,7 @@ async fn install_systemd(file: &Path, changed: bool) -> Result<(), String> {
             println!(
                 "a daemon not started by systemd is running, so {SYSTEMD_UNIT} was enabled \
                  but not started; it starts at your next login. To switch now: \
-                 `dot-agent-deck daemon stop`, then `systemctl --user start {SYSTEMD_UNIT}`"
+                 `agent-worker-deck daemon stop`, then `systemctl --user start {SYSTEMD_UNIT}`"
             );
         }
     }
@@ -1255,7 +1255,7 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
             println!(
                 "a daemon not started by launchd is running, so the LaunchAgent was not \
                  started; it starts at your next login. To switch now: \
-                 `dot-agent-deck daemon stop`, then `{start}`"
+                 `agent-worker-deck daemon stop`, then `{start}`"
             );
         }
     }
@@ -1325,7 +1325,7 @@ pub async fn run_uninstall() -> Result<(), String> {
         println!(
             "the daemon the service started is still running, with its agents, and will not \
              start again at login. Until it stops, the service manager still restarts it if it \
-             crashes; `dot-agent-deck daemon stop` stops it for good"
+             crashes; `agent-worker-deck daemon stop` stops it for good"
         );
     }
     Ok(())

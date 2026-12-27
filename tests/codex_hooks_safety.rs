@@ -94,7 +94,7 @@ fn seed_durable_binary(home: &std::path::Path) -> std::path::PathBuf {
     std::fs::create_dir_all(&bin_dir).expect("create durable bin dir");
     let durable = bin_dir.join(format!(
         "{}{}",
-        dot_agent_deck::platform::paths::DEFAULT_BINARY_NAME,
+        dot_agent_deck::platform::paths::INSTALLED_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ));
     std::fs::write(&durable, "#!/bin/sh\nexit 0\n").expect("write durable deck");

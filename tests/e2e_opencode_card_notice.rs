@@ -68,16 +68,16 @@ const SILENT_GRACE: Duration = Duration::from_secs(45);
 /// rows at this width (the card wraps a notice over up to three); the whole
 /// sentence is asserted through `daemon status --json`.
 const SHARED_LINE: &str = "Add --standalone to the command or run opencode";
-const NOT_WORKING_LINE: &str = "Run dot-agent-deck hooks install --agent opencode";
+const NOT_WORKING_LINE: &str = "Run agent-worker-deck hooks install --agent";
 const MAYBE_SHARED_LINE: &str = "Add --standalone to the command (OpenCode 2) or run";
 const TOO_OLD_LINE: &str = "Upgrade OpenCode to 1.18.29 or later";
 
 const SHARED_TEXT: &str = "Add --standalone to the command or run opencode service set disabled true, then restart: OpenCode 2's shared service hides this agent";
-const NOT_WORKING_TEXT: &str = "Run dot-agent-deck hooks install --agent opencode, then restart: the deck's OpenCode plugin is not reporting from this agent";
+const NOT_WORKING_TEXT: &str = "Run agent-worker-deck hooks install --agent opencode, then restart: the deck's OpenCode plugin is not reporting from this agent";
 /// The not-reporting sentence for a client whose version the deck does not
 /// know and which runs no private server: it may be an OpenCode 2 on the
 /// shared service, so both fixes are named.
-const MAYBE_SHARED_TEXT: &str = "Add --standalone to the command (OpenCode 2) or run dot-agent-deck hooks install --agent opencode, then restart: the deck's OpenCode plugin is not reporting";
+const MAYBE_SHARED_TEXT: &str = "Add --standalone to the command (OpenCode 2) or run agent-worker-deck hooks install --agent opencode, then restart: the deck's OpenCode plugin is not reporting";
 const TOO_OLD_TEXT: &str =
     "Upgrade OpenCode to 1.18.29 or later, then restart: version 1.18.28 is too old for the deck";
 
@@ -480,7 +480,7 @@ fn opencode_061_opencode_2_on_the_shared_service_is_named_on_its_card_and_standa
     shown_on_cards(&deck, SHARED_LINE, 2);
 }
 
-/// Scenario: Start three OpenCode 2 panes through wrapper scripts, whose binary the deck never probed: an `opencode --standalone` whose integration never reports to the deck (as when OpenCode cannot find the deck's plugin), a plain `opencode` that never reports either, and an `opencode --standalone` that reports once as it starts and then sits idle. After the deck's grace, the silent standalone card tells the user to run `dot-agent-deck hooks install --agent opencode` and restart, the silent plain card names both `--standalone` (OpenCode 2) and that command, since the deck cannot tell whether it is an OpenCode 2 on the shared service, and the idle healthy card says nothing over the same window.
+/// Scenario: Start three OpenCode 2 panes through wrapper scripts, whose binary the deck never probed: an `opencode --standalone` whose integration never reports to the deck (as when OpenCode cannot find the deck's plugin), a plain `opencode` that never reports either, and an `opencode --standalone` that reports once as it starts and then sits idle. After the deck's grace, the silent standalone card tells the user to run `agent-worker-deck hooks install --agent opencode` and restart, the silent plain card names both `--standalone` (OpenCode 2) and that command, since the deck cannot tell whether it is an OpenCode 2 on the shared service, and the idle healthy card says nothing over the same window.
 #[spec("inbox/opencode/062")]
 #[test]
 fn opencode_062_a_silent_integration_is_named_on_its_card_and_an_idle_healthy_one_is_not() {

@@ -379,7 +379,7 @@ impl UpgradeAllDialog {
             Phase::Failed { reason, started } => {
                 lines.push((
                     if *started {
-                        "Upgrade all stopped unexpectedly, so it is not known how far it got. `dot-agent-deck connect <name>` shows what a daemon runs now."
+                        "Upgrade all stopped unexpectedly, so it is not known how far it got. `agent-worker-deck connect <name>` shows what a daemon runs now."
                     } else {
                         "Nothing was checked or upgraded."
                     }

@@ -66,9 +66,12 @@ fn selection_019_enter_paints_highlight_on_orchestration_real_binary() {
     // Round-trip: Orchestration → Dashboard → Orchestration. The highlight
     // clears on the tab switch (SC1 / orchestration_003).
     deck.send_bytes(b"\x1b[D"); // Left → previous tab → Dashboard
-    deck.wait_for_absence("worker"); // left the orchestration (role cards gone; role panes are excluded from the Dashboard)
+    // Left the orchestration. The Dashboard excludes its two role panes; its
+    // title holds the word "worker" (the product name), so wait for the count.
+    deck.wait_for_string("0/2 agent(s)");
     deck.wait_for_absence("\u{25b8}"); // highlight cleared
     deck.send_bytes(b"\x1b[C"); // Right → next tab → Orchestration
+    deck.wait_for_absence("0/2 agent(s)"); // the Dashboard title is gone
     deck.wait_for_string("worker"); // back on the Orchestration deck
 
     // THE REGRESSION: Enter on the Orchestration deck must RESTORE the previous

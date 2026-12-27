@@ -46,7 +46,7 @@ pub const WAKE_HOLD_NOT_TAKEN: &str =
     "waiting: the agent did not take the deck's Enter. Send it a prompt.";
 /// Issue #2389: the card's words for [`WakeHold::NoActivity`], a sibling of
 /// [`WAKE_STALLED`] for an agent that reads busy.
-pub const WAKE_HOLD_NO_ACTIVITY: &str = "not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.";
+pub const WAKE_HOLD_NO_ACTIVITY: &str = "not taken: the agent shows as busy but has sent nothing for a while. Ask it to run agent-worker-deck inbox fetch.";
 /// The card's words for [`WakeHold::UncertainInput`] while messages wait.
 pub const WAKE_HOLD_UNCERTAIN_INPUT: &str =
     "waiting: the deck's notice may be in its input. Check it before Enter.";
@@ -62,7 +62,7 @@ pub const WAKE_HOLD_DIALOG_DURING_RING_ALONE: &str =
     "A dialog may have taken the deck's keys. Check the agent's pane.";
 /// PRD #1666 part 3 (Q35, R4 §7.5): the card's words for
 /// [`WakeHold::NeedsFetch`].
-pub const WAKE_HOLD_NEEDS_FETCH: &str = "waiting: ask the agent to run dot-agent-deck inbox fetch; reinstall the deck integration to restore automatic delivery";
+pub const WAKE_HOLD_NEEDS_FETCH: &str = "waiting: ask the agent to run agent-worker-deck inbox fetch; reinstall the deck integration to restore automatic delivery";
 /// PRD #1666 part 3 (Q35): the card's words for [`WakeHold::CannotCheck`]
 /// when no [`HoldDetail`] this build understands says why.
 pub const WAKE_HOLD_CANNOT_CHECK: &str =
@@ -375,11 +375,11 @@ pub const ADAPTER_TOO_OLD: &str =
     "this agent's deck integration is out of date; restart the agent to update it";
 /// PRD #1666 §11: the deck could not rewrite the agent's integration files
 /// as the agent started, so a restart does not update them.
-pub const REFRESH_FAILED: &str = "the deck could not update this agent's deck integration: run dot-agent-deck hooks install --agent opencode to see why, then restart the agent";
+pub const REFRESH_FAILED: &str = "the deck could not update this agent's deck integration: run agent-worker-deck hooks install --agent opencode to see why, then restart the agent";
 /// PRD #1666 G6: [`REFRESH_FAILED`] for a Pi agent, whose extension is
 /// written by `orchestrator setup` into the directory its own `HOME` and
 /// `PI_CODING_AGENT_DIR` resolve.
-pub const REFRESH_FAILED_PI: &str = "the deck could not update this agent's Pi extension: run dot-agent-deck orchestrator setup with the same HOME and PI_CODING_AGENT_DIR as the agent to see why, then restart the agent";
+pub const REFRESH_FAILED_PI: &str = "the deck could not update this agent's Pi extension: run agent-worker-deck orchestrator setup with the same HOME and PI_CODING_AGENT_DIR as the agent to see why, then restart the agent";
 /// PRD #1666 §11: the capability probe proved the agent's CLI lacks the flag.
 pub const CLI_TOO_OLD: &str = "the dot-agent-deck command this agent runs does not support this deck's integration: upgrade dot-agent-deck, then restart the agent";
 /// PRD #1666 part 2 §2.7: the agent's deck hooks run a dot-agent-deck older
@@ -409,7 +409,7 @@ pub const STREAM_UNSUPPORTED: &str =
 /// take their messages themselves (Codex's, Devin's, an unknown one's), which
 /// only a dot-agent-deck from before those hooks moved onto message receipts
 /// sends.
-pub const WAIT_UNSUPPORTED: &str = "this inbox component cannot wait for messages: the agent's hooks or `dot-agent-deck inbox fetch` take them, so update the dot-agent-deck the agent runs";
+pub const WAIT_UNSUPPORTED: &str = "this inbox component cannot wait for messages: the agent's hooks or `agent-worker-deck inbox fetch` take them, so update the dot-agent-deck the agent runs";
 /// PRD #1666 §3: receipts cannot be recorded for this generation; `({error})`
 /// follows.
 pub const RECEIPTS_DEGRADED: &str =
@@ -629,13 +629,13 @@ impl WakeHold {
                 "a dialog opened in the worker's pane while the deck was typing, and may have received the deck's keys",
             ),
             WakeHold::NeedsFetch => Some(
-                "the deck can't wake the worker, so it takes its messages when it runs dot-agent-deck inbox fetch",
+                "the deck can't wake the worker, so it takes its messages when it runs agent-worker-deck inbox fetch",
             ),
             WakeHold::CannotCheck => Some(
                 "the deck can't check the worker's input box, so it doesn't type its notice there; the user can check its pane",
             ),
             WakeHold::NoActivity => Some(
-                "the worker shows as busy but has sent the deck nothing for a while, so its turn may have ended unseen; it takes its messages when it runs dot-agent-deck inbox fetch",
+                "the worker shows as busy but has sent the deck nothing for a while, so its turn may have ended unseen; it takes its messages when it runs agent-worker-deck inbox fetch",
             ),
             WakeHold::Unknown => None,
         }

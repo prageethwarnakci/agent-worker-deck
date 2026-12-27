@@ -1929,10 +1929,10 @@ fn docs_screenshot_whats_new_list() {
     capture(&deck, "whats-new-list", |grid| {
         let list = grid.contains("[Ask your agent a]") && grid.contains(&scrolled);
         if preview {
-            return list && grid.contains("dot-agent-deck docs ");
+            return list && grid.contains("agent-worker-deck docs ");
         }
         list && grid.contains("What's new lists what changed after an upgrade")
-            && grid.contains("dot-agent-deck docs upgrading")
+            && grid.contains("agent-worker-deck docs upgrading")
             && grid.contains("Removed")
             && grid.contains("Instead: Columns, to choose what the table shows")
     });

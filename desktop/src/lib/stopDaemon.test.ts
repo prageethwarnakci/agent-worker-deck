@@ -25,7 +25,7 @@ describe("a refused Stop in the TUI's words", () => {
     expect(rustString("STOP_ANYWAY_HINT"), "src/daemon_stop.rs defines STOP_ANYWAY_HINT").toBeDefined();
     expect(STOP_REFUSED_TITLE).toBe(rustString("STOP_REFUSED_TITLE"));
     expect(STOP_ANYWAY_HINT).toBe(rustString("STOP_ANYWAY_HINT"));
-    expect(STOP_ANYWAY_HINT).toContain("dot-agent-deck daemon stop --force");
+    expect(STOP_ANYWAY_HINT).toContain("agent-worker-deck daemon stop --force");
   });
 
   /** Scenario: the crate rejects a refused Stop daemon with its summary and agent lines as data; the webview turns that into the dialog's refusal, and any other rejection stays what it was. */

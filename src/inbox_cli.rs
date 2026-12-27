@@ -511,22 +511,22 @@ pub fn fetch(json: bool) -> ExitCode {
 /// PRD #1666 part 3 (H5): what `inbox fetch` says where it cannot take
 /// messages on receipts, which the deck requires.
 #[cfg(not(unix))]
-const FETCH_NOT_ON_THIS_PLATFORM: &str = "Could not fetch messages: dot-agent-deck inbox fetch does not run on this platform yet, so no message was taken and they stay waiting.";
+const FETCH_NOT_ON_THIS_PLATFORM: &str = "Could not fetch messages: agent-worker-deck inbox fetch does not run on this platform yet, so no message was taken and they stay waiting.";
 
 /// PRD #1666 part 3 (H4): what `inbox fetch` says when the deck did not
 /// confirm that it serves this command on receipts
 /// ([`crate::inbox_oneshot::Opened::Unsupported`]): nothing was taken.
-pub const CLI_RECEIPTS_UNSUPPORTED: &str = "Could not fetch messages: the deck daemon did not confirm that it can hand them to this `dot-agent-deck inbox fetch`, so no message was taken and they stay waiting. The daemon most likely runs an older dot-agent-deck than this command. Restart the deck daemon on this release (see \"Recycling the daemon\" in `dot-agent-deck docs troubleshooting`), or run `inbox fetch` with the dot-agent-deck the daemon runs.";
+pub const CLI_RECEIPTS_UNSUPPORTED: &str = "Could not fetch messages: the deck daemon did not confirm that it can hand them to this `agent-worker-deck inbox fetch`, so no message was taken and they stay waiting. The daemon most likely runs an older dot-agent-deck than this command. Restart the deck daemon on this release (see \"Recycling the daemon\" in `agent-worker-deck docs troubleshooting`), or run `inbox fetch` with the dot-agent-deck the daemon runs.";
 
 /// What `inbox fetch` says when the deck did not answer in time whether it
 /// serves this command, or did not take the fetch in time: the fetch was not
 /// sent, so nothing was taken. An older daemon answers nothing at all.
-pub const CLI_RECEIPTS_TIMED_OUT: &str = "Could not fetch messages: the deck daemon did not answer in time whether it can hand them to this `dot-agent-deck inbox fetch`, so no message was taken and they stay waiting. A busy daemon can answer late; one older than this command does not answer at all. Run the command again; if this keeps happening, restart the deck daemon on this release (see \"Recycling the daemon\" in `dot-agent-deck docs troubleshooting`).";
+pub const CLI_RECEIPTS_TIMED_OUT: &str = "Could not fetch messages: the deck daemon did not answer in time whether it can hand them to this `agent-worker-deck inbox fetch`, so no message was taken and they stay waiting. A busy daemon can answer late; one older than this command does not answer at all. Run the command again; if this keeps happening, restart the deck daemon on this release (see \"Recycling the daemon\" in `agent-worker-deck docs troubleshooting`).";
 
 /// What `inbox fetch` says when the connection was lost before the deck
 /// answered whether it serves this command: nothing was asked that could take
 /// mail.
-pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost before it answered, so no message was taken. Check that it is running with `dot-agent-deck daemon status`.";
+pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost before it answered, so no message was taken. Check that it is running with `agent-worker-deck daemon status`.";
 
 /// What `inbox fetch` says when the fetch was sent and its answer did not
 /// come in time. Unlike [`CLI_RECEIPTS_TIMED_OUT`], it does not say nothing

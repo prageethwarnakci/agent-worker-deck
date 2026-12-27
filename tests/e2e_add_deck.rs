@@ -279,7 +279,7 @@ fn remote_setup_005_dropped_reply_reports_an_unconfirmed_start() {
     let message = String::from_utf8_lossy(&output.stderr).to_lowercase();
     assert!(
         message.contains("confirm")
-            && (message.contains("dashboard") || message.contains("dot-agent-deck list"))
+            && (message.contains("dashboard") || message.contains("agent-worker-deck list"))
             && (message.contains("retry")
                 || message.contains("try again")
                 || message.contains("trying again"))

@@ -33,10 +33,10 @@ pub fn link_preamble(slug: &str) -> String {
         None => "the docs root".to_string(),
     };
     format!(
-        "[dot-agent-deck docs {slug}] Relative links resolve as files under docs/ would: a link \
-         to `path/page.md#heading` means `dot-agent-deck docs <topic>` at that heading, where \
+        "[agent-worker-deck docs {slug}] Relative links resolve as files under docs/ would: a link \
+         to `path/page.md#heading` means `agent-worker-deck docs <topic>` at that heading, where \
          <topic> is the link's path resolved against this page's directory ({base}) without \
-         `.md`; `dot-agent-deck docs` lists the topics."
+         `.md`; `agent-worker-deck docs` lists the topics."
     )
 }
 
@@ -66,7 +66,7 @@ pub fn render_all(pages: &[EmbeddedPage]) -> String {
     let mut out = String::from(
         "dot-agent-deck documentation, every page in reading order. Each page starts after a \
          line of the form `<!-- page: <topic> -->`; a relative link `path/page.md#heading` in a \
-         page means `dot-agent-deck docs <topic>` at that heading, with the path resolved \
+         page means `agent-worker-deck docs <topic>` at that heading, with the path resolved \
          against that page's directory as files under docs/ would.\n",
     );
     for page in pages {
@@ -173,7 +173,7 @@ mod tests {
         let top = link_preamble("orchestration");
         let nested = link_preamble("desktop/theme");
         assert!(!top.contains('\n') && !nested.contains('\n'));
-        assert!(top.contains("dot-agent-deck docs orchestration"));
+        assert!(top.contains("agent-worker-deck docs orchestration"));
         assert!(top.contains("the docs root"));
         assert!(nested.contains("`desktop/`"));
     }

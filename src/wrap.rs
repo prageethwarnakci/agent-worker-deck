@@ -776,8 +776,12 @@ fn deck_command_word(deck: &str, windows_host: bool) -> String {
 /// - a test-harness executable — those live in `target/<profile>/deps/`, so a
 ///   sibling `dot-agent-deck` one level up is preferred when present, which is
 ///   what lets in-process tests drive the build they just compiled;
-/// - a path that no longer exists: Linux reports a replaced binary as
-///   `<path> (deleted)`, routine while rebuilding during development;
+/// - a replaced binary, which Linux reports as `<path> (deleted)`: the suffix
+///   is dropped ([`crate::platform::paths::resolve_executable_path`]), so the
+///   file now at that path is taken, and if there is none the running binary's
+///   own file name is left to `$PATH`. A deck that is not a test harness never
+///   falls back to a `dot-agent-deck` by name, which would be upstream's deck
+///   beside an `agent-worker-deck` (issue #7);
 /// - a path a POSIX shell would not read back as the same file — nothing quotes
 ///   this command string there, so it is rejected rather than quoted, the posture
 ///   [`crate::platform::paths::binary_name`] takes for the same reason. The
@@ -793,14 +797,16 @@ fn deck_command_word(deck: &str, windows_host: bool) -> String {
 ///   is quoted instead ([`deck_command_word`]), so any character but a control
 ///   character or `"` (which no Windows path holds) is taken.
 ///
-/// The sibling looked for is the package's own file name
+/// The sibling looked for beside a test harness is the package's own file name
 /// ([`crate::platform::paths::durable_binary_file_name`], `.exe` on Windows),
 /// because that is what cargo names the bin target it builds next to its tests.
 fn resolve_deck_binary_for_wrap(
     current_exe: std::io::Result<std::path::PathBuf>,
     windows_host: bool,
 ) -> String {
-    use crate::platform::paths::{DEFAULT_BINARY_NAME, durable_binary_file_name, in_deps_dir};
+    use crate::platform::paths::{
+        DEFAULT_BINARY_NAME, durable_binary_file_name, in_deps_dir, resolve_executable_path,
+    };
     let usable = |path: &std::path::Path| -> Option<String> {
         let text = path.to_str()?;
         let name = path.file_name()?.to_str()?;
@@ -816,15 +822,20 @@ fn resolve_deck_binary_for_wrap(
         .then(|| text.to_string())
     };
 
-    let Ok(exe) = current_exe else {
+    let Some(exe) = resolve_executable_path(current_exe).map(std::path::PathBuf::from) else {
         return DEFAULT_BINARY_NAME.to_string();
     };
     let Some(dir) = exe.parent() else {
         return DEFAULT_BINARY_NAME.to_string();
     };
-    let is_test_harness = crate::platform::paths::is_cargo_test_harness(&exe);
-    if !is_test_harness && let Some(found) = usable(&exe) {
-        return found;
+    if !crate::platform::paths::is_cargo_test_harness(&exe) {
+        return usable(&exe).unwrap_or_else(|| {
+            exe.file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| crate::platform::paths::is_safe_binary_name(name))
+                .unwrap_or(DEFAULT_BINARY_NAME)
+                .to_string()
+        });
     }
     let sibling = durable_binary_file_name();
     usable(&dir.join(&sibling))
@@ -3008,7 +3019,7 @@ pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
 /// A platform that is neither Unix nor Windows has no wrapper runtime.
 #[cfg(not(any(unix, windows)))]
 pub fn run_wrap(_agent_override: Option<&str>, _command: &[String]) -> ExitCode {
-    eprintln!("Error: `dot-agent-deck wrap` is not supported on this platform yet.");
+    eprintln!("Error: `agent-worker-deck wrap` is not supported on this platform yet.");
     ExitCode::FAILURE
 }
 
@@ -3090,7 +3101,7 @@ fn start_session(
 pub fn run_wrap(agent_override: Option<&str>, command: &[String]) -> ExitCode {
     let Some((program, args)) = command.split_first() else {
         eprintln!(
-            "Error: `wrap` requires a command after `--`, e.g. `dot-agent-deck wrap -- codex`."
+            "Error: `wrap` requires a command after `--`, e.g. `agent-worker-deck wrap -- codex`."
         );
         return ExitCode::FAILURE;
     };
@@ -4685,6 +4696,33 @@ mod tests {
         assert_eq!(
             resolve_deck_binary_for_wrap(Ok(harness), cfg!(windows)),
             built.to_str().expect("tempdir path is UTF-8")
+        );
+    }
+
+    /// Issue #7: after a new binary is moved over a running deck, Linux reports
+    /// the old one as `<path> (deleted)`. The wrapper names the replacement at
+    /// that path, or failing that the same file name for `$PATH`, and never the
+    /// `dot-agent-deck` beside it.
+    #[test]
+    fn resolve_deck_binary_for_wrap_keeps_its_own_name_after_being_replaced() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let replacement = root.path().join("agent-worker-deck");
+        let upstream = root
+            .path()
+            .join(crate::platform::paths::durable_binary_file_name());
+        std::fs::write(&replacement, b"").expect("seed replacement");
+        std::fs::write(&upstream, b"").expect("seed upstream deck");
+        let deleted = root.path().join("agent-worker-deck (deleted)");
+
+        assert_eq!(
+            resolve_deck_binary_for_wrap(Ok(deleted.clone()), false),
+            replacement.to_str().expect("tempdir path is UTF-8")
+        );
+
+        std::fs::remove_file(&replacement).expect("remove replacement");
+        assert_eq!(
+            resolve_deck_binary_for_wrap(Ok(deleted), false),
+            "agent-worker-deck"
         );
     }
 

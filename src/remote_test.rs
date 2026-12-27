@@ -476,7 +476,7 @@ pub enum RemoteTestError {
     #[error(transparent)]
     Lookup(#[from] crate::connect::RemoteConnectError),
     #[error(
-        "Remote '{name}' cannot be tested: {reason}. Fix it in Settings → Daemons or remove it with `dot-agent-deck remote remove {name}`."
+        "Remote '{name}' cannot be tested: {reason}. Fix it in Settings → Daemons or remove it with `agent-worker-deck remote remove {name}`."
     )]
     UnusableRow { name: String, reason: String },
 }
@@ -755,17 +755,17 @@ fn report(
         if probe.windows_host {
             let _ = writeln!(
                 out,
-                "`dot-agent-deck connect {name}` reaches it from a terminal; the desktop app cannot reach a Windows deck yet (#2829)."
+                "`agent-worker-deck connect {name}` reaches it from a terminal; the desktop app cannot reach a Windows deck yet (#2829)."
             );
         } else if cfg!(windows) {
             let _ = writeln!(
                 out,
-                "`dot-agent-deck connect {name}` reaches it from a terminal."
+                "`agent-worker-deck connect {name}` reaches it from a terminal."
             );
         } else {
             let _ = writeln!(
                 out,
-                "{name} is on the desktop app's Dashboard and in Settings → Daemons, and `dot-agent-deck connect {name}` reaches it from a terminal."
+                "{name} is on the desktop app's Dashboard and in Settings → Daemons, and `agent-worker-deck connect {name}` reaches it from a terminal."
             );
         }
     }
@@ -1055,7 +1055,7 @@ pub fn state_from_proxy_exit(
         ),
         ProxyExit::TooOld => (
             EndpointTestState::TransportFailed,
-            Some(format!("dot-agent-deck remote upgrade {name}")),
+            Some(format!("agent-worker-deck remote upgrade {name}")),
             Some("the remote deck is older than `daemon proxy-stdio`"),
         ),
         ProxyExit::NoDeck => (
@@ -1473,7 +1473,7 @@ fn proxy_probe_with(
             };
             Some(format!(
                 "the remote host could not start the deck at {tried}{said}. Install the deck on \
-                 the host with Scoop, or run `dot-agent-deck remote add` again so it records \
+                 the host with Scoop, or run `agent-worker-deck remote add` again so it records \
                  where the deck is."
             ))
         }
@@ -2053,7 +2053,7 @@ mod tests {
         assert_eq!(state, EndpointTestState::TransportFailed);
         assert_eq!(
             remedy.as_deref(),
-            Some("dot-agent-deck remote upgrade sandbox")
+            Some("agent-worker-deck remote upgrade sandbox")
         );
         assert_eq!(
             state_from_proxy_exit(ProxyExit::NotAnswering, "sandbox").0,
@@ -2823,7 +2823,7 @@ mod tests {
         );
         assert_eq!(
             too_old.remedy.as_deref(),
-            Some("dot-agent-deck remote upgrade prod"),
+            Some("agent-worker-deck remote upgrade prod"),
             "{too_old:?}"
         );
 
@@ -3486,7 +3486,7 @@ mod tests {
         if cfg!(windows) {
             assert!(!out.contains("Dashboard"), "{out}");
             assert!(
-                out.contains("`dot-agent-deck connect box` reaches it"),
+                out.contains("`agent-worker-deck connect box` reaches it"),
                 "{out}"
             );
         } else {

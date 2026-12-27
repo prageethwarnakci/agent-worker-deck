@@ -351,7 +351,7 @@ fn remote_start_003_missing_install_and_unreachable_host_are_explained() {
             fs::remove_file(sandbox.installed()).unwrap();
             let deck = sandbox.deck();
             for (failure, message) in [
-                (StartFailure::NotInstalled, "dot-agent-deck remote add"),
+                (StartFailure::NotInstalled, "agent-worker-deck remote add"),
                 (
                     StartFailure::HostUnreachable,
                     "cannot reach fixture.invalid over ssh",

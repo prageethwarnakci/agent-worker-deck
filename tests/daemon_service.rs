@@ -50,7 +50,7 @@ impl Sandbox {
         std::fs::create_dir_all(&bin).expect("create ~/.local/bin");
         std::os::unix::fs::symlink(
             env!("CARGO_BIN_EXE_dot-agent-deck"),
-            bin.join("dot-agent-deck"),
+            bin.join("agent-worker-deck"),
         )
         .expect("install the built deck at ~/.local/bin");
         let stubs = root.join("stubs");
@@ -65,7 +65,7 @@ impl Sandbox {
     }
 
     fn installed_binary(&self) -> PathBuf {
-        self.root.join("home/.local/bin/dot-agent-deck")
+        self.root.join("home/.local/bin/agent-worker-deck")
     }
 
     fn unit(&self) -> PathBuf {
@@ -358,8 +358,8 @@ fn daemon_service_013_install_from_a_build_is_refused_in_daemon_install_terms() 
     // `daemon install: ` prefixes every error the command prints, so the
     // remedy is matched as the command the user is told to run.
     assert!(
-        stderr.contains("dot-agent-deck daemon install"),
-        "the refusal does not tell the user to run `dot-agent-deck daemon install` from an \
+        stderr.contains("agent-worker-deck daemon install"),
+        "the refusal does not tell the user to run `agent-worker-deck daemon install` from an \
          installed deck: {stderr}"
     );
 }

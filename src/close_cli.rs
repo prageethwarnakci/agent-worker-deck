@@ -294,7 +294,7 @@ pub fn client_error_output(json: bool, error: &CloseAgentsError) -> CloseOutput 
             json,
             format!(
                 "the running daemon{} is too old for `close`; nothing was closed. Restart it \
-                 onto this build with `dot-agent-deck daemon restart`, or close from the TUI or \
+                 onto this build with `agent-worker-deck daemon restart`, or close from the TUI or \
                  the desktop app.",
                 daemon_version
                     .as_deref()
@@ -307,7 +307,7 @@ pub fn client_error_output(json: bool, error: &CloseAgentsError) -> CloseOutput 
             json,
             format!(
                 "the running daemon{} cannot keep a worktree on close; nothing was closed. \
-                 Restart it onto this build with `dot-agent-deck daemon restart`, or close \
+                 Restart it onto this build with `agent-worker-deck daemon restart`, or close \
                  without --keep-worktree.",
                 daemon_version
                     .as_deref()
@@ -400,7 +400,7 @@ fn verdict_text(kind: WorktreeVerdictKind) -> &'static str {
         WorktreeVerdictKind::RemoveFailed => "kept: removing it failed",
         WorktreeVerdictKind::StillInUse => "kept: still in use",
         WorktreeVerdictKind::NotRecorded => {
-            "not recorded by the daemon (run `dot-agent-deck worktree reclaim`)"
+            "not recorded by the daemon (run `agent-worker-deck worktree reclaim`)"
         }
         WorktreeVerdictKind::TimedOut => {
             "cleanup still running: the agents are stopped, the outcome is not known yet"
@@ -416,7 +416,7 @@ fn verdict_text(kind: WorktreeVerdictKind) -> &'static str {
 
 /// Issue #1958: the line under a worktree kept on request, saying how to find
 /// it again.
-const KEPT_ON_REQUEST_HINT: &str = "    find or remove it later with `dot-agent-deck worktree reclaim`, \
+const KEPT_ON_REQUEST_HINT: &str = "    find or remove it later with `agent-worker-deck worktree reclaim`, \
      run from the repository it belongs to\n";
 
 /// Issue #2285: the lines under a worktree kept because other worktrees lie
@@ -424,7 +424,7 @@ const KEPT_ON_REQUEST_HINT: &str = "    find or remove it later with `dot-agent-
 /// [`crate::worktree::MAX_NESTED_WORKTREES_REPORTED`], and a report
 /// too long for its bound names none, so the hint says where to see them all.
 const KEPT_HOLDS_WORKTREES_HINT: &str = "    remove those worktrees first (`git worktree remove <path>`), \
-     then this one the same way or with `dot-agent-deck worktree reclaim`; \
+     then this one the same way or with `agent-worker-deck worktree reclaim`; \
      `git worktree list`, run in the repository, lists them all\n";
 
 /// Issue #2285: said instead of the names when the report was too long to
@@ -967,7 +967,10 @@ mod tests {
             human.contains("  /wt/issue-1: kept on request (branch agent/dispatch-issue-1 kept)\n"),
             "{human}"
         );
-        assert!(human.contains("dot-agent-deck worktree reclaim"), "{human}");
+        assert!(
+            human.contains("agent-worker-deck worktree reclaim"),
+            "{human}"
+        );
         let json = render_json(&report, None);
         assert_eq!(json["worktrees"][0]["verdict"], "kept-on-request");
         assert_eq!(json["worktrees"][0]["path"], "/wt/issue-1");

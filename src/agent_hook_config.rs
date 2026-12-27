@@ -3184,7 +3184,7 @@ mod tests {
             snapshots.push((path.clone(), config_fingerprint(&path)));
         }
         let home = sandbox.join("home");
-        let installed = home.join(".local/bin/dot-agent-deck");
+        let installed = home.join(".local/bin/agent-worker-deck");
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         crate::test_isolation::write_script(&installed, b"#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(

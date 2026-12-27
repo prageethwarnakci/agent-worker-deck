@@ -232,7 +232,7 @@ impl ClaudeHookGates {
         Some(crate::hooks_refresh::InstallNote {
             text: format!(
                 "Claude Code's version could not be checked: `claude --version` gave no version \
-                 within {} seconds. Hooks that need a newer Claude Code {}. Run `dot-agent-deck \
+                 within {} seconds. Hooks that need a newer Claude Code {}. Run `agent-worker-deck \
                  hooks refresh` to check again.",
                 CLAUDE_VERSION_PROBE_TIMEOUT.as_secs(),
                 outcome.join("; others "),
@@ -3219,7 +3219,7 @@ mod tests {
             "Claude Code's version could not be checked: `claude --version` gave no version \
              within 2 seconds. Hooks that need a newer Claude Code were left as they were \
              (StopFailure, PermissionRequest, PostToolUseFailure, the message waiter). Run \
-             `dot-agent-deck hooks refresh` to check again."
+             `agent-worker-deck hooks refresh` to check again."
         );
 
         assert_eq!(refresh(Some((2, 1, 77))), Vec::new());

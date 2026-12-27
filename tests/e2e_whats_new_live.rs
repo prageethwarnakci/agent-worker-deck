@@ -8,7 +8,7 @@
 //! the feature as a user meets it: `a` on the list opening the New Agent form,
 //! which shows only Command, pre-filled with the deck's own default agent,
 //! Enter starting that agent with the whole list as its task, and the agent
-//! reading every item's page with `dot-agent-deck docs <page>`, working visibly
+//! reading every item's page with `agent-worker-deck docs <page>`, working visibly
 //! on the dashboard and explaining every item.
 //!
 //! The binary is told, through the `e2e`-only seams, that it runs 2.0.0 and
@@ -20,7 +20,7 @@
 //! no page is there because an agent left such an item out of its answer
 //! without a word before the seed asked for every one.
 //!
-//! The sentinel is a `dot-agent-deck` wrapper first in the deck's `PATH`: it
+//! The sentinel is an `agent-worker-deck` wrapper first in the deck's `PATH`: it
 //! appends its arguments to a log in this run's own root and execs the build
 //! under test. A `docs <page>` line in that log can only come from a process
 //! that ran the docs command by name, and nothing in the deck runs `docs` on its
@@ -76,14 +76,14 @@ fn write_entries(dir: &Path) -> std::path::PathBuf {
     path
 }
 
-/// A `dot-agent-deck` that logs its arguments to `log` and execs the build
+/// An `agent-worker-deck` that logs its arguments to `log` and execs the build
 /// under test, in a directory of its own.
 fn write_logging_deck(dir: &Path, log: &Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
     let bin = dir.join("logging-deck");
     std::fs::create_dir_all(&bin).expect("the wrapper's directory");
-    let wrapper = bin.join("dot-agent-deck");
+    let wrapper = bin.join("agent-worker-deck");
     std::fs::write(
         &wrapper,
         format!(
@@ -138,7 +138,7 @@ fn said(home: &Path) -> String {
     text.to_lowercase()
 }
 
-/// Whether the wrapper logged a run of `dot-agent-deck docs <page>`.
+/// Whether the wrapper logged a run of `agent-worker-deck docs <page>`.
 fn ran_docs(log: &Path, page: &str) -> bool {
     std::fs::read_to_string(log).is_ok_and(|text| {
         text.lines()
@@ -159,7 +159,7 @@ fn trust_spellings(path: &Path) -> Vec<String> {
 }
 
 /// Scenario: The TUI runs as 2.0.0 after 1.0.0 with a 2.0.0 item on the real `whats-new` page, a 2.0.0 change whose page does not exist and a 1.5.0 removal on the real `keyboard-shortcuts` page, and the deck's default command is interactive Claude Code on Haiku. The user opens the list with `W` from the footer hint, presses `a`, and presses Enter on the New Agent form it opens.
-/// A Claude pane starts in the deck's own `whats-new-agent` folder with the whole list as its task, runs `dot-agent-deck docs` for both real pages (the build under test, through a logging wrapper first in `PATH`), its card goes Thinking, Working and back to Idle on the dashboard, and its answer covers all three items, the one with no page included.
+/// A Claude pane starts in the deck's own `whats-new-agent` folder with the whole list as its task, runs `agent-worker-deck docs` for both real pages (the build under test, through a logging wrapper first in `PATH`), its card goes Thinking, Working and back to Idle on the dashboard, and its answer covers all three items, the one with no page included.
 #[spec("whats-new/ask/002")]
 #[test]
 fn whats_new_ask_002_a_live_claude_reads_the_items_page_and_answers() {
@@ -246,7 +246,7 @@ fn whats_new_ask_002_a_live_claude_reads_the_items_page_and_answers() {
     for page in [PAGE, REMOVAL_PAGE] {
         assert!(
             common::wait_until(Duration::from_secs(10), || ran_docs(&log, page)),
-            "the agent never ran `dot-agent-deck docs {page}`; the wrapper logged:\n{}\n{}",
+            "the agent never ran `agent-worker-deck docs {page}`; the wrapper logged:\n{}\n{}",
             logged(&log),
             deck.snapshot_grid()
         );

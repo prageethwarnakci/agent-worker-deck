@@ -1458,7 +1458,8 @@ pub async fn handle_instance_request(
                         instance_code::DECLARED_ROLE,
                         &format!(
                             "`{shown}` is a declared role, not an instance; close an instance \
-                             by its name, such as `{shown}-1` (see `dot-agent-deck instance list`)"
+                             by its name, such as `{shown}-1` (see `{bin} instance list`)",
+                            bin = crate::platform::paths::binary_name()
                         ),
                     );
                 }
@@ -1466,7 +1467,8 @@ pub async fn handle_instance_request(
                     instance_code::UNKNOWN_INSTANCE,
                     &format!(
                         "this orchestration has no open instance named `{shown}` \
-                         (see `dot-agent-deck instance list`)"
+                         (see `{bin} instance list`)",
+                        bin = crate::platform::paths::binary_name()
                     ),
                 );
             };

@@ -119,15 +119,15 @@ pub async fn run(
         Err(error) if nothing_listens(&error) => {
             return SetupOutput::failed(format!(
                 "No daemon is running on this machine ({socket}: {error}), so no agent was \
-                 started. Start one first: open the TUI (`dot-agent-deck`), or the desktop app \
-                 and press Start daemon, or run `dot-agent-deck daemon serve`; then run \
-                 `dot-agent-deck remote setup` again."
+                 started. Start one first: open the TUI (`agent-worker-deck`), or the desktop app \
+                 and press Start daemon, or run `agent-worker-deck daemon serve`; then run \
+                 `agent-worker-deck remote setup` again."
             ));
         }
         Err(error) => {
             return SetupOutput::failed(format!(
                 "The daemon on this machine ({socket}) could not answer which agents it can \
-                 start ({error}), so no agent was started. Try `dot-agent-deck remote setup` \
+                 start ({error}), so no agent was started. Try `agent-worker-deck remote setup` \
                  again in a moment."
             ));
         }
@@ -140,8 +140,8 @@ pub async fn run(
     if !advertised {
         return SetupOutput::failed(
             "The daemon running on this machine is too old to start the agent that adds a deck, \
-             so nothing was started. Upgrade it onto this build with `dot-agent-deck daemon \
-             restart`, then run `dot-agent-deck remote setup` again."
+             so nothing was started. Upgrade it onto this build with `agent-worker-deck daemon \
+             restart`, then run `agent-worker-deck remote setup` again."
                 .to_string(),
         );
     }
@@ -151,16 +151,16 @@ pub async fn run(
             return SetupOutput::failed(format!(
                 "Several agents are installed here ({}), and no `default_command` is set, so \
                  nothing was started. Say which to use with `--command`, for example \
-                 `dot-agent-deck remote setup --command claude`.",
+                 `agent-worker-deck remote setup --command claude`.",
                 labels.join(", ")
             ));
         }
         AgentChoice::None => {
             return SetupOutput::failed(
                 "No supported agent is installed on this machine, so nothing was started. Install \
-                 one (see `dot-agent-deck docs installation`), or name the command that starts \
+                 one (see `agent-worker-deck docs installation`), or name the command that starts \
                  yours with `--command` (a launcher such as `devbox run claude` is not detected), \
-                 or add the deck by hand with `dot-agent-deck remote add <name> <user@host>`."
+                 or add the deck by hand with `agent-worker-deck remote add <name> <user@host>`."
                     .to_string(),
             );
         }
@@ -206,7 +206,7 @@ pub async fn run(
         },
         Ok(GatedQuery::Unsupported) => SetupOutput::failed(
             "The daemon running on this machine cannot start a briefed agent, so nothing was \
-             started. Upgrade it onto this build with `dot-agent-deck daemon restart`."
+             started. Upgrade it onto this build with `agent-worker-deck daemon restart`."
                 .to_string(),
         ),
         Err(ClientError::Server(error)) => SetupOutput::failed(format!(
@@ -214,11 +214,11 @@ pub async fn run(
         )),
         Err(error) if nothing_listens(&error) => SetupOutput::failed(format!(
             "The daemon on this machine stopped answering before the start was sent ({error}); \
-             nothing was started. Start it again, then run `dot-agent-deck remote setup` again."
+             nothing was started. Start it again, then run `agent-worker-deck remote setup` again."
         )),
         Err(error) => SetupOutput::failed(format!(
             "The start of the agent that adds a deck could not be confirmed ({error}): the \
-             daemon may have started it. Check the Dashboard, or run `dot-agent-deck list`, for \
+             daemon may have started it. Check the Dashboard, or run `agent-worker-deck list`, for \
              a card named \"{DISPLAY_NAME}\" before you retry, so you do not start a second one."
         )),
     }

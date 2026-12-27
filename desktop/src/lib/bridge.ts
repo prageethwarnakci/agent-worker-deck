@@ -142,7 +142,7 @@ function fixtureAskCommand(defaultCommand: string | undefined, lastCommand: stri
 }
 
 /** The crate's `ASK_INTRO`, which the packaged app reads from it; `words_tests` in `desktop/src-tauri/src/whats_new.rs` fails when this preview copy differs. */
-const FIXTURE_WHATS_NEW_INTRO = "Starts an agent to explain everything in this What's new list. If it asks, trust its folder and let it run `dot-agent-deck docs`.";
+const FIXTURE_WHATS_NEW_INTRO = "Starts an agent to explain everything in this What's new list. If it asks, trust its folder and let it run `agent-worker-deck docs`.";
 
 /**
  * The preview's What's new list: {@link FIXTURE_WHATS_NEW}, unless a browser

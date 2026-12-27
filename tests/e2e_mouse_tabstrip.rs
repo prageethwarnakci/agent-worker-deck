@@ -53,7 +53,7 @@ fn open_second_tab(deck: &TuiDeck) {
 /// active after creation), click the inactive `Dashboard` tab header in the
 /// top strip. The deck must switch to the Dashboard view — the same outcome
 /// as pressing Tab / Ctrl+PageUp — so the dashboard's session-count title
-/// (`dot-agent-deck — N agent(s)`, shown only on the Dashboard tab, not on
+/// (`agent-worker-deck — N agent(s)`, shown only on the Dashboard tab, not on
 /// an orchestration tab) appears, proving click-to-switch funnels through the shared
 /// tab-switch action.
 #[spec("mouse/tabstrip/001")]
@@ -71,7 +71,7 @@ fn tabstrip_001_click_header_switches_tab() {
 
     // Switching to the Dashboard tab shows the dashboard's session-count title
     // (the orchestration tab view does not render it).
-    deck.wait_for_string("dot-agent-deck \u{2014}");
+    deck.wait_for_string("agent-worker-deck \u{2014}");
 }
 
 /// Scenario: With a Dashboard tab and an orchestration tab open, click the `[×]`
@@ -156,7 +156,7 @@ fn tabstrip_004_a_digit_in_the_burst_of_a_tab_click_focuses_that_tabs_card() {
         .find_in_grid("Dashboard")
         .expect("tab strip should render a Dashboard header");
     deck.click(col + 1, row);
-    deck.wait_for_string("dot-agent-deck \u{2014} 0/");
+    deck.wait_for_string("agent-worker-deck \u{2014} 0/");
     if !deck.snapshot_grid().contains(" COMMAND ") {
         deck.send_bytes(b"\x04");
     }

@@ -480,7 +480,7 @@ fn typed_013_delayed_native_receipt_after_final_idle_releases_the_next_press() {
 }
 
 fn install_cli(daemon: &common::DaemonProc) -> std::process::Output {
-    let installed = daemon.home.join(".local/bin/dot-agent-deck");
+    let installed = daemon.home.join(".local/bin/agent-worker-deck");
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
     if !installed.exists()
         && std::fs::hard_link(env!("CARGO_BIN_EXE_dot-agent-deck"), &installed).is_err()
@@ -537,7 +537,7 @@ impl OpenCode {
             env.push(("DOT_AGENT_DECK_INBOX_TEST_UNBOUND_COMPONENTS", "1"));
         }
         let daemon = daemon(&env);
-        let installed = daemon.home.join(".local/bin/dot-agent-deck");
+        let installed = daemon.home.join(".local/bin/agent-worker-deck");
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         if !installed.exists()
             && std::fs::hard_link(env!("CARGO_BIN_EXE_dot-agent-deck"), &installed).is_err()
@@ -2848,7 +2848,7 @@ impl OpenCode2 {
         let stub_dir = opencode_2_standin(scratch.path());
         let path = format!("{}:{}", stub_dir.display(), std::env::var("PATH").unwrap());
         let daemon = daemon(&[("PATH", path.as_str())]);
-        let installed = daemon.home.join(".local/bin/dot-agent-deck");
+        let installed = daemon.home.join(".local/bin/agent-worker-deck");
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         if !installed.exists()
             && std::fs::hard_link(env!("CARGO_BIN_EXE_dot-agent-deck"), &installed).is_err()

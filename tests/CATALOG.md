@@ -682,7 +682,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### config-trust/respawn/001 — A delegate to a `clear = true` role refuses after its config changed.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_config_trust.rs`), real `delegate` CLI from the orchestrator's pane identity.
 - **Agent:** stand-ins.
-- **Asserts:** the delegate exits non-zero with the refusal (orchestration, project, `changed since you approved it`, `dot-agent-deck trust approve … --orchestration trust-orch`), and coder keeps its agent id.
+- **Asserts:** the delegate exits non-zero with the refusal (orchestration, project, `changed since you approved it`, `agent-worker-deck trust approve … --orchestration trust-orch`), and coder keeps its agent id.
 - **Does not assert:** the daemon log line.
 - **Platform coverage:** mac+linux.
 
@@ -3191,6 +3191,15 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ### Dashboard panes
 
+#### dashboard/title
+
+##### dashboard/title/001 — The dashboard title reads `agent-worker-deck`.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_dashboard_title.rs`).
+- **Agent:** none (stand-in role commands, `orch-deck` fixture).
+- **Asserts:** on the Dashboard tab of a deck with an orchestration open, the title reads `agent-worker-deck — …` and no title reads `dot-agent-deck —`.
+- **Does not assert:** the installed file name, or deck names elsewhere on screen.
+- **Platform coverage:** mac+linux.
+
 #### dashboard/pane
 
 ##### dashboard/pane/001 — A pane appears in the next free layout region when an agent is started.
@@ -3668,7 +3677,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/filter/005 — A filter that matches no card says "No agents match filter." (issue #1369).
 - **Layer:** L1 (in-module `src/ui.rs` test: `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the title and message rows).
 - **Agent:** none (two synthetic dashboard cards).
-- **Asserts:** with two cards and a filter matching neither, the sidebar title reads `dot-agent-deck — 0/2 agent(s)` and the message reads `No agents match filter.` — the glossary's word (#1045), so a return to "sessions" fails the snapshot.
+- **Asserts:** with two cards and a filter matching neither, the sidebar title reads `agent-worker-deck — 0/2 agent(s)` and the message reads `No agents match filter.` — the glossary's word (#1045), so a return to "sessions" fails the snapshot.
 - **Does not assert:** how the filter is typed or applied (covered by `dashboard/filter/001`-`004`); the zero-agent empty state.
 - **Platform coverage:** mac+linux+windows.
 
@@ -5583,7 +5592,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### prompt/quit/008 — A refused Stop names the agents that would not come back and how to stop anyway (PRD #1790 review R10).
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** the Stop dialog's refusal view, at 140×30 and 80×24, shows the daemon's one-line refusal whole on one row, `<name> — will not come back` for the refused agent named from the daemon's names, the `dot-agent-deck daemon stop --force` hint and its `OK` choice, with the side borders intact; with thirty refused agents at 80×18, OK and the Enter/Escape hint remain visible.
+- **Asserts:** the Stop dialog's refusal view, at 140×30 and 80×24, shows the daemon's one-line refusal whole on one row, `<name> — will not come back` for the refused agent named from the daemon's names, the `agent-worker-deck daemon stop --force` hint and its `OK` choice, with the side borders intact; with thirty refused agents at 80×18, OK and the Enter/Escape hint remain visible.
 - **Does not assert:** that the TUI reaches this view from Stop against a real daemon (`journal/restore/128`), or the desktop's wording of the same refusal.
 - **Platform coverage:** mac+linux.
 
@@ -5715,7 +5724,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### prompt/new-pane/008 — Submitting the built-in `schedule` authoring option opens a single-agent dashboard card.
 - **Layer:** L2 (no public L1 render seam for the dialog or the post-submit layout — same constraint as `prompt/new-pane/007`; the real TUI is driven via PTY keystrokes and asserted on the rendered vt100 grid).
 - **Agent:** none (a synthetic command keeps the dashboard card alive without an LLM).
-- **Asserts:** after selecting `schedule` and submitting, the dashboard's `dot-agent-deck — N agent(s)` title is present and no `×` tab-close glyph appears.
+- **Asserts:** after selecting `schedule` and submitting, the dashboard's `agent-worker-deck — N agent(s)` title is present and no `×` tab-close glyph appears.
 - **Does not assert:** authoring seed delivery or the spawned agent's command behavior.
 - **Platform coverage:** mac+linux.
 
@@ -6456,15 +6465,15 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 ##### hooks/install/004 — A locally-built deck writes a DURABLE binary path into agent config, never its own `target/debug` artifact.
 - **Layer:** L2.
-- **Agent:** none (the real `target/debug` binary is the subject; a stub `codex` on `PATH` makes the Codex installer fire, and a stub executable at `$HOME/.local/bin/dot-agent-deck` is the durable candidate).
-- **Asserts:** with `~/.claude/`, `~/.codex/` and `~/.opencode/` seeded, a durable executable at `$HOME/.local/bin/dot-agent-deck`, and no `dot-agent-deck` on the child's `PATH`, every deck-owned command in `~/.claude/settings.json` and `~/.codex/hooks.json` and the OpenCode plugin's `BINARY_PATH` name that seeded path; none of the three files mentions `target/debug` or `target/release`; no command is a bare command name.
+- **Agent:** none (the real `target/debug` binary is the subject; a stub `codex` on `PATH` makes the Codex installer fire, and a stub executable at `$HOME/.local/bin/agent-worker-deck` is the durable candidate).
+- **Asserts:** with `~/.claude/`, `~/.codex/` and `~/.opencode/` seeded, a durable executable at `$HOME/.local/bin/agent-worker-deck`, and no `agent-worker-deck` on the child's `PATH`, every deck-owned command in `~/.claude/settings.json` and `~/.codex/hooks.json` and the OpenCode plugin's `BINARY_PATH` name that seeded path; none of the three files mentions `target/debug` or `target/release`; no command is a bare command name.
 - **Does not assert:** the resolver's `PATH`-lookup fallback (step 2b) or its behaviour when `current_exe()` is already installed (step 1) — both are unit-level; that the seeded executable actually runs.
 - **Platform coverage:** linux.
 
 ##### hooks/install/005 — With no durable path resolvable, the deck writes no hook rule at all and still starts.
 - **Layer:** L2.
 - **Agent:** none (a stub `codex` on `PATH` makes the Codex installer fire; nothing else is seeded).
-- **Asserts:** with `~/.claude/`, `~/.codex/` and `~/.opencode/` seeded but no `$HOME/.local/bin/dot-agent-deck` and no `dot-agent-deck` anywhere on the child's `PATH`, `settings.json` and `hooks.json` carry no deck-owned command, the OpenCode plugin file is absent, and the dashboard still paints — refusing is not fatal.
+- **Asserts:** with `~/.claude/`, `~/.codex/` and `~/.opencode/` seeded but no `$HOME/.local/bin/agent-worker-deck` and no `agent-worker-deck` anywhere on the child's `PATH`, `settings.json` and `hooks.json` carry no deck-owned command, the OpenCode plugin file is absent, and the dashboard still paints — refusing is not fatal.
 - **Does not assert:** the wording of the refusal message or the tracing/stderr surface it is reported on.
 - **Platform coverage:** linux.
 
@@ -6509,7 +6518,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 ##### hooks/install/007 — A deck run from a SCRATCH COPY of itself pins the install, never the copy (issue #1140).
 - **Layer:** fast real-binary-subprocess integration (the REAL `dot-agent-deck hooks install --agent claude-code` CLI as a subprocess against an isolated `HOME`; no PTY, no daemon, no LLM, no `e2e` feature gate).
-- **Agent:** none (the freshly built binary is the subject, hard-linked — or copied across a device boundary — to a scratch path standing in for the report's `/var/tmp/dad-branch/bin/`; a stub executable at `$HOME/.local/bin/dot-agent-deck` is the install).
+- **Agent:** none (the freshly built binary is the subject, hard-linked — or copied across a device boundary — to a scratch path standing in for the report's `/var/tmp/dad-branch/bin/`; a stub executable at `$HOME/.local/bin/agent-worker-deck` is the install).
 - **Asserts:** run from a path that is outside `target/`, outside `$HOME/.local/bin` and not on the child's (`env_clear`ed) `PATH`, the command succeeds and every deck-owned command in `~/.claude/settings.json` names the seeded install; the scratch directory appears nowhere in the file. This is the **uninjected** `current_exe()` path — the resolver's own tests all inject it, so nothing else in the suite execs a deck that genuinely lives somewhere scratch.
 - **Does not assert:** the Codex, Devin or OpenCode writers (the resolver is shared and unit-covered); the duplication arithmetic in a pre-seeded config (`durable_hook_binary_path.rs`'s install-seam units); that the seeded executable actually runs.
 - **Platform coverage:** mac+linux.
@@ -6517,7 +6526,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### hooks/install/008 — The same scratch copy with nothing to fall back to pins ITSELF as a last resort, rather than refusing (issue #1140).
 - **Layer:** as `hooks/install/007`.
 - **Agent:** none (no install seeded).
-- **Asserts:** with no `$HOME/.local/bin/dot-agent-deck` and no deck on the child's `PATH`, the command still succeeds and every deck-owned command in `~/.claude/settings.json` names the running binary. This is the third arm of the resolver's policy and the counterweight to `007`: preferring an install over a scratch copy is #1140's fix, but refusing the scratch copy when there is no install buys no agent hooks at all on a machine whose only deck is that binary — a packaged desktop running its bundled sidecar. A **cargo artifact** still refuses in the same situation, which is what separates "known ephemeral" from "not vouched for" (`hooks/install/005`).
+- **Asserts:** with no `$HOME/.local/bin/agent-worker-deck` and no deck on the child's `PATH`, the command still succeeds and every deck-owned command in `~/.claude/settings.json` names the running binary. This is the third arm of the resolver's policy and the counterweight to `007`: preferring an install over a scratch copy is #1140's fix, but refusing the scratch copy when there is no install buys no agent hooks at all on a machine whose only deck is that binary — a packaged desktop running its bundled sidecar. A **cargo artifact** still refuses in the same situation, which is what separates "known ephemeral" from "not vouched for" (`hooks/install/005`).
 - **Does not assert:** the `tracing::warn!` the last-resort pin emits (unit-covered in `platform::paths`); that the packaged desktop's daemon reaches this install at all — that is `hooks/install/009`.
 - **Platform coverage:** mac+linux.
 
@@ -6530,21 +6539,21 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 ##### hooks/install/010 — A refused `hooks install` exits non-zero and leaves a user's own `settings.json.bak` alone (issue #537).
 - **Layer:** as `hooks/install/007` (the REAL `dot-agent-deck hooks install --agent claude-code` CLI as a subprocess against an isolated `HOME`).
-- **Agent:** none (the freshly built binary at a scratch path, with a stub install seeded at `$HOME/.local/bin/dot-agent-deck` so binary resolution succeeds and the run reaches the settings file).
+- **Agent:** none (the freshly built binary at a scratch path, with a stub install seeded at `$HOME/.local/bin/agent-worker-deck` so binary resolution succeeds and the run reaches the settings file).
 - **Asserts:** with `~/.claude/settings.json` made invalid by a trailing comma and a valid `settings.json.bak` beside it — the copy a user makes before hand-editing — the command exits non-zero, says the file is not valid JSON, leaves both files byte-for-byte as they were, and does not claim a backup (`preserved at`). Before #537 the refusal replaced that `.bak` with the malformed bytes and the message named it as the deck's backup.
 - **Does not assert:** the Codex and Devin installers, which share the backup helper (`agent_hook_config::backup_malformed`, unit-covered there); the `.bak` the deck writes when the name is free (`hook_rule_identification_017`); the startup install's logged form of the same refusal.
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/011 — Hook commands run the binary `DOT_AGENT_DECK_BIN` names when it is an absolute path, and the install otherwise (PRD #1497).
 - **Layer:** as `hooks/install/007` (the REAL `dot-agent-deck hooks install --agent claude-code` CLI as a subprocess against an isolated `HOME`), then each written command run through `/bin/sh -c`, the way Claude Code runs a hook on Linux and macOS.
-- **Agent:** none (recording stubs stand in for the install at `$HOME/.local/bin/dot-agent-deck` and for a build at a path with a space in it).
+- **Agent:** none (recording stubs stand in for the install at `$HOME/.local/bin/agent-worker-deck` and for a build at a path with a space in it).
 - **Asserts:** every deck command is the installed path behind `platform::paths::HOOK_BIN_OVERRIDE_PREFIX`; run with `DOT_AGENT_DECK_BIN` unset, empty, a bare name the build's directory on `PATH` would resolve, or a path relative to the build's directory as the working directory, it executes the install, and set to an absolute path it executes the binary it names, each with `hook --agent claude-code` and the hook payload on stdin intact. This is what lets `task run-all`'s agents report through the build under test while every other session keeps the installed release.
 - **Does not assert:** the Codex and Devin writers (`*_hooks_manage`'s `install_migrates_the_plain_form_and_uninstall_removes_both_forms`), the outer shells other than `sh` (`agent_hook_config`'s `the_override_command_runs_the_override_else_the_installed_binary` runs bash, zsh and fish where installed), the OpenCode plugin and Pi extension (their own unit tests), or a real Claude Code firing the hook.
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/012 — A re-install over the plain hook command an older release wrote migrates it in place, without a duplicate (PRD #1497).
 - **Layer:** as `hooks/install/007`.
-- **Agent:** none (a stub install at `$HOME/.local/bin/dot-agent-deck`).
+- **Agent:** none (a stub install at `$HOME/.local/bin/agent-worker-deck`).
 - **Asserts:** with `settings.json` seeded with the plain `<install> hook --agent claude-code` under three hook types and a user hook beside them, `hooks install` leaves every hook type with exactly one deck command, in the override form, the user hook untouched and no plain entry left; a second install leaves the file byte for byte as it was.
 - **Does not assert:** what an older release does with the override form (measured by hand against 0.45.0 for `docs/develop/local-run.md`, not automated); the unattended startup install's keep rule for another live install (`hooks/install/006`).
 - **Platform coverage:** mac+linux.
@@ -6606,7 +6615,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/021 — The TUI says when its startup install changed an agent's hooks, and says nothing when they were already current (PRD #91).
-- **Layer:** L2 PTY e2e (`tests/e2e_hook_binary_path.rs`), the real `target/debug` deck with an isolated HOME holding only `~/.claude/` and a durable `~/.local/bin/dot-agent-deck`.
+- **Layer:** L2 PTY e2e (`tests/e2e_hook_binary_path.rs`), the real `target/debug` deck with an isolated HOME holding only `~/.claude/` and a durable `~/.local/bin/agent-worker-deck`.
 - **Agent:** none; no agent is on `PATH`.
 - **Asserts:** the first launch shows `Installed or repaired the deck's hooks for Claude Code.` and the settings then hold the deck's rules, which is only possible because the TUI installs before it lazy-spawns the daemon (the daemon's own install would otherwise get there first); a second launch over the now-current hooks shows no note and leaves the settings byte for byte.
 - **Does not assert:** the other agents' installers, which report a change through the same log call; the desktop app, which shows no such note (documented gap).
@@ -6620,9 +6629,9 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/023 — An OpenCode agent a headless daemon starts from a scheduled task loads a plugin pinned to the daemon, even when OpenCode was set up after the daemon started (PRD #190).
-- **Layer:** L2 headless e2e (`tests/e2e_daemon_plugin_refresh.rs`), the real `daemon serve` from `common::spawn_daemon_serve` with a durable `~/.local/bin/dot-agent-deck` in an isolated HOME; no TUI is started.
+- **Layer:** L2 headless e2e (`tests/e2e_daemon_plugin_refresh.rs`), the real `daemon serve` from `common::spawn_daemon_serve` with a durable `~/.local/bin/agent-worker-deck` in an isolated HOME; no TUI is started.
 - **Agent:** none; a stand-in `opencode` script, run as a scheduled task's command through `RunNow`, records each plugin's `BINARY_PATH` the moment it starts, or that the plugin is absent. It answers `--version` with `1.18.35` and exits without recording, because the deck probes `<opencode> --version` before each OpenCode spawn and ahead of the per-spawn install (PRD #2050); a stand-in that recorded on that probe would record the stale pins.
-- **Asserts:** with no OpenCode folder at daemon start, no plugin is written; after both layouts (`~/.config/opencode`, `~/.opencode`) are created holding a plugin pinned to a deleted copy of the deck, the scheduled OpenCode agent finds the global root's plugin pinned to the daemon's `~/.local/bin/dot-agent-deck` as it starts, and no deck plugin left in `~/.opencode/plugin/`: since PRD #2050 the deck removes its legacy copy once the global root holds the module.
+- **Asserts:** with no OpenCode folder at daemon start, no plugin is written; after both layouts (`~/.config/opencode`, `~/.opencode`) are created holding a plugin pinned to a deleted copy of the deck, the scheduled OpenCode agent finds the global root's plugin pinned to the daemon's `~/.local/bin/agent-worker-deck` as it starts, and no deck plugin left in `~/.opencode/plugin/`: since PRD #2050 the deck removes its legacy copy once the global root holds the module.
 - **Does not assert:** a plugin folder the deck cannot write, and the card notice that follows (`inbox/boundary/025`); a plugin pinned to another live install, which is kept (`inbox/boundary/025`); the plugin template's integration level (`inbox/boundary/025`); the daemon's startup install (`hooks/install/009`); Claude Code's hooks, which the daemon repairs before an agent starts only when they need it (`hooks/install/028`–`030`); a real OpenCode.
 - **Platform coverage:** mac+linux.
 
@@ -6672,16 +6681,16 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/028 — A Claude Code agent a headless daemon starts from a scheduled task starts with the deck's hooks, even when Claude Code was set up after the daemon started, and hooks that already name the deck are not rewritten (issue #1973).
-- **Layer:** L2 headless e2e, lane 1 (`tests/e2e_daemon_hook_repair.rs`), the real `daemon serve` from `common::spawn_daemon_serve_with_env` with a durable `~/.local/bin/dot-agent-deck` in an isolated HOME and no `~/.claude` when it starts; no TUI is started.
+- **Layer:** L2 headless e2e, lane 1 (`tests/e2e_daemon_hook_repair.rs`), the real `daemon serve` from `common::spawn_daemon_serve_with_env` with a durable `~/.local/bin/agent-worker-deck` in an isolated HOME and no `~/.claude` when it starts; no TUI is started.
 - **Agent:** none; a stand-in `claude`, first on the daemon's `PATH` and run as a scheduled task's command through `RunNow`, answers `--version` and exits, and otherwise copies `~/.claude/settings.json` (or `absent`) the moment it starts.
-- **Asserts:** with no `~/.claude` at daemon start no `settings.json` is written; after `~/.claude` is created, the first scheduled Claude Code agent starts with deck hook commands that all run the daemon's `~/.local/bin/dot-agent-deck`; a second scheduled start sees the same file and leaves its bytes, inode and mtime unchanged.
+- **Asserts:** with no `~/.claude` at daemon start no `settings.json` is written; after `~/.claude` is created, the first scheduled Claude Code agent starts with deck hook commands that all run the daemon's `~/.local/bin/agent-worker-deck`; a second scheduled start sees the same file and leaves its bytes, inode and mtime unchanged.
 - **Does not assert:** a real Claude Code reading the hooks; Codex and Devin, which take the same path (unit-tested in `hooks_refresh::tests::the_agents_repaired_before_a_start_are_claude_codex_devin_and_antigravity` and `agent_pty::spawn_tests::a_claude_code_devin_or_antigravity_spawn_asks_for_its_hooks_to_be_repaired`); Antigravity (`hooks/install/035`); a settings file the deck cannot write, which is logged (unit-tested in `hooks_refresh::tests::the_repair_runs_the_install_only_when_the_pins_need_it`); a launcher command with no declared agent type, which is not checked.
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/029 — A Claude Code agent whose hooks name a deleted copy of the deck starts with them repaired, keeping the user's own hooks and settings (issue #1973).
 - **Layer:** as `hooks/install/028`.
 - **Agent:** as `hooks/install/028`.
-- **Asserts:** after the daemon started, `~/.claude/settings.json` is seeded with a deck `Stop` hook pinned to a deleted copy, a hook of the user's own and an unrelated `theme` setting; as the scheduled Claude Code agent starts, every deck hook runs the daemon's `~/.local/bin/dot-agent-deck`, the deleted copy is named nowhere, and the user's hook and setting are still there.
+- **Asserts:** after the daemon started, `~/.claude/settings.json` is seeded with a deck `Stop` hook pinned to a deleted copy, a hook of the user's own and an unrelated `theme` setting; as the scheduled Claude Code agent starts, every deck hook runs the daemon's `~/.local/bin/agent-worker-deck`, the deleted copy is named nowhere, and the user's hook and setting are still there.
 - **Does not assert:** a pin to another live install, which the per-start check leaves alone (unit-tested in `hooks_refresh::tests::hooks_are_repaired_before_a_start_only_when_they_need_it`); the installer's own rules for which entries it owns (`hooks/install/001`–`003`).
 - **Platform coverage:** mac+linux.
 
@@ -6707,9 +6716,9 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/035 — An Antigravity agent a headless daemon starts from a scheduled task starts with the deck's hook, even when `agy` was installed after the daemon started, keeping the user's own hooks byte for byte, and a hook that already names the deck is not rewritten (issue #1973, PRD #211).
-- **Layer:** L2 headless e2e, lane 1 (`tests/e2e_daemon_hook_repair.rs`), the real `daemon serve` from `common::spawn_daemon_serve_with_env` with a durable `~/.local/bin/dot-agent-deck` in an isolated HOME; its `PATH` starts with a directory that holds no `agy` when it starts; no TUI is started.
+- **Layer:** L2 headless e2e, lane 1 (`tests/e2e_daemon_hook_repair.rs`), the real `daemon serve` from `common::spawn_daemon_serve_with_env` with a durable `~/.local/bin/agent-worker-deck` in an isolated HOME; its `PATH` starts with a directory that holds no `agy` when it starts; no TUI is started.
 - **Agent:** none; a stand-in `agy`, put in that directory after the daemon started and run as a scheduled task's command through `RunNow`, answers `--version` and otherwise copies `~/.gemini/config/hooks.json` the moment it starts.
-- **Asserts:** with no `agy` at daemon start no `~/.gemini` is created; after the stand-in and a `hooks.json` holding one user hook are put in place, the first scheduled agent starts with a `dot-agent-deck` key whose commands all run the daemon's `~/.local/bin/dot-agent-deck`, and the user's hook value with its original spacing; a second scheduled start sees the same file and leaves its bytes, inode and mtime unchanged.
+- **Asserts:** with no `agy` at daemon start no `~/.gemini` is created; after the stand-in and a `hooks.json` holding one user hook are put in place, the first scheduled agent starts with a `dot-agent-deck` key whose commands all run the daemon's `~/.local/bin/agent-worker-deck`, and the user's hook value with its original spacing; a second scheduled start sees the same file and leaves its bytes, inode and mtime unchanged.
 - **Does not assert:** a real `agy` reading the hook (`antigravity/live/*`); a deleted-copy pin or a malformed `hooks.json`, which take the Claude Code path of `hooks/install/029`/`030` and the installer's own refusal (`hooks/install/033`).
 - **Platform coverage:** mac+linux.
 
@@ -9716,7 +9725,7 @@ without depending on the config struct API.
 ##### dispatch/close-verb/012 — `close <unit> --keep-worktree` keeps a clean unit's worktree and reports it kept on request (issue #1958).
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_close_verb.rs`).
 - **Agent:** none — identity-recording `cat` probes.
-- **Asserts:** two completed clean single units (each with a file in its ignored `.dot-agent-deck/`) closed by name with `--keep-worktree` both exit 0 and lose their agents but keep their worktrees and `.dot-agent-deck/` contents; the human report reads `<path>: kept on request` and names `dot-agent-deck worktree reclaim`, and the `--json` report carries one `kept-on-request` verdict for that path.
+- **Asserts:** two completed clean single units (each with a file in its ignored `.dot-agent-deck/`) closed by name with `--keep-worktree` both exit 0 and lose their agents but keep their worktrees and `.dot-agent-deck/` contents; the human report reads `<path>: kept on request` and names `agent-worker-deck worktree reclaim`, and the `--json` report carries one `kept-on-request` verdict for that path.
 - **Does not assert:** `--dry-run` wording, a dirty tree with keep, or the refusal against a daemon without the capability (unit-tested in `close_cli` / `daemon_client`).
 - **Platform coverage:** mac+linux.
 
@@ -10337,7 +10346,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### cli/docs/002 — A top-level and a nested topic print a preamble followed by unchanged Markdown.
 - **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive).
 - **Agent:** none.
-- **Asserts:** `docs orchestration` and `docs desktop/settings` exit 0, start with one preamble line mentioning `dot-agent-deck docs`, and then print their source files byte for byte.
+- **Asserts:** `docs orchestration` and `docs desktop/settings` exit 0, start with one preamble line mentioning `agent-worker-deck docs`, and then print their source files byte for byte.
 - **Does not assert:** exact preamble wording.
 - **Platform coverage:** mac+linux.
 
@@ -10367,7 +10376,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### cli/whats-new/001 — `dot-agent-deck whats-new` prints the releases since the version run before this one, grouped by release, removals first (PRD #2905).
 - **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive), with the `e2e`-only `DOT_AGENT_DECK_TEST_WHATS_NEW_VERSION` and `DOT_AGENT_DECK_TEST_WHATS_NEW_ENTRIES` (the fixture `tests/fixtures/whats-new-entries.toml`) and a per-test `DOT_AGENT_DECK_WHATS_NEW_STATE`.
 - **Agent:** none.
-- **Asserts:** as 2.0.0 with a state whose `previous` is 1.0.0, the exact text: a heading naming the start version, then 2.0.0 and 1.5.0 newest first, each with a `Removed` section before its `New and changed` items, a removal's `Instead:` replacement, and each item's `dot-agent-deck docs <page>` command; nothing from 1.0.0 or the newer 3.0.0. A state whose `last_run` (1.5.0) is older than the running version, as after an upgrade no client has launched yet, starts the range after that `last_run`: heading `since v1.5.0`, only v2.0.0 listed.
+- **Asserts:** as 2.0.0 with a state whose `previous` is 1.0.0, the exact text: a heading naming the start version, then 2.0.0 and 1.5.0 newest first, each with a `Removed` section before its `New and changed` items, a removal's `Instead:` replacement, and each item's `agent-worker-deck docs <page>` command; nothing from 1.0.0 or the newer 3.0.0. A state whose `last_run` (1.5.0) is older than the running version, as after an upgrade no client has launched yet, starts the range after that `last_run`: heading `since v1.5.0`, only v2.0.0 listed.
 - **Does not assert:** a build that does not know its version.
 - **Platform coverage:** mac+linux.
 
@@ -10402,7 +10411,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### cli/whats-new/006 — The entries built into the binary are listed (PRD #2905).
 - **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive), with no entries override.
 - **Agent:** none.
-- **Asserts:** as 99.0.0, `--since 0.52.4` lists the first embedded entry, the removal from the desktop app, with `dot-agent-deck docs desktop/settings`.
+- **Asserts:** as 99.0.0, `--since 0.52.4` lists the first embedded entry, the removal from the desktop app, with `agent-worker-deck docs desktop/settings`.
 - **Does not assert:** the exact embedded text, which the release step and later entries change.
 - **Platform coverage:** mac+linux.
 
@@ -10454,7 +10463,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### whats-new/list/001 — The What's new list groups releases newest first, puts each release's removals first and offers one Ask your agent for the whole list.
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_list_to_buffer` seam, from the fixture entries selected as 2.0.0 after 1.0.0.
 - **Agent:** none.
-- **Asserts:** the title `What's new in DOT Deck` with `Since v1.0.0` on the row below; 2.0.0 before 1.5.0; inside 2.0.0 the removals under a `Removed` heading first and the new and changed items after them under `New and changed`, the heading 1.5.0, with no removals, has too; `Instead: <replacement>` on the row below the removal that names one; a `Docs: dot-agent-deck docs <page>` row for each of the five items; no `j/k scroll` and no count of hidden rows, since the list fits; its button row reads `[Ask your agent a] [Dismiss H]`, never `[Close]`, and `Ask your agent` appears once.
+- **Asserts:** the title `What's new in DOT Deck` with `Since v1.0.0` on the row below; 2.0.0 before 1.5.0; inside 2.0.0 the removals under a `Removed` heading first and the new and changed items after them under `New and changed`, the heading 1.5.0, with no removals, has too; `Instead: <replacement>` on the row below the removal that names one; a `Docs: agent-worker-deck docs <page>` row for each of the five items; no `j/k scroll` and no count of hidden rows, since the list fits; its button row reads `[Ask your agent a] [Dismiss H]`, never `[Close]`, and `Ask your agent` appears once.
 - **Does not assert:** a list taller than the screen (`whats-new/list/003`), colours.
 - **Platform coverage:** mac+linux+windows.
 
@@ -10521,12 +10530,12 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### whats-new/ask/001 — Ask your agent opens a New Agent form showing only Command, and Enter starts a seeded agent in a folder of the deck's own with the deck's default command.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with a stand-in script as `default_command` that records its folder and runs `cat`; the inbox is read over the attach socket (`tests/support/inbox_view.rs`).
 - **Agent:** none (stand-in).
-- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Dir:`, `Name:` or `Mode:` row and no `No mode` or `[dispatcher]` chip, Command holding the configured `default_command`; Enter starts a pane running that command in `whats-new-agent` beside the state file, created with mode 0700; the pane's first inbox message names every entry of 2.0.0 and 1.5.0 in the list's order, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it brings the agent back and shows no hint.
+- **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Dir:`, `Name:` or `Mode:` row and no `No mode` or `[dispatcher]` chip, Command holding the configured `default_command`; Enter starts a pane running that command in `whats-new-agent` beside the state file, created with mode 0700; the pane's first inbox message names every entry of 2.0.0 and 1.5.0 in the list's order, a `agent-worker-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it brings the agent back and shows no hint.
 - **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording (the unit tests pin it), editing Command (`whats_new_tui_003` in `src/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux.
 
 ##### whats-new/ask/002 — Asking your agent starts a live Claude Code that reads every item's page and answers (PRD #2905).
-- **Layer:** L2 lane 2 (`tests/e2e_whats_new_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`), attached PTY. Imported isolated credentials, and the agent's folder pre-trusted as `chain-smoke/claude/001` does its own (a real user answers Claude Code's trust question once); the deck's `default_command` is `claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read`; two test-written releases, a 2.0.0 item on the real `whats-new` page, a 2.0.0 change whose page does not exist and a 1.5.0 removal on the real `keyboard-shortcuts` page; a `dot-agent-deck` wrapper first in `PATH` logs its arguments and execs the build under test.
+- **Layer:** L2 lane 2 (`tests/e2e_whats_new_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`), attached PTY. Imported isolated credentials, and the agent's folder pre-trusted as `chain-smoke/claude/001` does its own (a real user answers Claude Code's trust question once); the deck's `default_command` is `claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read`; two test-written releases, a 2.0.0 item on the real `whats-new` page, a 2.0.0 change whose page does not exist and a 1.5.0 removal on the real `keyboard-shortcuts` page; an `agent-worker-deck` wrapper first in `PATH` logs its arguments and execs the build under test.
 - **Agent:** interactive Claude Code on Haiku, started by the deck's own Ask your agent form with production's seed.
 - **Asserts:** after `W` from the footer hint, `a`, and the form showing its title and the Haiku command, the stream painted after Enter shows the card going Thinking, Working and Idle in that order; the wrapper logged `docs whats-new` and `docs keyboard-shortcuts`, so the agent ran both real pages' docs commands by name through the build under test; the assistant text in the agent's transcript mentions each of the three items by one word of its text, the one with no page included; a live agent's folder is `whats-new-agent` beside the state file.
 - **Does not assert:** anything else the answer says, such as its accuracy or order; the desktop app's ask (the desktop tests); the seed's wording (`whats-new/ask/001` and the unit tests pin it).
@@ -10542,7 +10551,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### whats-new/ask/004 — The Ask your agent form is the New Agent form showing only Command.
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_ask_form_to_buffer` seam.
 - **Agent:** none.
-- **Asserts:** the modal is titled `Ask your agent about what's new` and says it starts an agent to explain everything in the list, which may ask to trust its folder and to run `dot-agent-deck docs`; it has no `Dir:`, `Name:` or `Mode:` row, no `dispatcher`, `No mode`, `schedule` or `Tip:` text, and no folder path or `switch field` hint; the Command row carries `claude`; `[Submit]` and `[Cancel]`.
+- **Asserts:** the modal is titled `Ask your agent about what's new` and says it starts an agent to explain everything in the list, which may ask to trust its folder and to run `agent-worker-deck docs`; it has no `Dir:`, `Name:` or `Mode:` row, no `dispatcher`, `No mode`, `schedule` or `Tip:` text, and no folder path or `switch field` hint; the Command row carries `claude`; `[Submit]` and `[Cancel]`.
 - **Does not assert:** the keys (`whats_new_tui_003` in `src/ui_whats_new.rs`), a command wider than the terminal.
 - **Platform coverage:** mac+linux+windows.
 
@@ -10685,14 +10694,14 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/006 — A Windows host is reached over proxy-stdio, not an ssh tunnel.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in plays a cmd.exe host whose `daemon proxy-stdio` execs this build's binary against a sandbox daemon.
-- **Asserts:** for a row with `platform = "windows-amd64"`, `remote test` runs `daemon proxy-stdio` on the host and never passes `-L`, reports Reachable, exits 0, names `dot-agent-deck connect sandbox` and says the desktop app cannot reach a Windows deck yet (#2829), does not promise the Dashboard, records no socket and keeps `platform`, and reaps the stand-in.
+- **Asserts:** for a row with `platform = "windows-amd64"`, `remote test` runs `daemon proxy-stdio` on the host and never passes `-L`, reports Reachable, exits 0, names `agent-worker-deck connect sandbox` and says the desktop app cannot reach a Windows deck yet (#2829), does not promise the Dashboard, records no socket and keeps `platform`, and reaps the stand-in.
 - **Does not assert:** a real Windows sshd's hand-off to cmd.exe, the Windows named-pipe relay, or the command line's cmd.exe quoting (PRD #164 item 4).
 - **Platform coverage:** mac+linux (needs Python 3).
 
 ##### remote/test/007 — An older remote deck without proxy-stdio is told to upgrade.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in's deck answers `daemon proxy-stdio` as clap does for an unknown subcommand (exit 2).
-- **Asserts:** `remote test` reports TransportFailed, exits 1, prints `Run: dot-agent-deck remote upgrade sandbox`, used proxy-stdio and no `-L`, leaves the deck list byte for byte, and reaps the stand-in.
+- **Asserts:** `remote test` reports TransportFailed, exits 1, prints `Run: agent-worker-deck remote upgrade sandbox`, used proxy-stdio and no `-L`, leaves the deck list byte for byte, and reaps the stand-in.
 - **Does not assert:** the detail line's wording, or the same classification on a Unix host's tunnel path, which does not run proxy-stdio.
 - **Platform coverage:** mac+linux (needs Python 3).
 
@@ -10762,7 +10771,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/017 — A missing default deck is reported as a deck that could not start, not as a refused endpoint (PRD #164 re-check 2).
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in with no deck installed and `where_unavailable` set, so the proxy line through Scoop's shim gets cmd.exe's missing-path answer, `The system cannot find the path specified.` with exit 1 (`remote_test::tests::real_cmd_answers_a_missing_deck_as_the_stand_in_does` checks that answer against real cmd.exe on Windows).
-- **Asserts:** for a row tagged `windows-amd64` with no `windows_binary`, and for a row relearned as Windows, `remote test` runs the proxy line through `%USERPROFILE%\scoop\shims\dot-agent-deck.exe`, exits non-zero, prints no `reaches it from a terminal` sentence, does not print `refused its own attach endpoint`, names `scoop\shims\dot-agent-deck.exe`, says to install the deck with Scoop (`scoop install` or `with Scoop`) and to run `dot-agent-deck remote add` again, and reaps the stand-in.
+- **Asserts:** for a row tagged `windows-amd64` with no `windows_binary`, and for a row relearned as Windows, `remote test` runs the proxy line through `%USERPROFILE%\scoop\shims\dot-agent-deck.exe`, exits non-zero, prints no `reaches it from a terminal` sentence, does not print `refused its own attach endpoint`, names `scoop\shims\dot-agent-deck.exe`, says to install the deck with Scoop (`scoop install` or `with Scoop`) and to run `agent-worker-deck remote add` again, and reaps the stand-in.
 - **Does not assert:** the message's wording past those phrases; cmd.exe's "is not recognized" answer (also exit 1 under `cmd /c`) end to end, which the unit tests classify alike.
 - **Platform coverage:** mac+linux (needs Python 3).
 
@@ -11009,7 +11018,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### upgrade/upgrade-dialog/003 — Show-command plans (Homebrew without `brew` and Scoop) show readable instructions and offer only Close.
 - **Layer:** L1 (dialog state machine + `TestBackend` + `insta`).
 - **Agent:** none.
-- **Asserts:** the core's lines with `brew upgrade dot-agent-deck`; per-user and machine-wide Windows Scoop copies show, in order, quitting the TUI, stopping the daemon with the warning that its agents stop, the complete `dot-agent-deck daemon stop` command, and the complete Scoop update command, with `--global` and an administrator terminal for a machine-wide copy, followed by the bucket-refresh advice; `> Close` and no Cancel or Upgrade option; `y` does nothing and Enter and Escape close.
+- **Asserts:** the core's lines with `brew upgrade dot-agent-deck`; per-user and machine-wide Windows Scoop copies show, in order, quitting the TUI, stopping the daemon with the warning that its agents stop, the complete `agent-worker-deck daemon stop` command, and the complete Scoop update command, with `--global` and an administrator terminal for a machine-wide copy, followed by the bucket-refresh advice; `> Close` and no Cancel or Upgrade option; `y` does nothing and Enter and Escape close.
 - **Does not assert:** copying the command (the TUI has no copy button; the terminal's own selection copies it).
 - **Platform coverage:** mac+linux+windows.
 
@@ -18712,7 +18721,7 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 ##### inbox/route/003 — An exited worker's task stays inspectable and its orchestrator is told; a report whose orchestrator was replaced is kept for recovery, not handed to the successor.
 - **Layer:** L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
-- **Asserts:** Exit a bound worker before fetching its delegated message. The task remains inspectable as Undeliverable and the orchestrator receives a daemon notice naming that exact task id, rather than losing the task or delivering it to another generation. Then, in a second team, the orchestrator exits and a successor takes its pane before the worker runs the real `work-done --task-id`: the CLI prints that the report was saved to a file under the `report_id` of the `worker_report` row `list-outcomes` lists for that task, points to `dot-agent-deck interrupted list` and `interrupted show` and to the troubleshooting section "Saved results and reports", and says the TUI's and the desktop app's Interrupted work shows it too, and the successor's inbox stays empty and its fetch gets nothing.
+- **Asserts:** Exit a bound worker before fetching its delegated message. The task remains inspectable as Undeliverable and the orchestrator receives a daemon notice naming that exact task id, rather than losing the task or delivering it to another generation. Then, in a second team, the orchestrator exits and a successor takes its pane before the worker runs the real `work-done --task-id`: the CLI prints that the report was saved to a file under the `report_id` of the `worker_report` row `list-outcomes` lists for that task, points to `agent-worker-deck interrupted list` and `interrupted show` and to the troubleshooting section "Saved results and reports", and says the TUI's and the desktop app's Interrupted work shows it too, and the successor's inbox stays empty and its fetch gets nothing.
 - **Test:** `route_003_exited_bound_agent_is_undeliverable_and_notifies_sender` in `tests/e2e_inbox_route.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds; how a client shows the recovery row (round 6).
 - **Platform coverage:** mac+linux.
@@ -21638,7 +21647,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/control/001 — A PromptButton sends its exact text with an updated-view request once and tracks acknowledgement.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two recording dispatchers.
-- **Asserts:** FleetControl, naming the listing's `view_id`, preserves the shown Unicode, punctuation and newline, then appends one final line asking for `dot-agent-deck fleet send` after acting; repeating request_id returns the same message id without another message; only the selected dispatcher receives it; deliveries records only the shown text alongside source, time and state, and becomes delivered after acknowledgement.
+- **Asserts:** FleetControl, naming the listing's `view_id`, preserves the shown Unicode, punctuation and newline, then appends one final line asking for `agent-worker-deck fleet send` after acting; repeating request_id returns the same message id without another message; only the selected dispatcher receives it; deliveries records only the shown text alongside source, time and state, and becomes delivered after acknowledgement.
 - **Does not assert:** desktop input interpolation, stale-view refusal (fleet-view/control/002) or a live dispatcher acting on the text.
 - **Platform coverage:** mac+linux.
 

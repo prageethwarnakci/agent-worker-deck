@@ -953,7 +953,7 @@ mod tests {
         let refusal = refusal_for(&c, "dispatch", None).expect("refused");
         assert!(refusal.contains("requested in the deck"), "{refusal}");
         assert!(
-            refusal.contains("dot-agent-deck trust approve"),
+            refusal.contains("agent-worker-deck trust approve"),
             "{refusal}"
         );
         assert!(refusal.contains("never approved"), "{refusal}");

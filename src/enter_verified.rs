@@ -98,7 +98,7 @@ pub(crate) fn wrap(
     let deck = deck_program().ok_or_else(|| {
         "the deck's own executable, which a prepared start on this platform is entered \
          through, is no longer at the path this daemon was started from (an upgrade that \
-         removed it, say); run `dot-agent-deck daemon restart` and start the agent again"
+         removed it, say); run `agent-worker-deck daemon restart` and start the agent again"
             .to_string()
     })?;
     let path_var = cmd.get_env("PATH").map(OsStr::to_os_string);

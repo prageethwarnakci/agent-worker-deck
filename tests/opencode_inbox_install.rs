@@ -28,7 +28,7 @@ impl Install {
         let xdg = home.join(".config");
         let root = xdg.join("opencode");
         std::fs::create_dir_all(&root).unwrap();
-        let bin = home.join(".local/bin/dot-agent-deck");
+        let bin = home.join(".local/bin/agent-worker-deck");
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -403,7 +403,7 @@ fn opencode_install_refuses_nonregular_file() {
 #[test]
 fn opencode_install_tui_binary_pin_is_json_escaped() {
     let mut f = Install::new();
-    let special = f.home.join("quoted\"back\\slash/bin/dot-agent-deck");
+    let special = f.home.join("quoted\"back\\slash/bin/agent-worker-deck");
     std::fs::create_dir_all(special.parent().unwrap()).unwrap();
     std::fs::rename(&f.bin, &special).unwrap();
     f.set("PATH", special.parent().unwrap().as_os_str().to_owned());
