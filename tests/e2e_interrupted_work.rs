@@ -1102,7 +1102,7 @@ fn interrupted_007_an_agent_may_list_but_not_reclaim_or_dismiss() {
 #[test]
 fn close_verb_015_after_a_restart_close_points_at_the_interrupted_list() {
     const UNIT: &str = "interrupted-close";
-    const HINT: &str = "agent-worker-deck interrupted list";
+    const HINT: &str = "dot-agent-deck interrupted list";
     let mut decks = Decks::start();
     let caller = decks.pane("interrupted-closer");
     let unit = decks.dispatch(&caller, UNIT, "--single");

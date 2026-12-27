@@ -14,9 +14,9 @@
     "not_taken": "waiting: the agent did not take the deck's Enter. Send it a prompt.",
     "uncertain_input": "waiting: the deck's notice may be in its input. Check it before Enter.",
     "dialog_during_ring": "waiting: a dialog may have taken the deck's keys. Check its pane.",
-    "needs_fetch": "waiting: ask the agent to run dot-agent-deck inbox fetch; reinstall the deck integration to restore automatic delivery",
+    "needs_fetch": "waiting: ask the agent to run agent-worker-deck inbox fetch; reinstall the deck integration to restore automatic delivery",
     "cannot_check": "waiting: the deck can't check this agent's input box. Check its pane.",
-    "no_activity": "not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch."
+    "no_activity": "not taken: the agent shows as busy but has sent nothing for a while. Ask it to run agent-worker-deck inbox fetch."
   },
   "inputHeld": {
     "checking": "input held: the deck is checking the input box; what you typed or answered will appear in a moment",
@@ -81,7 +81,7 @@
   "cliTooOld": "the dot-agent-deck command this agent runs does not support this deck's integration: upgrade dot-agent-deck, then restart the agent",
   "notArmed": "this agent's deck integration has not connected yet; its messages wait until it does",
   "refreshFailed": "the deck could not update this agent's deck integration: run agent-worker-deck hooks install --agent opencode to see why, then restart the agent",
-  "refreshFailedPi": "the deck could not update this agent's Pi extension: run dot-agent-deck orchestrator setup with the same HOME and PI_CODING_AGENT_DIR as the agent to see why, then restart the agent",
+  "refreshFailedPi": "the deck could not update this agent's Pi extension: run agent-worker-deck orchestrator setup with the same HOME and PI_CODING_AGENT_DIR as the agent to see why, then restart the agent",
   "hooksTooOld": "this agent's deck hooks run a dot-agent-deck too old for its messages",
   "hooksTooOldUpgrade": "upgrade the dot-agent-deck the hooks run, or run hooks install from the copy you want them to use, then restart the agent",
   "receiptsDegraded": "messages may repeat: the deck cannot record message receipts for this agent",

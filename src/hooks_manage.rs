@@ -3219,7 +3219,7 @@ mod tests {
             "Claude Code's version could not be checked: `claude --version` gave no version \
              within 2 seconds. Hooks that need a newer Claude Code were left as they were \
              (StopFailure, PermissionRequest, PostToolUseFailure, the message waiter). Run \
-             `dot-agent-deck hooks refresh` to check again."
+             `agent-worker-deck hooks refresh` to check again."
         );
 
         assert_eq!(refresh(Some((2, 1, 77))), Vec::new());

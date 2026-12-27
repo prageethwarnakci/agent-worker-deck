@@ -736,7 +736,7 @@ mod tests {
         // open will not show it on its own.
         for hint in [
             "appears on the Dashboard within a few seconds",
-            "`dot-agent-deck connect <name>` attaches the TUI to it",
+            "`agent-worker-deck connect <name>` attaches the TUI to it",
         ] {
             assert!(
                 seed.contains(hint),

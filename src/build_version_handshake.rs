@@ -1710,7 +1710,7 @@ mod tests {
              \x20  beta\n\
              \n\
              \x20  To keep them: attach with the daemon's own build (0.44.0-g1111new) instead of this binary.\n\
-             \x20  To use this binary: `dot-agent-deck daemon stop` (which stops those agents too),\n\
+             \x20  To use this binary: `agent-worker-deck daemon stop` (which stops those agents too),\n\
              \x20  then relaunch.\n",
             newer = PROTOCOL_VERSION + 1,
             local = PROTOCOL_VERSION,

@@ -9743,10 +9743,10 @@ without depending on the config struct API.
 - **Does not assert:** the orchestration scope, the `Force` policy, or `worktree reclaim` (its own unit test, `worktree_reclaim::tests::a_candidate_holding_other_worktrees_is_kept_and_names_them`).
 - **Platform coverage:** mac+linux.
 
-##### dispatch/close-verb/015 — After a daemon restart, `close <unit>` answers `unknown-unit` and points at `agent-worker-deck interrupted list` (PRD #1790 stage 2).
+##### dispatch/close-verb/015 — After a daemon restart, `close <unit>` answers `unknown-unit` and points at `dot-agent-deck interrupted list` (PRD #1790 stage 2).
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_interrupted_work.rs`); a SIGTERM to the first daemon's own pid and a second `daemon serve` on the same state directory, then the real `close` CLI run as a person.
 - **Agent:** synthetic routing stand-ins: a dispatcher pane and a `--single` unit.
-- **Asserts:** `close <unit>` exits 1 and its output names `agent-worker-deck interrupted list`; `close <unit> --json` exits 1 with a report carrying `unknown-unit` and the same hint.
+- **Asserts:** `close <unit>` exits 1 and its output names `dot-agent-deck interrupted list`; `close <unit> --json` exits 1 with a report carrying `unknown-unit` and the same hint.
 - **Does not assert:** `close --unit-id` with a pre-restart id (its own message, `dispatched_units` unit tests).
 - **Platform coverage:** mac+linux.
 
