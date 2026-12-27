@@ -2206,9 +2206,14 @@ mod status_hook_bound_tests {
                 r#"","hook_event_name":"Stop"}"#,
             ),
         ] {
+            // Read until the object is whole, which the run then keeps.
+            let read = in_two_parts(first, rest);
+            let StdinRead::TimedOut(bytes) = read else {
+                panic!("{first}: expected the late whole payload, got {read:?}");
+            };
             assert_eq!(
-                in_two_parts(first, rest),
-                StdinRead::Complete(format!("{first}{rest}")),
+                whole_json_payload(bytes),
+                Some(format!("{first}{rest}")),
                 "{first}"
             );
         }
@@ -2221,13 +2226,14 @@ mod status_hook_bound_tests {
             );
         }
         // A status name that only shows up after the deadline ends the wait.
-        assert!(matches!(
-            in_two_parts(
-                r#"{"session_id":"s","#,
-                r#""hook_event_name":"PreToolUse","#
-            ),
-            StdinRead::TimedOut(_)
-        ));
+        let (first, rest) = (
+            r#"{"session_id":"s","#,
+            r#""hook_event_name":"PreToolUse","#,
+        );
+        assert_eq!(
+            in_two_parts(first, rest),
+            StdinRead::TimedOut(format!("{first}{rest}").into_bytes())
+        );
     }
 
     /// Scenario: The status-only list is exactly the nine events that only report status, for Claude Code's agent names only. `Stop`, `SessionStart`, `UserPromptSubmit` and `PermissionRequest`, and every other agent, are outside the bounds.
