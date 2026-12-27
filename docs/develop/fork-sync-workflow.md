@@ -22,11 +22,14 @@ cd "../agent-worker-deck-sync-$tag"
 git branch --unset-upstream
 git rev-parse "$tag^{commit}"
 git ls-remote upstream "refs/tags/$tag^{}"
+```
+
+A tag name can be moved. Those last two commands must print the same commit SHA (for a lightweight tag `git ls-remote` prints nothing with `^{}`, so query it without). Record that SHA in the pull request. Only then merge:
+
+```bash
 git merge --no-ff "$tag"
 git push origin "HEAD:refs/heads/chore/sync-$tag"
 ```
-
-A tag name can be moved. The two commands before the merge must print the same commit SHA (for a lightweight tag `git ls-remote` prints nothing with `^{}`, so query it without). Record that SHA in the pull request.
 
 Merge the pull request with a merge commit, not a squash or a rebase, and check that `main` then contains the tag. The second command exits 0 when it does.
 

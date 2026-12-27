@@ -54,7 +54,7 @@ experimental = true
 # clear flag — the daemon logs a warning saying so. Close the tab first.
 
 # `mixed` runs every role through the `claude-*-devbox` wrapper commands, which must be on your PATH: Sonnet for orchestrator, coder, tester and release, Opus for reviewer and auditor.
-# The wrappers are not in this repository. On the owner's machine each runs `claude` with its model (`--model opus` or `--model sonnet`) and `--permission-mode auto`, and first marks a repository under the owner's workspace folder as trusted in the agent's own config, so there is no trust prompt, an outside branch checked out there included. `claude-haiku-devbox` passes only `--model haiku`. The orchestrator's script adds `--permission-mode plan` after the wrapper's `auto` and relies on the later flag winning, which has not been tested. Without the wrappers, open `--orchestration 'anthropic'` (plain `claude`) or `--orchestration 'GPT'` (plain `opencode`).
+# The wrappers are not in this repository. On the owner's machine each runs `claude` with its model (`--model opus` or `--model sonnet`) and `--permission-mode auto`. `claude-haiku-devbox` passes only `--model haiku`. The orchestrator's script adds `--permission-mode plan` after the wrapper's `auto` and relies on the later flag winning. Without the wrappers, open `--orchestration 'anthropic'` (plain `claude`) or `--orchestration 'GPT'` (plain `opencode`).
 # DO NOT commit a provider outage here: one machine's billing state is not a repository default.
 [[orchestrations]]
 name = "mixed"
