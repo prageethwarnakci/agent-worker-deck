@@ -4148,14 +4148,12 @@ fn init_logging_from_env() {
     let file = std::env::var("DOT_AGENT_DECK_LOG")
         .ok()
         .and_then(|log_val| {
-            // Issue #1135: the default is resolved per platform, not spelled as a
-            // Unix literal. `/tmp/...` is rooted but driveless on Windows, so it
-            // resolved against the current drive as `\tmp\dot-agent-deck.log` —
-            // a directory that usually does not exist, and the open below creates
-            // the file but never its parent, so the subscriber was never installed
-            // and nothing was logged. An explicit value is still used verbatim.
-            let log_path = if log_val.is_empty() || log_val == "1" {
-                dot_agent_deck::platform::paths::default_debug_log_path()
+            // The default is `deck.log` in the owner-only state directory, never
+            // a predictable name in a world-writable `/tmp`. An explicit value
+            // is still used verbatim.
+            let is_default = log_val.is_empty() || log_val == "1";
+            let log_path = if is_default {
+                dot_agent_deck::platform::paths::state_debug_log_path()
             } else {
                 std::path::PathBuf::from(log_val)
             };
@@ -4164,11 +4162,29 @@ fn init_logging_from_env() {
             if !dot_agent_deck::config_write_guard::log_write_allowed(&log_path) {
                 return None;
             }
-            match std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
+            // Made after the check above, so a refused test process creates
+            // nothing.
+            if is_default
+                && let Some(dir) = log_path.parent()
+                && let Err(e) = dot_agent_deck::platform::fsperm::ensure_owner_only_dir(dir)
             {
+                eprintln!(
+                    "Warning: failed to create the state directory {}: {e}",
+                    dir.display()
+                );
+                return None;
+            }
+            // The default log gets the hardening `daemon.log` has; an explicit
+            // path is the user's own choice and stays on the plain open.
+            let opened = if is_default {
+                open_deck_log_file(&log_path)
+            } else {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path)
+            };
+            match opened {
                 Ok(log_file) => Some(
                     tracing_subscriber::fmt::layer()
                         .with_writer(log_file)
@@ -4191,6 +4207,41 @@ fn init_logging_from_env() {
         return;
     }
     tracing_subscriber::registry().with(file).with(otlp).init();
+}
+
+/// Opens the default `deck.log` with the same symlink/mode hardening
+/// `daemon.log` already has (`platform/detach/unix.rs`): `O_NOFOLLOW` +
+/// mode `0o600`, refusing rather than following a pre-planted symlink at the
+/// exact log path. Applies only to the default `state_dir()`-derived path —
+/// `init_logging_from_env`'s explicit `DOT_AGENT_DECK_LOG=<path>` branch is
+/// user-specified and stays on the unhardened open, matching how the rest of
+/// this fix draws that line.
+#[cfg(unix)]
+fn open_deck_log_file(log_path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(log_path)
+    {
+        Ok(f) => Ok(f),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Err(std::io::Error::other(format!(
+            "log path {} is a symlink — refusing to follow (someone may have planted it to redirect log output)",
+            log_path.display()
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(unix))]
+fn open_deck_log_file(log_path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
 }
 
 /// Prepare the endpoint directory, then lazy-spawn a daemon at `endpoint` if
@@ -7623,6 +7674,64 @@ mod tests {
                  must be treated as unverifiable, not as success: {line}"
             );
         }
+    }
+
+    // --- issue #467 F1: `open_deck_log_file`'s symlink refusal + file mode ---
+
+    /// Scenario: pre-create the log path as a symlink to another file, call
+    /// `open_deck_log_file` directly against it, and confirm it returns an
+    /// error — the `O_NOFOLLOW`/`ELOOP` refusal — instead of silently
+    /// opening and writing through the symlink.
+    #[test]
+    #[cfg(unix)]
+    fn open_deck_log_file_refuses_a_preexisting_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("elsewhere.log");
+        std::fs::write(&target, b"not the deck log\n").expect("write symlink target");
+        let log_path = dir.path().join("deck.log");
+        std::os::unix::fs::symlink(&target, &log_path).expect("create symlink");
+
+        let err = open_deck_log_file(&log_path)
+            .expect_err("a pre-planted symlink at the log path must be refused, not followed");
+        assert!(
+            err.to_string().contains("symlink"),
+            "the refusal error should name the symlink as the cause: {err}"
+        );
+
+        // Refusing means never opening through the symlink at all, not
+        // opening-then-erroring — the target must be untouched.
+        let target_contents =
+            std::fs::read_to_string(&target).expect("symlink target must still be readable");
+        assert_eq!(
+            target_contents, "not the deck log\n",
+            "the symlink target must not have been truncated or appended to"
+        );
+    }
+
+    /// Scenario: call `open_deck_log_file` against a fresh, non-symlinked
+    /// path and confirm the file it creates is mode `0o600` — the
+    /// file-mode half `lifecycle/log-path/001` doesn't cover, since that
+    /// e2e test only asserts the parent directory's mode (`0o700`).
+    #[test]
+    #[cfg(unix)]
+    fn open_deck_log_file_creates_a_fresh_file_at_mode_0o600() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("deck.log");
+
+        let file =
+            open_deck_log_file(&log_path).expect("a fresh, non-symlinked path must open cleanly");
+        drop(file);
+
+        let mode = std::fs::metadata(&log_path)
+            .expect("the log file must exist after a successful open")
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "expected the log file to be created owner-only (mode 0o600), got {mode:#o}"
+        );
     }
 
     /// Issue #1383: `ack` exits 0 whatever happens, and says on stderr — never

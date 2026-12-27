@@ -3010,10 +3010,20 @@ pub fn state_dir() -> PathBuf {
     }
 }
 
-/// Default target for `DOT_AGENT_DECK_LOG` when it is set to `1` or to the
+/// Where the deck writes its debug log when `DOT_AGENT_DECK_LOG` is `1` or the
 /// empty string — the two values `main.rs`'s `init_logging_from_env` treats as
-/// "on, wherever you normally put it". Any other value of that variable is the
-/// path itself and never reaches this function.
+/// "on, wherever you normally put it": `deck.log` in [`state_dir`], which the
+/// caller creates owner-only first. A log under a world-writable `/tmp` has a
+/// name anyone on the machine can predict and plant a symlink at. Any other
+/// value of the variable is the path itself.
+pub fn state_debug_log_path() -> PathBuf {
+    state_dir().join("deck.log")
+}
+
+/// The temp-directory debug log that upstream builds write for
+/// `DOT_AGENT_DECK_LOG=1`. This build writes [`state_debug_log_path`] instead;
+/// the name is kept so a test process still refuses to open the shared file
+/// ([`crate::config_write_guard::log_write_allowed`]).
 ///
 /// Unix: `/tmp/dot-agent-deck.log`, byte-for-byte the literal this replaces.
 ///
@@ -3031,7 +3041,7 @@ pub fn state_dir() -> PathBuf {
 /// location Windows itself hands out, whereas `%LOCALAPPDATA%\dot-agent-deck`
 /// need not exist on a first run. It is also the closer analogue of what `/tmp`
 /// means here — a throwaway debug log a user is asked to attach to an issue,
-/// not durable state. The daemon's own `daemon.log` stays under [`state_dir`].
+/// not durable state.
 pub fn default_debug_log_path() -> PathBuf {
     #[cfg(unix)]
     {
@@ -6072,10 +6082,10 @@ mod tests {
     }
 
     /// Issue #1135: the `DOT_AGENT_DECK_LOG=1` default is a location the host
-    /// actually has. The Unix value is pinned byte-for-byte because this is a
-    /// documented path (`docs/configuration.md`, `docs/troubleshooting.md`);
-    /// the Windows value is pinned to the system temp directory, which is what
-    /// the docs now name and what `\tmp\dot-agent-deck.log` was not.
+    /// actually has. This build no longer writes there; the Unix value is pinned
+    /// byte-for-byte because it is the file upstream builds write, which a test
+    /// process has to recognise, and the Windows value is pinned to the system
+    /// temp directory, which `\tmp\dot-agent-deck.log` was not.
     #[test]
     fn default_debug_log_path_is_platform_appropriate() {
         let path = default_debug_log_path();
