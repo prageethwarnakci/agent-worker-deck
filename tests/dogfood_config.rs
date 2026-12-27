@@ -189,11 +189,19 @@ fn launched_program(
     scripts: &serde_json::Map<String, serde_json::Value>,
     command: &str,
 ) -> Option<String> {
-    // The first word names the script; what follows is passed on to it.
-    let script = command
-        .strip_prefix("devbox run ")?
-        .split_whitespace()
-        .next()?;
+    // The first word names the script. The only arguments a role may pass on to
+    // it are `--effort <level>`: any other flag could change what the agent is
+    // allowed to do without showing up in `devbox.json`.
+    let mut words = command.strip_prefix("devbox run ")?.split_whitespace();
+    let script = words.next()?;
+    let arguments: Vec<&str> = words.collect();
+    assert!(
+        matches!(
+            arguments.as_slice(),
+            [] | ["--effort", "low" | "medium" | "high" | "xhigh" | "max"]
+        ),
+        "a role runs `{command}`; only `--effort <level>` may follow the script name"
+    );
     let body = scripts.get(script).unwrap_or_else(|| {
         panic!("a role runs `{command}`, but devbox.json defines no script named `{script}`")
     });
@@ -382,7 +390,8 @@ fn every_role_declares_the_agent_its_launcher_runs() {
     );
 }
 
-/// And `mixed` earns its name: it is not silently one provider.
+/// `mixed` runs more than one launcher command. They may belong to one provider
+/// (the Sonnet and Opus wrappers do), so this checks launchers, not providers.
 #[test]
 fn mixed_actually_spans_more_than_one_launcher() {
     let scripts = devbox_script_bodies();

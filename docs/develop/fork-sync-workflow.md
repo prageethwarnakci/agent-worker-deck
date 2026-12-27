@@ -20,9 +20,13 @@ git fetch upstream --tags
 git worktree add -b "chore/sync-$tag" "../agent-worker-deck-sync-$tag" origin/main
 cd "../agent-worker-deck-sync-$tag"
 git branch --unset-upstream
+git rev-parse "$tag^{commit}"
+git ls-remote upstream "refs/tags/$tag^{}"
 git merge --no-ff "$tag"
 git push origin "HEAD:refs/heads/chore/sync-$tag"
 ```
+
+A tag name can be moved. The two commands before the merge must print the same commit SHA (for a lightweight tag `git ls-remote` prints nothing with `^{}`, so query it without). Record that SHA in the pull request.
 
 Merge the pull request with a merge commit, not a squash or a rebase, and check that `main` then contains the tag. The second command exits 0 when it does.
 
@@ -37,12 +41,13 @@ On a conflict over something in the list below, keep ours (CLAUDE.md rule 31). A
 
 - Linux and macOS only.
 - The project rules (`CLAUDE.md`) and the deck's orchestrations (`.dot-agent-deck.toml`): tests run in CI, a delegated reviewer and auditor gate each merge, experimental surfaces are on, and `mixed` uses the `claude-*-devbox` wrapper commands.
-- `devbox.json`: those wrapper scripts, and `agent-*` and `oc-release` scripts that pass their arguments on and pin no model on OpenCode.
-- `tests/dogfood_config.rs`: accepts arguments after a devbox script name, and recognises the wrapper scripts.
+- `devbox.json`: those wrapper scripts, and `agent-*` and `oc-release` scripts that pass their arguments on, pin no model on OpenCode and run it with `--standalone`.
+- `tests/dogfood_config.rs`: accepts `--effort <level>` after a devbox script name, and recognises the wrapper scripts.
 
 The rest is tracked in issues and may not be merged yet.
 
 - CI: no Windows jobs, no upstream-only workflows, the release workflow off until the first release, a Semgrep job, no `.mcp.json` (issue 1).
+- CI and releases build only what the terminal app needs: the desktop jobs (`desktop-web`, `desktop-browser`, `desktop-driver`) and release bundles, the docs site workflows and the `nix` job are turned off (issue 1). The desktop code is kept as upstream has it, and the local lint gate and test commands exclude `dot-agent-deck-desktop`.
 - Skills and agent definitions trimmed to what this repository keeps (issue 3).
 - Update checks and `upgrade` follow this repository's releases (issue 4).
 - Private log location and a time limit on status hooks (issue 5).
