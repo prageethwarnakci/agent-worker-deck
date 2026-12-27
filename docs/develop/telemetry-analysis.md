@@ -55,7 +55,7 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 
 | source | how | notes |
 | --- | --- | --- |
-| Honeycomb, environment `test` | the Honeycomb MCP server (`.mcp.json`): `run_query`, `list_spans`, `get_span_details`, `get_triggers`, `list_boards` | datasets `dot-agent-deck`, `claude-code`, `codex_cli_rs`, `opencode`, `pi`, `metrics`, `renovate`. If the server is unavailable, stop |
+| Honeycomb, environment `test` | the Honeycomb MCP server (from your own configuration): `run_query`, `list_spans`, `get_span_details`, `get_triggers`, `list_boards` | datasets `dot-agent-deck`, `claude-code`, `codex_cli_rs`, `opencode`, `pi`, `metrics`, `renovate`. If the server is unavailable, stop |
 | GitHub | `gh api` (REST) and GraphQL | PR dump with reviews, threads, comments and timeline; `ci.yml` runs and per-attempt jobs; JUnit artifacts of GitHub runs |
 | Builds, coverage, mutants | the command, run locally, with nothing else compiling on the shared box | a snapshot of the code at a commit, not of the window: say so in the comment |
 
