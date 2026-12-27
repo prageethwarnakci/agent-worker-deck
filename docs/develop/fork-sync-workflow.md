@@ -31,10 +31,10 @@ git merge --no-ff "$tag"
 git push origin "HEAD:refs/heads/chore/sync-$tag"
 ```
 
-Merge the pull request with a merge commit, not a squash or a rebase, and check that `main` then contains the tag. The second command exits 0 when it does.
+Merge the pull request with a merge commit, not a squash or a rebase, and check that `main` then contains the tag. `<head-sha>` is the pull request's head commit, not the tag SHA recorded above: the output of `git rev-parse HEAD` after `git merge`, or after the last conflict-fix commit. The second command exits 0 when `main` contains the tag.
 
 ```bash
-gh pr merge <n> --merge --match-head-commit <sha>
+gh pr merge <n> --merge --match-head-commit <head-sha>
 git fetch origin && git merge-base --is-ancestor "$tag" origin/main
 ```
 
