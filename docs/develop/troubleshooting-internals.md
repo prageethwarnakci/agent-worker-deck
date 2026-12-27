@@ -24,7 +24,7 @@ PRD #170. The daemon spawns pane commands by resolving a bare command against it
 
 ## Logging
 
-`DOT_AGENT_DECK_LOG`'s default is resolved per platform (issue #1135): on Windows the Unix literal `/tmp/dot-agent-deck.log` is rooted but driveless and resolved to `\tmp\…` on the current drive, which usually does not exist, and because the opener creates the file but not its parent, nothing was logged. The writer must stay a synchronous `std::fs::File` (never a non-blocking appender thread), because on `daemon serve` logging is initialised immediately before the login-shell `set_var`.
+`DOT_AGENT_DECK_LOG`'s default is `state_dir()/deck.log` (`platform::paths::state_debug_log_path`). The directory is made owner-only first and the file is opened with `O_NOFOLLOW` and mode 0600, so nobody else can plant a symlink at the path or read the log. `default_debug_log_path` still names upstream's shared temp-directory file, only so that a test process refuses to open it. The writer must stay a synchronous `std::fs::File` (never a non-blocking appender thread), because on `daemon serve` logging is initialised immediately before the login-shell `set_var`.
 
 `RUST_LOG` precedence (issue #605): `logging::env_filter` builds `error,dot_agent_deck=info,<RUST_LOG>`. The obvious spelling, `from_default_env().add_directive("dot_agent_deck=info")`, had it backwards: `add_directive` replaces an equally specific directive, so a user's `dot_agent_deck=debug` was discarded.
 
@@ -131,3 +131,9 @@ The second trim of issue #2664 cut the four published troubleshooting pages to s
 - **Doorbell and `turned_off`.** On Claude Code 2.1.296 or later its own wake-up delivers without the doorbell (`hooks install`, restart, `daemon status` shows `native`). An orchestrator told about a hold keeps the first reason it was given. A cause that can clear by itself (`input_mode_unverified`, `input_mode_stale`, `input_mode_cooked`) writes no `doorbell off` line, only a `doorbell hold` line after `cannot_type`. A broken symlinked `config.toml` makes `config get` print the default `true` while the doorbell stays off; one too large shows the file's own value.
 - **Codex `editor` directory.** The deck never creates Codex's home and never changes an existing `editor` directory's permissions.
 - **Saved reports.** Other programs running as the user, agents included, can read and write `retained-reports/`. A dispatch message held only in memory is retried on disk; a worker report that cannot be written is refused instead.
+
+## Status-hook bounds and hook.log
+
+A Claude Code hook event that only reports status (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `PreCompact`, `SubagentStart`, `SubagentStop`, `StopFailure`, `SessionEnd`) waits at most 2 s for stdin and 3 s for the daemon connection and for each write, under an 8 s watchdog that logs the stalled stage and exits 0 (`STATUS_HOOK_*` in `src/hook.rs`). Every Claude Code run reads stdin under the 2 s deadline, keeping a payload that is already whole JSON. `Stop`, `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, a question, and the other agents keep their own send behaviour. `DOT_AGENT_DECK_HOOK_STDIN_MS`, `DOT_AGENT_DECK_HOOK_SEND_MS` and `DOT_AGENT_DECK_HOOK_BUDGET_MS` can only shorten a budget and exist for the tests. The installed hook entries carry no `timeout` of their own, so the watchdog is the bound.
+
+`src/hook_log.rs` writes one line per run of any agent: at most 512 bytes, appended with one `write`, rotated once to `hook.log.1` at 1 MiB, mode 0600. It takes only the agent, event and tool names from the payload. The write itself is waited on for 250 ms at most.

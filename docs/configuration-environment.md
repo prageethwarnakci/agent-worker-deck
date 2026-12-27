@@ -33,7 +33,7 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck           # the new TUI starts a new daemon 
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DOT_AGENT_DECK_LOG` | unset (no log file) | Turns on the log file for the process that has it, including a daemon it starts. `1` or an empty value writes to `/tmp/dot-agent-deck.log` on macOS and Linux (`dot-agent-deck.log` in the temp directory on Windows); any other value is the file path. A running daemon has to be restarted to pick it up ([Enabling Debug Logs](troubleshooting.md#enabling-debug-logs), which also covers the desktop app). |
+| `DOT_AGENT_DECK_LOG` | unset (no log file) | Turns on the log file for the process that has it, including a daemon it starts. `1` or an empty value writes to `~/.local/state/dot-agent-deck/deck.log` (in the state directory, when that is moved), which only your user can read; any other value is the file path. A running daemon has to be restarted to pick it up ([Enabling Debug Logs](troubleshooting.md#enabling-debug-logs), which also covers the desktop app). |
 | `RUST_LOG` | `error,dot_agent_deck=info` | Verbosity of that log, in [`tracing` filter syntax](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html): `RUST_LOG=dot_agent_deck=debug` raises the deck to debug. Needs `DOT_AGENT_DECK_LOG`. |
 
 A daemon started in the background also writes its output to `daemon.log` in the state directory.

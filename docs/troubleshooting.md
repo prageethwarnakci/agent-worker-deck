@@ -23,7 +23,7 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck                  # default location
 DOT_AGENT_DECK_LOG=/tmp/my-debug.log dot-agent-deck  # a path of your choosing
 ```
 
-`1` or an empty value writes `/tmp/dot-agent-deck.log` on macOS and Linux, or `dot-agent-deck.log` in the temp directory on Windows; any other value is the file path, in a directory that must exist. The file is appended to. If it cannot be opened, the command prints `Warning: failed to open log file <path>: <error>` and runs without logging.
+`1` or an empty value writes `deck.log` in the deck's state directory, which only your user can read: `~/.local/state/dot-agent-deck/deck.log`, or under `$XDG_STATE_HOME` or `$DOT_AGENT_DECK_STATE_DIR` when one is set. Any other value is the file path, in a directory that must exist. The file is appended to. If it cannot be opened, the command prints `Warning: failed to open log file <path>: <error>` and runs without logging.
 
 **The daemon is a separate process.** A daemon that `dot-agent-deck` starts inherits the variable; one already running keeps its own logging, so to log the daemon's side (hooks, spawning, delegation) restart it with the variable set ([Recycling the daemon](#recycling-the-daemon)):
 
@@ -32,9 +32,11 @@ dot-agent-deck daemon stop
 DOT_AGENT_DECK_LOG=1 dot-agent-deck
 ```
 
-**Check it worked:** `grep 'login-shell PATH' /tmp/dot-agent-deck.log` finds the line the daemon writes at startup.
+**Check it worked:** `grep 'login-shell PATH' ~/.local/state/dot-agent-deck/deck.log` finds the line the daemon writes at startup.
 
-**`daemon.log` is a second file**, in the state directory (`~/.local/state/dot-agent-deck/` or `$XDG_STATE_HOME/dot-agent-deck/`; `%LOCALAPPDATA%\dot-agent-deck\` on Windows; `DOT_AGENT_DECK_STATE_DIR` replaces it). It holds what a background daemon prints, such as a crash or [schedules](scheduled-tasks.md)' `[scheduler]` lines. Attach excerpts of both when you file an issue.
+**`hook.log` records what each agent hook did**, one line per run with the event, the tool name, timings and the outcome, never the command or your prompt. It is written even with the debug log off, in the state directory, or beside the file `DOT_AGENT_DECK_LOG` names. Claude Code hooks that only report status give up after a few seconds rather than holding the agent: `outcome=watchdog`, `stdin_timeout`, `connect_failed` or `write_failed` on a line says where one stopped.
+
+**`daemon.log` is a third file**, in the state directory (`~/.local/state/dot-agent-deck/` or `$XDG_STATE_HOME/dot-agent-deck/`; `%LOCALAPPDATA%\dot-agent-deck\` on Windows; `DOT_AGENT_DECK_STATE_DIR` replaces it). It holds what a background daemon prints, such as a crash or [schedules](scheduled-tasks.md)' `[scheduler]` lines. Attach excerpts of both when you file an issue.
 
 #### With the desktop app
 
