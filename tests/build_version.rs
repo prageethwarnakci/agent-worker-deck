@@ -379,6 +379,11 @@ fn releases_come_from_this_repository_and_never_upstream() {
         "https://github.com/prageethwarnakci/agent-worker-deck/releases/download"
     );
 
+    assert_eq!(
+        dot_agent_deck::remote::RELEASE_BASE,
+        "https://github.com/prageethwarnakci/agent-worker-deck/releases/download"
+    );
+
     // Under `e2e` the environment may point a source at a fake release server.
     if !cfg!(feature = "e2e") {
         let source = dot_agent_deck::self_upgrade::ReleaseSource::from_build();
