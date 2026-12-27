@@ -283,9 +283,10 @@ jobs:
   # to every gate). This job is the front-end sibling of `build`'s
   # `--workspace` widening, and deliberately separate from the Rust jobs: it
   # needs only Node + pnpm, so it starts (and fails) fast.
+  # The desktop app is not built here; upstream only.
   desktop-web:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
+    if: github.repository == 'vfarcic/dot-agent-deck' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -363,9 +364,10 @@ jobs:
   #
   # Same `changes` gate as `desktop-web`: a devbox-only or flake-only PR cannot
   # touch the bundle this job builds.
+  # The desktop app is not built here; upstream only.
   desktop-browser:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
+    if: github.repository == 'vfarcic/dot-agent-deck' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     # NOT a measured runner wall clock — this job's own first run is the first
     # measurement, so this is derived rather than observed. Measured on a warm
@@ -629,9 +631,10 @@ jobs:
   # Same `changes` gate as the other desktop jobs. Unlike them it also builds
   # the root package, so a daemon-only change reaches it too — which is the
   # point: the handshake it checks has two ends.
+  # The desktop app is not built here; upstream only.
   desktop-driver:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
+    if: github.repository == 'vfarcic/dot-agent-deck' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     # Measured once, on run 36231844544 (a workflow_dispatch of this job's own
     # branch, cold rust-cache): 6m55s end to end — the app's `tauri build`
@@ -841,6 +844,8 @@ jobs:
       # entry, on `main` only: it runs on every run that installs the set, and
       # a single saver means no two jobs race to write one key.
       - uses: ./.github/actions/apt-install
+        # Desktop system packages; the desktop crate is not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
@@ -894,7 +899,7 @@ jobs:
       # thing in CI that compiles the lane-2 files. Drop `e2e-live` from this
       # line and they go back to being checked by nothing until a developer
       # runs them.
-      - run: cargo clippy --workspace --all-targets --features e2e,e2e-live -- -D warnings
+      - run: cargo clippy --workspace --exclude dot-agent-deck-desktop --all-targets --features e2e,e2e-live -- -D warnings
 
   build-release:
     needs: changes
@@ -913,6 +918,8 @@ jobs:
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
       # this step has why, and where else the same set is declared.
       - uses: ./.github/actions/apt-install
+        # Desktop system packages; the desktop crate is not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
@@ -967,6 +974,8 @@ jobs:
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
       # this step has why, and where else the same set is declared.
       - uses: ./.github/actions/apt-install
+        # Desktop system packages; the desktop crate is not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
@@ -1016,7 +1025,7 @@ jobs:
       # BUILT those tests, which is why only their runtime assertions were
       # inert and the gap survived #436. Costs nothing measurable: all 48 are
       # under 40ms and the tier's wall clock is set by its slowest test.
-      - run: cargo nextest run --workspace
+      - run: cargo nextest run --workspace --exclude dot-agent-deck-desktop
         env:
           # Issue #324: see the go-task step above.
           DAD_REQUIRE_GO_TASK: "1"
@@ -1085,6 +1094,8 @@ jobs:
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
       # this step has why, and where else the same set is declared.
       - uses: ./.github/actions/apt-install
+        # Desktop system packages; the desktop crate is not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
@@ -1244,10 +1255,12 @@ jobs:
       # issue #771 and why a local run needs `--exclude dot-agent-deck-desktop`;
       # installing them here is the fix rather than narrowing the CI gate.
       - uses: ./.github/actions/apt-install
+        # Desktop system packages; the desktop crate is not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
-      - run: cargo nextest archive --workspace --features e2e --archive-file e2e.tar.zst
+      - run: cargo nextest archive --workspace --exclude dot-agent-deck-desktop --features e2e --archive-file e2e.tar.zst
       - name: Record the archive's size
         run: |
           echo "e2e archive: $(du -h e2e.tar.zst | cut -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -1311,6 +1324,8 @@ jobs:
           tool: cargo-nextest@0.9.151
       # The desktop crate's test binaries link these libraries at run time.
       - uses: ./.github/actions/apt-install
+        # Desktop system packages; the desktop crate is not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
@@ -1824,11 +1839,11 @@ jobs:
   # No tests here: `build-windows` runs them, on x86_64. No Rust cache either:
   # `main`'s caches already fill the repository's limit (see the note above
   # `jobs:`).
+  # Windows is off here: Linux and macOS only.
   build-windows-release:
     needs: changes
-    # Windows is turned off here: this repository ships Linux and macOS only.
-    # The repository test keeps the job intact for upstream merges.
-    if: github.repository == 'vfarcic/dot-agent-deck' && github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'
+    if: github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'
+      && github.repository == 'vfarcic/dot-agent-deck'
     strategy:
       # One architecture's failure says nothing about the other's.
       fail-fast: false
@@ -1969,7 +1984,7 @@ jobs:
       # The condition runs the tests after a red clippy too, so one run reports
       # both; a step that failed before clippy still skips them.
       - if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace --exclude dot-agent-deck-desktop
       # Issue #564: preserve THIS attempt's test results, so a job-level re-run
       # cannot destroy the evidence from a failing one.
       #
@@ -2062,9 +2077,10 @@ jobs:
   # verify, so it is the job that stays when the Rust matrix steps aside. Worth
   # gating at all because this is one of the heaviest jobs in the file: a
   # from-source release build of the whole crate.
+  # Packaging is upstream only.
   nix:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
+    if: github.repository == 'vfarcic/dot-agent-deck' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

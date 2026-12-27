@@ -42,7 +42,9 @@ jobs:
   # job that holds the Netlify token would hand that token to every build
   # script in the crates it compiles. The deploy job runs no code from the
   # dependency tree at all.
+  # The documentation site is upstream only.
   site-build:
+    if: github.repository == 'vfarcic/dot-agent-deck'
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.sha.outputs.sha }}

@@ -45,7 +45,9 @@ jobs:
   # `build` unambiguously means ci.yml's fmt/clippy/test/linkage gate and can be
   # required. (`release.yml` also has a `build`, but it only ever triggers on
   # tags, so it never collides on a PR.)
+  # The documentation site is upstream only.
   docs-build:
+    if: github.repository == 'vfarcic/dot-agent-deck'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
