@@ -189,7 +189,11 @@ fn launched_program(
     scripts: &serde_json::Map<String, serde_json::Value>,
     command: &str,
 ) -> Option<String> {
-    let script = command.strip_prefix("devbox run ")?.trim();
+    // The first word names the script; what follows is passed on to it.
+    let script = command
+        .strip_prefix("devbox run ")?
+        .split_whitespace()
+        .next()?;
     let body = scripts.get(script).unwrap_or_else(|| {
         panic!("a role runs `{command}`, but devbox.json defines no script named `{script}`")
     });
@@ -310,6 +314,16 @@ fn each_single_provider_variant_launches_only_that_provider() {
     }
 }
 
+/// The agent behind the wrapper commands `mixed` runs, which live on `PATH`
+/// outside this repository, so `AgentType::from_command` does not know them.
+fn wrapper_agent(line: &str) -> Option<dot_agent_deck::event::AgentType> {
+    matches!(
+        program_word(line)?,
+        "claude-opus-devbox" | "claude-sonnet-devbox" | "claude-haiku-devbox"
+    )
+    .then_some(dot_agent_deck::event::AgentType::ClaudeCode)
+}
+
 /// **The agent-identity guarantee (issue #1243).** Every role resolves to the agent
 /// its `devbox run <script>` actually launches — which, because the command is a
 /// launcher, means every role DECLARES it with `agent = "…"`.
@@ -338,7 +352,8 @@ fn every_role_declares_the_agent_its_launcher_runs() {
         for role in &orch.roles {
             let launched =
                 launched_program(&scripts, &role.command).unwrap_or_else(|| role.command.clone());
-            let launched_type = AgentType::from_command(Some(&launched));
+            let launched_type =
+                AgentType::from_command(Some(&launched)).or_else(|| wrapper_agent(&launched));
             assert!(
                 launched_type.is_some(),
                 "'{}' role '{}' runs `{}` -> `{launched}`, which is not an agent the deck knows",
