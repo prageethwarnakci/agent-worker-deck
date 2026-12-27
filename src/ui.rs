@@ -24722,7 +24722,7 @@ mod deck_attention_tests {
         let row = title(30);
         assert!(row.starts_with("✉ 2 held "), "{row:?}");
         assert!(row.contains("agent-worker-deck"), "{row:?}");
-        assert!(title(40).contains("agent(s)  ✉ 2 held"), "{:?}", title(40));
+        assert!(title(43).contains("agent(s)  ✉ 2 held"), "{:?}", title(43));
         // Wide enough, the words, after the title.
         assert!(
             title(120).contains("agent(s)  ✉ held: release-orchestrator"),
@@ -58381,7 +58381,7 @@ mod tests {
         let rows = glossary_frame_rows(&state, &mut ui);
         let title = rows
             .iter()
-            .find(|row| row.contains("dot-agent-deck"))
+            .find(|row| row.contains("agent-worker-deck"))
             .expect("the dashboard title row is drawn");
         let message = rows
             .iter()

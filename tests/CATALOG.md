@@ -3195,8 +3195,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### dashboard/title/001 — The dashboard title reads `agent-worker-deck`.
 - **Layer:** L2 PTY, lane 1 (`tests/e2e_dashboard_title.rs`).
-- **Agent:** none (empty `minimal` fixture).
-- **Asserts:** with no agents, the title row reads `agent-worker-deck — 0 agent(s)` and no title reads `dot-agent-deck`.
+- **Agent:** none (stand-in role commands, `orch-deck` fixture).
+- **Asserts:** on the Dashboard tab of a deck with an orchestration open, the title reads `agent-worker-deck — …` and no title reads `dot-agent-deck —`.
 - **Does not assert:** the installed file name, or deck names elsewhere on screen.
 - **Platform coverage:** mac+linux.
 
