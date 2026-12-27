@@ -109,7 +109,7 @@ When the user's request relates to a PRD, read only the PRD to understand scope:
 
 **Before you delegate a fix for something this run did not cause**, check whether an open pull request already fixes it (`gh pr list --search '<test name or symptom>'`). If one does, name it in your report and leave the red to it.
 
-**Run the loop without per-stage check-ins (CLAUDE.md rule 35).** Implement, review, audit and fix rounds follow each other without asking. The user gates are the test plan (step 1) and a merge that fails rule 32 (step 6).
+**Run the loop without per-stage check-ins (CLAUDE.md rule 35).** Implement, review, audit and fix rounds follow each other without asking. The user gates are the test plan (step 1) and a merge that rule 32 says to ask about (step 6).
 
 ## Reporting to the user
 
