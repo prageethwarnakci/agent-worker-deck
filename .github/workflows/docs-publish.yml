@@ -81,6 +81,8 @@ jobs:
   # holding the Netlify token, and it runs no code from the site's build.
   netlify-deploy:
     needs: site-build
+    # Upstream only: it deploys with upstream's Netlify secrets.
+    if: github.repository == 'vfarcic/dot-agent-deck'
     runs-on: ubuntu-latest
     steps:
       # For devbox.json (netlify-cli's pin) and site/netlify.toml, at the same

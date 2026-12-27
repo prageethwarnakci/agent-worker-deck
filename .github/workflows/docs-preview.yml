@@ -41,7 +41,9 @@ jobs:
   deploy:
     # Same-repository PRs only: docs.yml uploads no artifact for a fork, and
     # this condition keeps a fork's run from reaching the token even if it did.
+    # Upstream only: it deploys with upstream's Netlify secrets.
     if: >-
+      github.repository == 'vfarcic/dot-agent-deck' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository

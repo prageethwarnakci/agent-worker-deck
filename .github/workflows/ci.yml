@@ -1487,6 +1487,8 @@ jobs:
       - id: plan
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           previous=$(git describe --tags --abbrev=0 --exclude '*-*' "$HEAD_SHA")
@@ -1494,6 +1496,17 @@ jobs:
             git show "$1:src/daemon_protocol.rs" \
               | sed -n 's/^pub const PROTOCOL_VERSION: u32 = \([0-9]*\);$/\1/p'
           }
+          # A repository with tags but no releases yet has no binary to pair
+          # against. Only a 404 skips; any other failure stays a failure.
+          if ! found=$(gh api "repos/$REPO/releases/tags/$previous" 2>&1); then
+            if ! grep -q 'HTTP 404' <<<"$found"; then
+              echo "::error::could not look up the $previous release: $found"
+              exit 1
+            fi
+            echo "::notice::$REPO has no $previous release; no cross-version run."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           old=$(protocol "$previous")
           new=$(protocol "$HEAD_SHA")
           echo "commit=$HEAD_SHA previous=$previous protocol $old -> $new"
@@ -1601,7 +1614,9 @@ jobs:
   # runner with CC and AR unset is enough (verified).
   windows-cross-check:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
+    # Windows is turned off here: this repository ships Linux and macOS only.
+    # The repository test keeps the job intact for upstream merges.
+    if: github.repository == 'vfarcic/dot-agent-deck' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1677,7 +1692,9 @@ jobs:
   # ruleset change and why switching it back on needs none either.
   build-windows:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
+    # Windows is turned off here: this repository ships Linux and macOS only.
+    # The repository test keeps the job intact for upstream merges.
+    if: github.repository == 'vfarcic/dot-agent-deck' && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
     runs-on: windows-latest
     env:
       # Issue #326: see the `changes` job's `version` step.
@@ -1809,7 +1826,9 @@ jobs:
   # `jobs:`).
   build-windows-release:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'
+    # Windows is turned off here: this repository ships Linux and macOS only.
+    # The repository test keeps the job intact for upstream merges.
+    if: github.repository == 'vfarcic/dot-agent-deck' && github.event_name == 'workflow_dispatch' && inputs.build_windows && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true'
     strategy:
       # One architecture's failure says nothing about the other's.
       fail-fast: false
@@ -2217,3 +2236,42 @@ jobs:
       # the first version of this job on main (devbox 0.17.5, `invalid version
       # 'set'`). See the header of the script for the detail.
       - run: devbox run -- bash scripts/devbox-smoke.sh
+
+  # Semgrep CE static analysis, beside `security` (cargo audit). The packs are
+  # named rather than `auto`, which sends telemetry. `--error` makes a finding
+  # fail the job; the SARIF still uploads to code scanning then.
+  semgrep:
+    needs: changes
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep:1.190.0
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The excluded rules match an API name with no data-flow analysis. This is
+      # a same-uid program that does PTY and process control, so `unsafe`,
+      # `current_exe()`, `args()`, `args_os()` and `temp_dir()` are expected.
+      # The last exclusion fires inside generated gh-aw lock files.
+      - run: |
+          semgrep scan \
+            --config p/rust \
+            --config p/github-actions \
+            --config p/secrets \
+            --exclude-rule rust.lang.security.unsafe-usage.unsafe-usage \
+            --exclude-rule rust.lang.security.current-exe.current-exe \
+            --exclude-rule rust.lang.security.args.args \
+            --exclude-rule rust.lang.security.args-os.args-os \
+            --exclude-rule rust.lang.security.temp-dir.temp-dir \
+            --exclude-rule yaml.github-actions.security.audit.unsafe-add-mask-workflow-command.unsafe-add-mask-workflow-command \
+            --text --sarif-output=semgrep.sarif \
+            --error
+      - uses: github/codeql-action/upload-sarif@5595ccaf912efad79be6eef63a5619ff05969be3 # v4
+        if: always()
+        with:
+          sarif_file: semgrep.sarif

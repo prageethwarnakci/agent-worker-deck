@@ -1,0 +1,20 @@
+# Build output -- not source, nothing to scan.
+target/
+
+# Generated test fixtures -- terminal-capture snapshots, not hand-written code.
+tests/snapshots/
+
+# Per-clone dev state, never committed.
+.dot-agent-deck/
+
+# Docusaurus build output and its node_modules.
+site/build/
+site/node_modules/
+
+# Test fixtures that embed bidirectional control characters (U+202E) on purpose,
+# to prove the desktop app strips them. Semgrep's
+# contains-bidirectional-characters rule cannot tell a fixture from an attack.
+# Ignoring the files, not the rule, keeps the rule live everywhere else.
+desktop/src/components/EndpointsPanel.test.tsx
+desktop/e2e/decks.spec.ts
+desktop/src/components/SelfUpgradeDialog.test.tsx
