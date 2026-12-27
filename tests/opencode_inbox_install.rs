@@ -403,7 +403,7 @@ fn opencode_install_refuses_nonregular_file() {
 #[test]
 fn opencode_install_tui_binary_pin_is_json_escaped() {
     let mut f = Install::new();
-    let special = f.home.join("quoted\"back\\slash/bin/dot-agent-deck");
+    let special = f.home.join("quoted\"back\\slash/bin/agent-worker-deck");
     std::fs::create_dir_all(special.parent().unwrap()).unwrap();
     std::fs::rename(&f.bin, &special).unwrap();
     f.set("PATH", special.parent().unwrap().as_os_str().to_owned());
