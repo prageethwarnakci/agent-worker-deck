@@ -513,7 +513,7 @@ fn missing_roles(grid: &str) -> Vec<&'static str> {
 /// The single-tab dashboard has a session-count header, one bordered card per
 /// plain agent, and the command-mode dashboard controls along the bottom.
 fn plain_dashboard_shows(grid: &str, labels: &[&str]) -> bool {
-    grid.lines().next() == Some(format!(" dot-agent-deck — {} agent(s)", labels.len()).as_str())
+    grid.lines().next() == Some(format!(" agent-worker-deck — {} agent(s)", labels.len()).as_str())
         && labels.iter().all(|label| grid.contains(label))
         && grid.matches('┌').count() + grid.matches('┏').count() == labels.len()
         && grid.matches('└').count() + grid.matches('┗').count() == labels.len()

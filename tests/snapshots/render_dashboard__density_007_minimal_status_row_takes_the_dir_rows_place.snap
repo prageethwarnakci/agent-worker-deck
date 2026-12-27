@@ -3,7 +3,7 @@ source: tests/render_dashboard.rs
 assertion_line: 3709
 expression: rendered
 ---
- dot-agent-deck — 7 agent(s)                                                   
+ agent-worker-deck — 7 agent(s)                                                
 ┏ ▸ 1 ClaudeCode · orchestrator ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● Idle ┓
 ┃Dir:  dot-agent-deck                                                         ┃
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Last: 0s  Tools: 0 ┛

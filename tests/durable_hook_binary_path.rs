@@ -42,7 +42,7 @@ const CODEX_SUFFIX: &str = "hook --agent codex";
 
 /// The file name the resolver actually searches for — the crate's package name
 /// plus the platform's executable suffix (`.exe` on Windows, empty elsewhere),
-/// exactly as `platform::paths::durable_binary_file_name` builds it.
+/// exactly as `platform::paths::installed_binary_file_name` builds it.
 ///
 /// Load-bearing, not tidiness. Seeding the bare `dot-agent-deck` left every
 /// `~/.local/bin` candidate here invisible to the resolver on Windows, so the
@@ -53,7 +53,7 @@ const CODEX_SUFFIX: &str = "hook --agent codex";
 fn durable_file_name() -> String {
     format!(
         "{}{}",
-        dot_agent_deck::platform::paths::DEFAULT_BINARY_NAME,
+        dot_agent_deck::platform::paths::INSTALLED_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     )
 }
@@ -489,7 +489,7 @@ fn self_heal_rewrites_a_deck_rule_whose_binary_is_gone_and_says_so() {
     let dead = fixture
         .path()
         .join("pruned-worktree")
-        .join("dot-agent-deck");
+        .join("agent-worker-deck");
     assert!(!dead.exists(), "the dead path must genuinely not exist");
 
     let current = format!("{} {CLAUDE_SUFFIX}", durable.display());
@@ -558,10 +558,10 @@ fn self_heal_repairs_a_dead_pin_in_either_spelling_of_the_binary_name() {
     let bare_stem = fixture
         .path()
         .join("pruned-bare")
-        .join(dot_agent_deck::platform::paths::DEFAULT_BINARY_NAME);
+        .join(dot_agent_deck::platform::paths::INSTALLED_BINARY_NAME);
     let with_suffix = fixture.path().join("pruned-suffixed").join(format!(
         "{}{}",
-        dot_agent_deck::platform::paths::DEFAULT_BINARY_NAME,
+        dot_agent_deck::platform::paths::INSTALLED_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     ));
     // A different binary altogether, equally absent — must be left alone.
@@ -642,7 +642,7 @@ fn self_heal_judges_an_exe_suffixed_pin_by_the_platforms_own_convention() {
 
     let dead_exe = fixture.path().join("pruned-worktree").join(format!(
         "{}.exe",
-        dot_agent_deck::platform::paths::DEFAULT_BINARY_NAME
+        dot_agent_deck::platform::paths::INSTALLED_BINARY_NAME
     ));
     assert!(!dead_exe.exists(), "the dead path must genuinely not exist");
 
@@ -705,7 +705,10 @@ fn self_heal_leaves_a_different_but_still_valid_deck_path_alone() {
     let artifact = fixture.build_artifact();
     let durable = fixture.durable();
     let settings = fixture.settings();
-    let other = fixture.path().join("other-install").join("dot-agent-deck");
+    let other = fixture
+        .path()
+        .join("other-install")
+        .join("agent-worker-deck");
     write_executable(&other);
 
     let other_command = format!("{} {CLAUDE_SUFFIX}", other.display());
@@ -775,16 +778,16 @@ fn self_heal_repairs_a_bare_pin_even_when_the_cwd_holds_a_file_of_that_name() {
 
     // The decoy, and the cwd that makes it visible to a bare-name `try_exists`.
     let cwd = fixture.path().join("some-checkout");
-    write_executable(&cwd.join("dot-agent-deck"));
+    write_executable(&cwd.join("agent-worker-deck"));
     let _restore = CwdGuard(std::env::current_dir().expect("read the current cwd"));
     std::env::set_current_dir(&cwd).expect("move into the decoy directory");
     assert_eq!(
-        Path::new("dot-agent-deck").try_exists().ok(),
+        Path::new("agent-worker-deck").try_exists().ok(),
         Some(true),
         "the fixture must reproduce the cwd collision, or it proves nothing"
     );
 
-    let bare_command = format!("dot-agent-deck {CLAUDE_SUFFIX}");
+    let bare_command = format!("agent-worker-deck {CLAUDE_SUFFIX}");
     std::fs::write(
         &settings,
         serde_json::to_string_pretty(&json!({
@@ -877,7 +880,7 @@ fn self_heal_is_idempotent_byte_for_byte() {
     let dead = fixture
         .path()
         .join("pruned-worktree")
-        .join("dot-agent-deck");
+        .join("agent-worker-deck");
 
     std::fs::write(
         &settings,
@@ -945,7 +948,7 @@ fn explicit_install_refuses_loudly_and_writes_nothing() {
         "the error must name the rejected path: {err}"
     );
     assert!(
-        err.contains("cargo install --path ."),
+        err.contains("agent-worker-deck hooks install"),
         "the error must name the fix: {err}"
     );
     assert!(
@@ -983,7 +986,7 @@ fn auto_install_refusal_writes_nothing_and_only_warns() {
         "the refusal was not reported on the log surface:\n{logs}"
     );
     assert!(
-        logs.contains("cargo install --path ."),
+        logs.contains("agent-worker-deck hooks install"),
         "the logged refusal must stay actionable:\n{logs}"
     );
 }

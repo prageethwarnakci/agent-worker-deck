@@ -69,7 +69,7 @@ pub fn ask_seed_for_notes(notes: &[ReleaseNotes]) -> String {
     }
     let commands: Vec<String> = pages
         .iter()
-        .map(|page| format!("`dot-agent-deck docs {page}`"))
+        .map(|page| format!("`agent-worker-deck docs {page}`"))
         .collect();
     let count: usize = releases.iter().map(|release| release.entries.len()).sum();
     let (every, order) = if count == 1 {
@@ -105,7 +105,7 @@ pub const ASK_AGENT_NAME: &str = "whats-new";
 /// it answers. Claude Code asks whether to trust a folder it has not started
 /// in before, and whether it may run the docs command the seed gives it.
 pub const ASK_INTRO: &str = "Starts an agent to explain everything in this What's new list. If \
-     it asks, trust its folder and let it run `dot-agent-deck docs`.";
+     it asks, trust its folder and let it run `agent-worker-deck docs`.";
 
 /// What that form says, in both clients, when [`ask_dir`] has no folder to
 /// start the agent in.
@@ -322,7 +322,7 @@ mod tests {
             assert!(seed.contains(quoted), "missing {quoted:?}: {seed}");
         }
         for page in ["dashboard", "scheduling", "whats-new"] {
-            let command = format!("`dot-agent-deck docs {page}`");
+            let command = format!("`agent-worker-deck docs {page}`");
             assert_eq!(seed.matches(&command).count(), 1, "{command} once: {seed}");
         }
         assert!(!seed.contains('\n'), "{seed}");
@@ -399,7 +399,7 @@ mod tests {
         );
         assert!(seed.contains("\"a [2Jb safetxet\""), "{seed}");
         assert!(seed.contains("instead: \"use this\""), "{seed}");
-        assert!(seed.contains("`dot-agent-deck docs p `"), "{seed}");
+        assert!(seed.contains("`agent-worker-deck docs p `"), "{seed}");
     }
 
     /// Scenario: an entry whose text and replacement carry a double quote and a

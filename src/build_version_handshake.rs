@@ -177,7 +177,7 @@ impl std::fmt::Display for HandshakeError {
             ),
             Self::TerminateTimedOut => write!(
                 f,
-                "daemon did not exit within {}s after SIGTERM; try `dot-agent-deck daemon stop --force`",
+                "daemon did not exit within {}s after SIGTERM; try `agent-worker-deck daemon stop --force`",
                 TERMINATE_POLL_TIMEOUT.as_secs()
             ),
             Self::TerminateFailed(e) => write!(f, "SIGTERM to daemon failed: {e}"),
@@ -1005,7 +1005,7 @@ fn render_non_tty_error(daemon_build: Option<&str>, local_build: &str) -> String
     let local_display = sanitize_for_prompt(local_build, false);
     format!(
         "error: local daemon is build {daemon_display} but this TUI is build {local_display}\n\
-         recover with: dot-agent-deck daemon stop\n"
+         recover with: agent-worker-deck daemon stop\n"
     )
 }
 
@@ -1265,7 +1265,7 @@ fn render_protocol_refusal(
         "   To keep them: attach with {own_build} instead of this binary.\n"
     ));
     out.push_str(
-        "   To use this binary: `dot-agent-deck daemon stop` (which stops those agents too),\n\
+        "   To use this binary: `agent-worker-deck daemon stop` (which stops those agents too),\n\
          \x20  then relaunch.\n",
     );
     out
@@ -1710,7 +1710,7 @@ mod tests {
              \x20  beta\n\
              \n\
              \x20  To keep them: attach with the daemon's own build (0.44.0-g1111new) instead of this binary.\n\
-             \x20  To use this binary: `dot-agent-deck daemon stop` (which stops those agents too),\n\
+             \x20  To use this binary: `agent-worker-deck daemon stop` (which stops those agents too),\n\
              \x20  then relaunch.\n",
             newer = PROTOCOL_VERSION + 1,
             local = PROTOCOL_VERSION,
@@ -1795,7 +1795,7 @@ mod tests {
         assert_eq!(
             msg,
             "error: local daemon is build 0.25.0-gabc1234 but this TUI is build 0.25.0-gdeadbee-dirty\n\
-             recover with: dot-agent-deck daemon stop\n"
+             recover with: agent-worker-deck daemon stop\n"
         );
     }
 
@@ -1812,7 +1812,7 @@ mod tests {
             ),
             "missing daemon build_version must surface <unknown> placeholder, got: {msg:?}"
         );
-        assert!(msg.ends_with("recover with: dot-agent-deck daemon stop\n"));
+        assert!(msg.ends_with("recover with: agent-worker-deck daemon stop\n"));
     }
 
     #[test]
@@ -1833,7 +1833,7 @@ mod tests {
         assert_eq!(
             msg,
             "error: local daemon is build 0.25.0-g[2Jabc1234 but this TUI is build \
-             0.25.0-gdeadbee\nrecover with: dot-agent-deck daemon stop\n"
+             0.25.0-gdeadbee\nrecover with: agent-worker-deck daemon stop\n"
         );
         assert_eq!(
             msg.lines().count(),

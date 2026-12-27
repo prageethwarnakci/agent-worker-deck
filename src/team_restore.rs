@@ -366,14 +366,16 @@ pub fn reads_reports(record: &LaunchRecord) -> bool {
 pub fn kept_reports_sentence(kept: usize) -> String {
     match kept {
         0 => String::new(),
-        1 => " 1 report sent to you before the restart was kept and is not delivered to you again; \
-              it is listed with its work in Interrupted work, where `dot-agent-deck interrupted show` \
-              shows it."
-            .to_string(),
+        1 => format!(
+            " 1 report sent to you before the restart was kept and is not delivered to you again; \
+             it is listed with its work in Interrupted work, where `{} interrupted show` shows it.",
+            crate::platform::paths::binary_name()
+        ),
         n => format!(
             " {n} reports sent to you before the restart were kept and are not delivered to you \
              again; they are listed with their work in Interrupted work, where \
-             `dot-agent-deck interrupted show` shows them."
+             `{} interrupted show` shows them.",
+            crate::platform::paths::binary_name()
         ),
     }
 }
@@ -613,8 +615,9 @@ pub(crate) fn idle_left_sentence(left: usize) -> String {
     };
     format!(
         " The restart did not bring back {workers} idle, so a follow-up to one by name reaches \
-         nobody. `dot-agent-deck instance list` shows the ones that are open; delegate to a \
-         role's name to start a new one."
+         nobody. `{bin} instance list` shows the ones that are open; delegate to a \
+         role's name to start a new one.",
+        bin = crate::platform::paths::binary_name()
     )
 }
 

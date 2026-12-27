@@ -326,14 +326,14 @@ pub const KNOWN_EFFECTS: &[KnownEffect] = &[
         witness: Witness::ClientOutput,
         log_signature: &[
             "Could not fetch messages: the deck daemon did not confirm that it can \
-             hand them to this `dot-agent-deck inbox fetch`, so no message was taken",
+             hand them to this `agent-worker-deck inbox fetch`, so no message was taken",
         ],
         pane_field: PaneField::Capture,
         log_site: (
             "src/inbox_cli.rs",
             &[
                 "Could not fetch messages: the deck daemon did not confirm that it can hand them \
-               to this `dot-agent-deck inbox fetch`, so no message was taken",
+               to this `agent-worker-deck inbox fetch`, so no message was taken",
             ],
         ),
         source_pins: &[(
@@ -693,10 +693,10 @@ mod tests {
     /// `every_known_effect_is_pinned_to_the_source` holds the constant to
     /// exactly this text.
     const H4_TEXT: &str = "Could not fetch messages: the deck daemon did not confirm that it \
-        can hand them to this `dot-agent-deck inbox fetch`, so no message was taken and they \
+        can hand them to this `agent-worker-deck inbox fetch`, so no message was taken and they \
         stay waiting. The daemon most likely runs an older dot-agent-deck than this command. \
         Restart the deck daemon on this release (see \"Recycling the daemon\" in \
-        `dot-agent-deck docs troubleshooting`), or run `inbox fetch` with the dot-agent-deck \
+        `agent-worker-deck docs troubleshooting`), or run `inbox fetch` with the dot-agent-deck \
         the daemon runs.";
 
     /// What the branch CLI's `inbox fetch` captured in pane `pane` against a

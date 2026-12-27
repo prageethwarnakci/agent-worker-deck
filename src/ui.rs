@@ -4174,7 +4174,7 @@ pub fn orchestration_config_drift_warning(
         .collect();
     let name = &bucket.orchestration_name;
     let cwd = &bucket.cwd;
-    let consequence = "`dot-agent-deck delegate` still routes to these panes by the role names \
+    let consequence = "`agent-worker-deck delegate` still routes to these panes by the role names \
                        they were started with; restart the orchestration to pick up the file's \
                        roles.";
     let local = match local {
@@ -4416,7 +4416,7 @@ pub fn grown_orchestration_tab_drift_warning(
     }
     Some(format!(
         "Warning: config drift — the open tab of orchestration '{name}' in {cwd} shows roles \
-         ({missing}) that {file} no longer lists ({configured}). `dot-agent-deck delegate` still \
+         ({missing}) that {file} no longer lists ({configured}). `agent-worker-deck delegate` still \
          routes to those panes by the role names they were started with; restart the \
          orchestration to pick up the file's roles.",
         file = crate::project_config::CONFIG_FILE_NAME,
@@ -24015,7 +24015,7 @@ fn deck_title_line(
     };
     let mut spans = vec![
         Span::styled(
-            " dot-agent-deck ",
+            " agent-worker-deck ",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -24721,8 +24721,8 @@ mod deck_attention_tests {
             |width| frame_top_row(&["Dashboard"], &attention, "✉ 2 held", width, false, 1).0;
         let row = title(30);
         assert!(row.starts_with("✉ 2 held "), "{row:?}");
-        assert!(row.contains("dot-agent-deck"), "{row:?}");
-        assert!(title(40).contains("agent(s)  ✉ 2 held"), "{:?}", title(40));
+        assert!(row.contains("agent-worker-deck"), "{row:?}");
+        assert!(title(43).contains("agent(s)  ✉ 2 held"), "{:?}", title(43));
         // Wide enough, the words, after the title.
         assert!(
             title(120).contains("agent(s)  ✉ held: release-orchestrator"),
@@ -33414,7 +33414,7 @@ pub fn render_experimental_footer_to_buffer(
 /// remedy rather than either number.
 pub fn protocol_refusal_line(refusal: crate::state::ProtocolRefusal) -> String {
     format!(
-        "⚠ Not attaching: {}. Attach with the daemon's own build, or run `dot-agent-deck daemon stop` (which stops its agents) and relaunch.",
+        "⚠ Not attaching: {}. Attach with the daemon's own build, or run `agent-worker-deck daemon stop` (which stops its agents) and relaunch.",
         crate::build_version_handshake::HandshakeError::ProtocolMismatch {
             daemon: refusal.daemon,
             local: refusal.local,
@@ -48494,7 +48494,7 @@ mod tests {
         );
         insta::assert_snapshot!(card, @r"
         │Dir:  —                                                   │
-        │Run dot-agent-deck hooks install --agent opencode, then   │
+        │Run agent-worker-deck hooks install --agent opencode, then│
         │restart: the deck's OpenCode plugin is not reporting from │
         │this agent                                                │
         │                                                          │
@@ -48517,7 +48517,7 @@ mod tests {
         insta::assert_snapshot!(card, @r"
         │Dir:  —                                                   │
         │Add --standalone to the command (OpenCode 2) or run       │
-        │dot-agent-deck hooks install --agent opencode, then       │
+        │agent-worker-deck hooks install --agent opencode, then    │
         │restart: the deck's OpenCode plugin is not reporting      │
         │                                                          │
         │                                                          │
@@ -51590,7 +51590,7 @@ mod tests {
                 at: "2026-11-10T09:00:00Z".to_string(),
                 message: "orchestration 'team' of project /work/p was never approved, so \
                           nothing from it was started. Review and approve it from a terminal \
-                          outside the deck with: dot-agent-deck trust approve /work/p \
+                          outside the deck with: agent-worker-deck trust approve /work/p \
                           --orchestration team"
                     .to_string(),
             },
@@ -51634,7 +51634,7 @@ mod tests {
         );
         assert!(flat.contains("never approved"), "{screen}");
         assert!(
-            flat.contains("dot-agent-deck trust approve /work/p --orchestration team"),
+            flat.contains("agent-worker-deck trust approve /work/p --orchestration team"),
             "{screen}"
         );
 
@@ -57545,7 +57545,7 @@ mod tests {
         let status = ui.status_message.as_ref().map(|(m, _)| m.as_str());
         assert!(
             status.is_some_and(|m| m.starts_with(crate::trust_prompt::OLDER_DAEMON_NOTE)
-                && m.contains("dot-agent-deck trust approve")),
+                && m.contains("agent-worker-deck trust approve")),
             "{status:?}"
         );
     }
@@ -58381,7 +58381,7 @@ mod tests {
         let rows = glossary_frame_rows(&state, &mut ui);
         let title = rows
             .iter()
-            .find(|row| row.contains("dot-agent-deck"))
+            .find(|row| row.contains("agent-worker-deck"))
             .expect("the dashboard title row is drawn");
         let message = rows
             .iter()
@@ -58390,7 +58390,7 @@ mod tests {
         insta::assert_snapshot!(
             format!("{}\n{}", title.trim(), message.trim()),
             @"
-            dot-agent-deck — 0/2 agent(s)
+            agent-worker-deck — 0/2 agent(s)
             No agents match filter.
             "
         );
@@ -63877,7 +63877,7 @@ mod config_drift_tests {
             "/work/proj",
             ".dot-agent-deck.toml",
             "(lead, coder)",
-            "dot-agent-deck delegate",
+            "agent-worker-deck delegate",
         ] {
             assert!(
                 warning.contains(needle),

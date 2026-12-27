@@ -78,7 +78,7 @@ fn entry_line(entry: &Entry) -> String {
         .map(|instead| format!("  Instead: {}", clean(instead)))
         .unwrap_or_default();
     format!(
-        "  - {}{instead}  (docs: dot-agent-deck docs {})\n",
+        "  - {}{instead}  (docs: agent-worker-deck docs {})\n",
         clean(&entry.text),
         clean(&entry.page)
     )
@@ -192,10 +192,10 @@ page = "orchestration"
             text,
             "What's new in DOT Deck (dot-agent-deck) since v0.9.0\n\
              \n\
-             v1.1.0\n  Removed\n  - The old view is removed.  Instead: Use the new view.  (docs: dot-agent-deck docs dashboard)\n  \
-             New and changed\n  - A new view.  (docs: dot-agent-deck docs dashboard)\n\
+             v1.1.0\n  Removed\n  - The old view is removed.  Instead: Use the new view.  (docs: agent-worker-deck docs dashboard)\n  \
+             New and changed\n  - A new view.  (docs: agent-worker-deck docs dashboard)\n\
              \n\
-             v1.0.0\n  New and changed\n  - Something changed.  (docs: dot-agent-deck docs orchestration)\n"
+             v1.0.0\n  New and changed\n  - Something changed.  (docs: agent-worker-deck docs orchestration)\n"
         );
     }
 
@@ -273,7 +273,7 @@ page = "orchestration"
         let line = entry_line(&entry);
         assert_eq!(
             line,
-            "  - safetxet[2J  Instead: use this  (docs: dot-agent-deck docs dashboard)\n"
+            "  - safetxet[2J  Instead: use this  (docs: agent-worker-deck docs dashboard)\n"
         );
     }
 }

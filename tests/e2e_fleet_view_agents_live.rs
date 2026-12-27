@@ -705,7 +705,7 @@ fn fleet_view_live_007_antigravity_dispatcher_composes_the_view_and_acts_on_a_pr
     // The shipped Antigravity hooks invoke this installed path, as in its
     // permissions/delegation scenarios; it must be the branch build under test.
     let binary = common::contained_deck_binary();
-    let installed = deck.home_dir().join(".local/bin/dot-agent-deck");
+    let installed = deck.home_dir().join(".local/bin/agent-worker-deck");
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
     if !installed.exists() && std::fs::hard_link(binary, &installed).is_err() {
         std::fs::copy(binary, &installed).unwrap();

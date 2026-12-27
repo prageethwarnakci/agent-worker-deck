@@ -370,7 +370,7 @@ impl LiveRestore {
         }
         // DaemonProc seeds its own private HOME, so explicitly seed the stable
         // override too. Codex's hook commands need the durable contained binary.
-        let installed = home.join(".local/bin/dot-agent-deck");
+        let installed = home.join(".local/bin/agent-worker-deck");
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         if std::fs::hard_link(common::contained_deck_binary(), &installed).is_err() {
             std::fs::copy(common::contained_deck_binary(), &installed).unwrap();

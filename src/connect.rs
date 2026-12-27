@@ -134,14 +134,14 @@ const SSH_TRANSPORT_FAILURE_EXIT_CODE: i32 = 255;
 #[derive(Debug, Error)]
 pub enum RemoteConnectError {
     #[error(
-        "No remote named '{name}'. Run `dot-agent-deck remote list` to see configured remotes."
+        "No remote named '{name}'. Run `agent-worker-deck remote list` to see configured remotes."
     )]
     UnknownName { name: String },
     #[error(
         "Remote '{name}' is type 'kubernetes'; kubernetes remotes are not yet supported (planned in PRD #81)."
     )]
     KubernetesNotYetSupported { name: String },
-    #[error("No remotes configured. Run `dot-agent-deck remote add <name> <host>` to add one.")]
+    #[error("No remotes configured. Run `agent-worker-deck remote add <name> <host>` to add one.")]
     NoRemotesConfigured,
     #[error("Invalid selection after {attempts} attempts; aborting.")]
     PickerGaveUp { attempts: usize },
@@ -158,7 +158,7 @@ pub enum RemoteConnectError {
     /// sshd policy refusal, so direct the user to the doctor instead of
     /// guessing which side is at fault.
     #[error(
-        "SSH forwarding failed for remote '{name}': {detail}\nThe remote port may already be bound, or `AllowTcpForwarding` may be disabled on the remote. Run `dot-agent-deck remote doctor {name}` to distinguish the cause."
+        "SSH forwarding failed for remote '{name}': {detail}\nThe remote port may already be bound, or `AllowTcpForwarding` may be disabled on the remote. Run `agent-worker-deck remote doctor {name}` to distinguish the cause."
     )]
     ForwardFailed { name: String, detail: String },
     /// The remote is reachable but `dot-agent-deck` isn't installed (or
@@ -166,7 +166,7 @@ pub enum RemoteConnectError {
     /// upgrade` because that re-runs the install pipeline against the same
     /// registry entry.
     #[error(
-        "Remote '{name}' is reachable but `dot-agent-deck` was not found at {install_path}. Run `dot-agent-deck remote upgrade {name}` to (re)install."
+        "Remote '{name}' is reachable but `dot-agent-deck` was not found at {install_path}. Run `agent-worker-deck remote upgrade {name}` to (re)install."
     )]
     RemoteBinaryMissing { name: String, install_path: String },
     /// Could not even spawn ssh (e.g. ssh binary not on PATH, fork failed).
@@ -193,7 +193,7 @@ pub enum RemoteConnectError {
     /// quoting it at the user described a comparison that measured nothing.
     /// [`probe_remote_protocol`] carries the full reasoning.
     #[error(
-        "Remote '{name}' did not answer the `daemon hello` handshake, so its `dot-agent-deck` is too old or the install is broken. Run `dot-agent-deck remote upgrade {name}` to reinstall."
+        "Remote '{name}' did not answer the `daemon hello` handshake, so its `dot-agent-deck` is too old or the install is broken. Run `agent-worker-deck remote upgrade {name}` to reinstall."
     )]
     RemoteHandshakeUnsupported { name: String },
     /// PRD #76 M2.21: the remote daemon answered the handshake but flagged
@@ -1110,10 +1110,10 @@ fn maybe_nudge_upgrade<R: BufRead, W: Write>(
             // `remote upgrade` refuses when it carries other build metadata,
             // so it is named only when it would work.
             let fix = if crate::remote::validate_version_string(local_version).is_ok() {
-                format!("`dot-agent-deck remote upgrade {name}` installs {local_version} there.")
+                format!("`agent-worker-deck remote upgrade {name}` installs {local_version} there.")
             } else {
                 format!(
-                    "`dot-agent-deck remote upgrade {name} --version <x.y.z>` installs a release there."
+                    "`agent-worker-deck remote upgrade {name} --version <x.y.z>` installs a release there."
                 )
             };
             writeln!(
@@ -3572,7 +3572,7 @@ mod tests {
             "{shown}"
         );
         assert!(
-            shown.contains("`dot-agent-deck remote upgrade prod` installs 0.49.3 there."),
+            shown.contains("`agent-worker-deck remote upgrade prod` installs 0.49.3 there."),
             "{shown}"
         );
 
@@ -3594,7 +3594,7 @@ mod tests {
         .expect("nudge");
         let shown = String::from_utf8(output).unwrap();
         assert!(
-            shown.contains("`dot-agent-deck remote upgrade prod --version <x.y.z>`"),
+            shown.contains("`agent-worker-deck remote upgrade prod --version <x.y.z>`"),
             "{shown}"
         );
         assert!(!shown.contains("installs 0.49.3+nix"), "{shown}");
@@ -3999,7 +3999,7 @@ mod tests {
             assert!(
                 out.contains(
                     "0.43.0 is installed, but the upgrade stopped before restarting the daemon"
-                ) && out.contains("Run `dot-agent-deck remote upgrade mac` again to finish."),
+                ) && out.contains("Run `agent-worker-deck remote upgrade mac` again to finish."),
                 "{fails:?}: the incomplete install is still reported: {out}"
             );
         }

@@ -1198,7 +1198,7 @@ pub const STOP_REFUSED_TITLE: &str = "Stop refused";
 /// in-app force: the way past the refusal is the CLI's `--force`, which is the
 /// same command whichever client refused. `desktop/src/lib/stopDaemon.ts`
 /// copies it, pinned by `stopDaemon.test.ts`.
-pub const STOP_ANYWAY_HINT: &str = "To stop anyway, run: dot-agent-deck daemon stop --force";
+pub const STOP_ANYWAY_HINT: &str = "To stop anyway, run: agent-worker-deck daemon stop --force";
 
 /// PRD #1790 reviews N5 and F3: what a stop says when the daemon did not answer
 /// whether stopping is safe; [`STOP_ANYWAY_HINT`] follows it.

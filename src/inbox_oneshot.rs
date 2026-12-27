@@ -1139,7 +1139,7 @@ pub fn receipts_answer_wait() -> Duration {
 /// time gets [`RECEIPTS_TIMED_OUT`] instead, and a connection lost before
 /// any answer [`RECEIPTS_CONNECTION_LOST`]: neither is an answer, so neither
 /// is evidence of an older deck.
-pub const RECEIPTS_UNSUPPORTED: &str = "dot-agent-deck: the deck daemon did not confirm that it serves message receipts, so no message was taken. It is most likely older than the dot-agent-deck this agent's hooks run. Restart the deck daemon on that newer build, or run `dot-agent-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together; then restart the agent.";
+pub const RECEIPTS_UNSUPPORTED: &str = "dot-agent-deck: the deck daemon did not confirm that it serves message receipts, so no message was taken. It is most likely older than the dot-agent-deck this agent's hooks run. Restart the deck daemon on that newer build, or run `agent-worker-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together; then restart the agent.";
 
 static REPORTED_UNSUPPORTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1166,7 +1166,7 @@ pub fn reported_unsupported() -> bool {
 /// one, which answers nothing, look the same from here, so it names both
 /// rather than the likelier. A commit that runs out of time says
 /// [`RECEIPTS_COMMIT_TIMED_OUT`] instead, which promises nothing queued.
-pub const RECEIPTS_TIMED_OUT: &str = "dot-agent-deck: the deck daemon did not answer in time whether it serves message receipts, so this hook took no message and left the messages waiting for this agent queued. A busy deck daemon can answer late; one older than the dot-agent-deck this agent's hooks run does not answer at all. If this keeps happening, make the two the same build: restart the deck daemon on the hooks' build, or run `dot-agent-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together; then restart the agent.";
+pub const RECEIPTS_TIMED_OUT: &str = "dot-agent-deck: the deck daemon did not answer in time whether it serves message receipts, so this hook took no message and left the messages waiting for this agent queued. A busy deck daemon can answer late; one older than the dot-agent-deck this agent's hooks run does not answer at all. If this keeps happening, make the two the same build: restart the deck daemon on the hooks' build, or run `agent-worker-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together; then restart the agent.";
 
 static REPORTED_TIMED_OUT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1191,7 +1191,7 @@ pub fn reported_timed_out() -> bool {
 /// the waiter that wrote its block, so this says only what this exchange did
 /// not do: it confirmed no receipt and took no further message. It makes no
 /// claim that anything is still queued.
-pub const RECEIPTS_COMMIT_TIMED_OUT: &str = "dot-agent-deck: the deck daemon did not answer in time whether it serves message receipts, so this hook did not confirm to it that the message in this prompt was received, and took no further message. A busy deck daemon can answer late; one older than the dot-agent-deck this agent's hooks run does not answer at all. If this keeps happening, make the two the same build: restart the deck daemon on the hooks' build, or run `dot-agent-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together; then restart the agent.";
+pub const RECEIPTS_COMMIT_TIMED_OUT: &str = "dot-agent-deck: the deck daemon did not answer in time whether it serves message receipts, so this hook did not confirm to it that the message in this prompt was received, and took no further message. A busy deck daemon can answer late; one older than the dot-agent-deck this agent's hooks run does not answer at all. If this keeps happening, make the two the same build: restart the deck daemon on the hooks' build, or run `agent-worker-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together; then restart the agent.";
 
 static REPORTED_COMMIT_TIMED_OUT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1215,7 +1215,7 @@ pub fn reported_commit_timed_out() -> bool {
 /// running out of time, or a line could not be read. No answer came, so this
 /// is no evidence of the deck's version, and it names none: it says what this
 /// exchange did not do and how to check the deck is running.
-pub const RECEIPTS_CONNECTION_LOST: &str = "dot-agent-deck: the connection to the deck daemon was lost before it answered whether it serves message receipts, so this hook took no message and confirmed no receipt. The deck daemon may have stopped or restarted: check that it is running with `dot-agent-deck daemon status`, and if this keeps happening while it runs, restart the agent.";
+pub const RECEIPTS_CONNECTION_LOST: &str = "dot-agent-deck: the connection to the deck daemon was lost before it answered whether it serves message receipts, so this hook took no message and confirmed no receipt. The deck daemon may have stopped or restarted: check that it is running with `agent-worker-deck daemon status`, and if this keeps happening while it runs, restart the agent.";
 
 static REPORTED_CONNECTION_LOST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1239,7 +1239,7 @@ pub fn reported_connection_lost() -> bool {
 /// false here: the waiter already took the message the prompt carries. So
 /// this says only what this exchange did not do, and how to make the two
 /// builds agree.
-pub const RECEIPTS_COMMIT_UNSUPPORTED: &str = "dot-agent-deck: the deck daemon did not confirm that it serves message receipts, so this hook did not confirm to it that the message in this prompt was received, and took no further message. The deck daemon is most likely older than the dot-agent-deck this agent's hooks run. Restart the deck daemon on that newer build, or run `dot-agent-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together; then restart the agent.";
+pub const RECEIPTS_COMMIT_UNSUPPORTED: &str = "dot-agent-deck: the deck daemon did not confirm that it serves message receipts, so this hook did not confirm to it that the message in this prompt was received, and took no further message. The deck daemon is most likely older than the dot-agent-deck this agent's hooks run. Restart the deck daemon on that newer build, or run `agent-worker-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together; then restart the agent.";
 
 static REPORTED_COMMIT_UNSUPPORTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1261,7 +1261,7 @@ pub fn reported_commit_unsupported() -> bool {
 /// deck answered whether it serves receipts ([`Opened::Lost`] on the commit's
 /// connection). Like [`RECEIPTS_COMMIT_TIMED_OUT`], it does not say no message
 /// was taken: the prompt carries one the waiter took.
-pub const RECEIPTS_COMMIT_CONNECTION_LOST: &str = "dot-agent-deck: the connection to the deck daemon was lost before it answered whether it serves message receipts, so this hook did not confirm to it that the message in this prompt was received, and took no further message. The deck daemon may have stopped or restarted: check that it is running with `dot-agent-deck daemon status`, and if this keeps happening while it runs, restart the agent.";
+pub const RECEIPTS_COMMIT_CONNECTION_LOST: &str = "dot-agent-deck: the connection to the deck daemon was lost before it answered whether it serves message receipts, so this hook did not confirm to it that the message in this prompt was received, and took no further message. The deck daemon may have stopped or restarted: check that it is running with `agent-worker-deck daemon status`, and if this keeps happening while it runs, restart the agent.";
 
 static REPORTED_COMMIT_CONNECTION_LOST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1281,15 +1281,15 @@ pub fn reported_commit_connection_lost() -> bool {
 
 /// The remedy Claude Code's notices give: its `hooks install` rewrites the
 /// waiter and the prompt hook together.
-const CLAUDE_REMEDY: &str = "run `dot-agent-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together";
+const CLAUDE_REMEDY: &str = "run `agent-worker-deck hooks install --agent claude-code` with the build the daemon runs, which rewrites the waiter and the prompt hook together";
 
 /// The same remedy for Codex's hooks: its `hooks install` rewrites them and
 /// records their trust.
-const CODEX_REMEDY: &str = "run `dot-agent-deck hooks install --agent codex` with the build the daemon runs, which rewrites Codex's hooks and records their trust";
+const CODEX_REMEDY: &str = "run `agent-worker-deck hooks install --agent codex` with the build the daemon runs, which rewrites Codex's hooks and records their trust";
 
 /// The same remedy for Antigravity's hook (PRD #211): its `hooks install`
 /// rewrites the deck's named hook in `agy`'s hooks file.
-const ANTIGRAVITY_REMEDY: &str = "run `dot-agent-deck hooks install --agent antigravity` with the build the daemon runs, which rewrites the deck's Antigravity hook";
+const ANTIGRAVITY_REMEDY: &str = "run `agent-worker-deck hooks install --agent antigravity` with the build the daemon runs, which rewrites the deck's Antigravity hook";
 
 /// PRD #1666 part 3 (H4): one of the notices above as `sender` says it: a
 /// notice naming Claude Code's `hooks install` names Codex's for Codex's
@@ -3638,7 +3638,7 @@ pub(crate) mod tests {
             "connection to the deck daemon was lost before it answered",
             "took no message",
             "confirmed no receipt",
-            "dot-agent-deck daemon status",
+            "agent-worker-deck daemon status",
         ] {
             assert!(
                 RECEIPTS_CONNECTION_LOST.contains(says),

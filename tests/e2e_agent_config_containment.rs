@@ -90,7 +90,7 @@ fn containment_001_wrapper_installs_only_in_owned_home_and_repeat_is_no_op() {
     let operator = fixture.path().join("fake-operator-home");
     let sandbox = fixture.path().join("sandbox-home");
     let originals = fake_operator(&operator);
-    seed_executable(&sandbox.join(".local/bin/dot-agent-deck"));
+    seed_executable(&sandbox.join(".local/bin/agent-worker-deck"));
     let codex = sandbox.join(".codex");
     let output = wrap(fixture.path(), &sandbox, &codex, Some(fixture.path()));
     assert!(
@@ -138,7 +138,7 @@ fn containment_002_wrapper_without_owned_root_refuses_before_mkdir() {
     let fixture = test_temp::tempdir().unwrap();
     let originals = fake_operator(&fixture.path().join("fake-operator-home"));
     let sandbox = fixture.path().join("sandbox-home");
-    seed_executable(&sandbox.join(".local/bin/dot-agent-deck"));
+    seed_executable(&sandbox.join(".local/bin/agent-worker-deck"));
     let codex = sandbox.join("missing-codex-home");
     wrap(fixture.path(), &sandbox, &codex, None);
     for (path, original) in originals {
@@ -167,7 +167,7 @@ fn containment_003_wrapper_rejects_codex_home_symlink_escape() {
     let operator = fixture.path().join("fake-operator-home");
     let originals = fake_operator(&operator);
     let sandbox = fixture.path().join("sandbox-home");
-    seed_executable(&sandbox.join(".local/bin/dot-agent-deck"));
+    seed_executable(&sandbox.join(".local/bin/agent-worker-deck"));
     let escape = sandbox.join("codex-escape");
     std::os::unix::fs::symlink(operator.join(".codex"), &escape).unwrap();
     wrap(fixture.path(), &sandbox, &escape, Some(&sandbox));
@@ -192,7 +192,7 @@ fn containment_003_wrapper_rejects_codex_home_symlink_escape() {
 fn containment_004_wrapper_refuses_an_outside_symlink_pointing_into_the_root() {
     let fixture = test_temp::tempdir().unwrap();
     let sandbox = fixture.path().join("sandbox-home");
-    seed_executable(&sandbox.join(".local/bin/dot-agent-deck"));
+    seed_executable(&sandbox.join(".local/bin/agent-worker-deck"));
     let target = sandbox.join("hooks-target.json");
     std::fs::write(&target, b"{\"hooks\":{},\"operatorSentinel\":true}\n").unwrap();
     let target_before = fingerprint(&target);

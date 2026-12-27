@@ -235,15 +235,38 @@ Change `settings` and `keybindings` rather than editing the files or running `do
 
 ## Build from Source
 
-Requires Rust 1.99.1 or newer.
+Requires Rust 1.99.1 or newer. This is how you install `agent-worker-deck` on Linux or macOS: the Homebrew, release download and Nix methods on this page install upstream's `dot-agent-deck`.
 
 ```bash
-git clone https://github.com/vfarcic/dot-agent-deck.git
-cd dot-agent-deck
+git clone https://github.com/prageethwarnakci/agent-worker-deck.git
+cd agent-worker-deck
 cargo build --release --locked
+mkdir -p ~/.local/bin
+cp target/release/dot-agent-deck ~/.local/bin/.agent-worker-deck.new
+mv -f ~/.local/bin/.agent-worker-deck.new ~/.local/bin/agent-worker-deck
 ```
 
-Copy `target/release/dot-agent-deck` onto your `PATH` rather than running it from `target/`, because agent hooks record the binary's path.
+The build produces a file called `dot-agent-deck`, and the copy gives it the name you run. Run it from `~/.local/bin` or another directory on your `PATH` rather than from `target/`, because agent hooks record the binary's path. Do not use `cargo install --path .`, which installs it as `dot-agent-deck`. Where other pages say `dot-agent-deck <command>`, run `agent-worker-deck <command>`.
+
+`~/.local/bin` must be on your `PATH`. If `command -v agent-worker-deck` prints nothing, add `export PATH="$HOME/.local/bin:$PATH"` to your shell's rc file and open a new shell.
+
+If another deck was used on this machine before (upstream's `dot-agent-deck`, or an earlier `worker-agent-deck`), first remove its hooks, once for each agent you use. Otherwise both decks' hooks stay, every event is reported twice and the tool counts double:
+
+```bash
+agent-worker-deck hooks uninstall                       # Claude Code
+agent-worker-deck hooks uninstall --agent codex
+agent-worker-deck hooks uninstall --agent opencode
+agent-worker-deck hooks uninstall --agent devin
+agent-worker-deck hooks uninstall --agent antigravity
+```
+
+Then install this deck's hooks:
+
+```bash
+agent-worker-deck hooks install
+```
+
+Starting the other deck again adds its hooks back. The two decks also share the daemon socket and the state and configuration directories, which keep the `dot-agent-deck` name, so do not run both at once.
 
 ## Verify
 
@@ -252,6 +275,8 @@ dot-agent-deck --version    # prints: dot-agent-deck <version>
 dot-agent-deck --help       # lists the subcommands
 dot-agent-deck docs         # lists the embedded documentation topics
 ```
+
+After a [build from source](#build-from-source), run these as `agent-worker-deck`; `--version` still prints `dot-agent-deck <version>`.
 
 If another copy comes first on your `PATH`, `command -v dot-agent-deck` shows which one runs.
 

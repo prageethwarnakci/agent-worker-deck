@@ -86,7 +86,7 @@ describe("typed delivery words (issue #2620)", () => {
     const outdated = typedRouteWords("inbox", "integration_outdated");
     expect(outdated).toMatch(/^sent to its inbox: this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release\./);
     expect(outdated).toMatch(/Restart it from the deck to update it/);
-    expect(outdated).toMatch(/dot-agent-deck hooks install --agent opencode/);
+    expect(outdated).toMatch(/agent-worker-deck hooks install --agent opencode/);
     expect(typedRouteWords("inbox", "integration_not_connected")).toMatch(/is not connected to the deck/);
     expect(typedRouteWords("inbox", "no_input_signal")).toMatch(/can't see whether this agent's input box is empty/);
     expect(typedRouteWords("inbox", "screen_not_recognised")).toMatch(/doesn't recognise this agent's screen/);

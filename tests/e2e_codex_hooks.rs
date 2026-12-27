@@ -113,21 +113,21 @@ fn deck_hook_response(command: &str) -> String {
     )
 }
 
-/// Seed `<home>/.local/bin/dot-agent-deck` as a symlink to the binary under
+/// Seed `<home>/.local/bin/agent-worker-deck` as a symlink to the binary under
 /// test, and return the path the deck's resolver will therefore pin.
 ///
 /// The same seeding `tests/common/lib.rs` does for every `TuiDeck` HOME, spelled
 /// locally because this test spawns the binary directly rather than through the
 /// harness. Load-bearing twice over: PRD #381's resolver refuses to pin a
 /// `target/{debug,release}` path, so without a step-2a candidate it walks out to
-/// whatever the developer has at `~/.local/bin/dot-agent-deck` — the host leak
+/// whatever the developer has at `~/.local/bin/agent-worker-deck` — the host leak
 /// that cost PR #733 a full CI round — and since #730's `Exact` trust predicate
 /// the pinned path is also what the listing below has to echo back.
 #[cfg(unix)]
 fn seed_durable_binary(home: &Path) -> std::path::PathBuf {
     let bin_dir = home.join(".local").join("bin");
     std::fs::create_dir_all(&bin_dir).expect("create durable bin dir");
-    let durable = bin_dir.join("dot-agent-deck");
+    let durable = bin_dir.join("agent-worker-deck");
     std::os::unix::fs::symlink(common::contained_deck_binary(), &durable)
         .expect("seed durable deck symlink");
     durable
@@ -198,7 +198,7 @@ fn codex_hooks_002_script_launch_installs_exact_scoped_trust() {
         // `HOME` pins the resolver's step-2a candidate at the seeded symlink
         // above, so the command this install writes is `deck_command` and the
         // listing below is byte-identical to it. Inheriting the developer's
-        // `HOME` would let `~/.local/bin/dot-agent-deck` decide the pin instead.
+        // `HOME` would let `~/.local/bin/agent-worker-deck` decide the pin instead.
         .env("HOME", deck_home.path())
         .env("CODEX_HOME", home.path())
         .env("CODEX_CHILD_RECORD", &child_record)

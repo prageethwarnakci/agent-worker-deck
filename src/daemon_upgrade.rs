@@ -214,7 +214,7 @@ impl UpgradeOutcome {
                         describe_stop_set(at_stake)
                     ),
                     NotRestartedReason::NoOneToAsk { at_stake } => format!(
-                        "Installed {installed_version} on '{deck}'. The daemon was not restarted, because restarting it would stop the following and no one was at a terminal to confirm:\n{}{running} Run `dot-agent-deck remote upgrade {deck}` in a terminal to choose, or restart the daemon once that work is finished.",
+                        "Installed {installed_version} on '{deck}'. The daemon was not restarted, because restarting it would stop the following and no one was at a terminal to confirm:\n{}{running} Run `agent-worker-deck remote upgrade {deck}` in a terminal to choose, or restart the daemon once that work is finished.",
                         describe_stop_set(at_stake)
                     ),
                     NotRestartedReason::StaleConfirmation { at_stake } => format!(
@@ -277,15 +277,15 @@ impl UpgradeOutcome {
                         "\n{v} is installed; the daemon was asked to restart onto it, and the next one to start runs it."
                     )),
                     (UpgradeStage::Installing, Some(v)) => text.push_str(&format!(
-                        "\n{v} is installed, but the upgrade stopped before restarting the daemon, so the daemon that was running keeps running. Run `dot-agent-deck remote upgrade {deck}` again to finish."
+                        "\n{v} is installed, but the upgrade stopped before restarting the daemon, so the daemon that was running keeps running. Run `agent-worker-deck remote upgrade {deck}` again to finish."
                     )),
                     // Qodo 4201244671: a daemon that may have stopped is
                     // never said to keep running.
                     (_, Some(v)) if *old_daemon_gone => text.push_str(&format!(
-                        "\n{v} is installed. The daemon that was running may have stopped; `dot-agent-deck connect {deck}` shows what is answering now."
+                        "\n{v} is installed. The daemon that was running may have stopped; `agent-worker-deck connect {deck}` shows what is answering now."
                     )),
                     (_, None) if *old_daemon_gone => text.push_str(&format!(
-                        "\nThe daemon that was running may have stopped; `dot-agent-deck connect {deck}` shows what is answering now."
+                        "\nThe daemon that was running may have stopped; `agent-worker-deck connect {deck}` shows what is answering now."
                     )),
                     (_, Some(v)) => text.push_str(&format!(
                         "\n{v} is installed; the daemon that was running keeps running."
@@ -1068,14 +1068,14 @@ fn old_daemon_answers(daemon: &dyn DaemonPort, from: &OldDaemon) -> bool {
 /// The remedy for a daemon too old to be asked to restart.
 fn too_old_remedy(deck: &str) -> String {
     format!(
-        "Its agents keep running on the old build. To switch, connect with `dot-agent-deck connect {deck}` and accept its restart prompt, or run `dot-agent-deck daemon restart` on that machine."
+        "Its agents keep running on the old build. To switch, connect with `agent-worker-deck connect {deck}` and accept its restart prompt, or run `dot-agent-deck daemon restart` on that machine."
     )
 }
 
 /// The remedy when the installed build is too old to restart the daemon.
 fn installed_too_old_remedy(deck: &str, installed_version: &str) -> String {
     format!(
-        "To switch to {installed_version}, run `dot-agent-deck connect {deck}`: the TUI on that machine restarts the daemon onto it, asking first when agents are running."
+        "To switch to {installed_version}, run `agent-worker-deck connect {deck}`: the TUI on that machine restarts the daemon onto it, asking first when agents are running."
     )
 }
 
@@ -2063,7 +2063,7 @@ mod tests {
             "{summary}"
         );
         assert!(
-            summary.contains("dot-agent-deck remote upgrade box"),
+            summary.contains("agent-worker-deck remote upgrade box"),
             "{summary}"
         );
         assert!(
@@ -2089,7 +2089,7 @@ mod tests {
             "{unverified}"
         );
         assert!(
-            unverified.contains("dot-agent-deck remote upgrade box"),
+            unverified.contains("agent-worker-deck remote upgrade box"),
             "{unverified}"
         );
 
@@ -2131,7 +2131,7 @@ mod tests {
                 "{gone}"
             );
             assert!(
-                gone.contains("`dot-agent-deck connect box` shows what is answering now"),
+                gone.contains("`agent-worker-deck connect box` shows what is answering now"),
                 "{gone}"
             );
             assert_eq!(
@@ -2445,7 +2445,7 @@ mod tests {
         };
         assert_eq!(installed_version, "0.2.0");
         assert_eq!(daemon_version.as_deref(), Some("0.1.0"));
-        assert!(remedy.contains("dot-agent-deck connect box"));
+        assert!(remedy.contains("agent-worker-deck connect box"));
         assert!(outcome.summary("box").contains("too old to restart itself"));
         assert!(!outcome.is_failure());
 
@@ -2778,7 +2778,10 @@ mod tests {
         let summary = outcome.summary("box");
         assert!(summary.contains("Installed 0.40.0 on 'box'"), "{summary}");
         assert!(summary.contains("keeps running"), "{summary}");
-        assert!(summary.contains("dot-agent-deck connect box"), "{summary}");
+        assert!(
+            summary.contains("agent-worker-deck connect box"),
+            "{summary}"
+        );
         assert!(!summary.contains("failed"), "{summary}");
     }
 

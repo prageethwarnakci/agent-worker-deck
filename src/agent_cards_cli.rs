@@ -586,7 +586,7 @@ pub fn inbox_reason_words(reason: crate::typed_delivery::InboxReason) -> Option<
     use crate::typed_delivery::InboxReason;
     Some(match reason {
         InboxReason::IntegrationOutdated => {
-            "this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release. Restart it from the deck to update it; for OpenCode, run dot-agent-deck hooks install --agent opencode first if its presses still go to its inbox after the restart"
+            "this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release. Restart it from the deck to update it; for OpenCode, run agent-worker-deck hooks install --agent opencode first if its presses still go to its inbox after the restart"
         }
         InboxReason::IntegrationNotConnected => {
             "the deck's OpenCode plugin or Pi extension in this agent is not connected to the deck. Restart it from the deck if this keeps happening"
@@ -808,7 +808,7 @@ mod tests {
         assert!(text.stderr.contains("It went to its inbox: this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release."));
         assert!(
             text.stderr
-                .contains("dot-agent-deck hooks install --agent opencode")
+                .contains("agent-worker-deck hooks install --agent opencode")
         );
         let json = typed_act_output(&result, true);
         assert!(!json.stdout.contains("inbox_reason"));

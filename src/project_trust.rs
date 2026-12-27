@@ -75,7 +75,7 @@ const STORE_VERSION: u32 = 1;
 const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The CLI verb a refusal names as the fix.
-pub const APPROVE_VERB: &str = "dot-agent-deck trust approve";
+pub const APPROVE_VERB: &str = "agent-worker-deck trust approve";
 
 /// The text of one role that an approval records: every field of
 /// [`OrchestrationRoleConfig`] that is executed (`command`, and `agent`, which
@@ -723,7 +723,7 @@ pub fn request_answer_notice(
                 "Orchestration '{orchestration}' of project {project} was not approved: \
                  {DECLINED_IN_DECK}. Your {verbs} stays refused, so do not retry it. Nothing \
                  from it starts until the user approves it from the deck's New Agent form or \
-                 with dot-agent-deck trust approve."
+                 with agent-worker-deck trust approve."
             ),
         ),
         Answer::Withdrawn => (
@@ -1277,7 +1277,7 @@ start = true
         };
         assert!(
             refusal.contains(&format!(
-                "dot-agent-deck trust approve {folder} --orchestration team"
+                "agent-worker-deck trust approve {folder} --orchestration team"
             )),
             "{refusal}"
         );
@@ -1716,7 +1716,7 @@ prompt_template = "Be brief."
     fn the_approve_command_quotes_what_a_shell_would_split() {
         assert_eq!(
             approve_command(Path::new("/a b"), "my team"),
-            "dot-agent-deck trust approve '/a b' --orchestration 'my team'"
+            "agent-worker-deck trust approve '/a b' --orchestration 'my team'"
         );
     }
 }

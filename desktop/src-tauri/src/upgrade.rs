@@ -594,7 +594,7 @@ impl UpgradeTarget {
 
 /// Said when a remote deck the app shows is not in the deck list, so there is
 /// no SSH route to install over.
-pub(crate) const NOT_IN_DECK_LIST: &str = "This daemon is not in the deck list (remotes.toml), so the app does not know how to reach its machine to install the new version. Add it with `dot-agent-deck remote add`, or upgrade it from a terminal with `dot-agent-deck remote upgrade`.";
+pub(crate) const NOT_IN_DECK_LIST: &str = "This daemon is not in the deck list (remotes.toml), so the app does not know how to reach its machine to install the new version. Add it with `agent-worker-deck remote add`, or upgrade it from a terminal with `agent-worker-deck remote upgrade`.";
 
 /// The deck-list row `endpoint` was built from — the same row `remote upgrade`
 /// would look up by name, matched here by the endpoint it describes.

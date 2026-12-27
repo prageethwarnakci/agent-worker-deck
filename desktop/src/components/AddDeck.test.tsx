@@ -134,7 +134,7 @@ describe("Add a deck from the Dashboard", () => {
     expect(await screen.findByText(/no supported agent/i)).toBeVisible();
     const install = screen.getByRole("link", { name: /install/i });
     expect(install).toHaveAttribute("href", expect.stringMatching(/installation/));
-    expect(screen.getByText(/dot-agent-deck remote add/)).toBeVisible();
+    expect(screen.getByText(/agent-worker-deck remote add/)).toBeVisible();
     expect(screen.getByRole("button", { name: /Other…/i })).toBeVisible();
     expect(current.runAction).not.toHaveBeenCalled();
   });

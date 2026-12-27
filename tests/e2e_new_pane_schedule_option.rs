@@ -126,7 +126,7 @@ fn new_pane_007_schedule_authoring_option_visually_separated() {
 /// `schedule` authoring option, type the stand-in command `cat` into the Command
 /// field (so the spawn never depends on a real agent binary being on PATH), and
 /// submit it. Assert the authoring session lands as a single-agent DASHBOARD
-/// CARD — the dashboard's `dot-agent-deck — N agent(s)` title renders (it shows
+/// CARD — the dashboard's `agent-worker-deck — N agent(s)` title renders (it shows
 /// only on the Dashboard tab) and no `×` tab-close glyph appears.
 #[spec("prompt/new-pane/008")]
 #[test]
@@ -173,14 +173,14 @@ fn new_pane_008_schedule_authoring_opens_as_dashboard_card() {
     // second tab (whose strip carries a `×` close glyph).
     deck.wait_for_absence("[Submit]"); // form closed
     deck.wait_until_grid("schedule submit settles into a card", |g| {
-        g.contains("dot-agent-deck \u{2014}") || g.contains("×")
+        g.contains("agent-worker-deck \u{2014}") || g.contains("×")
     });
 
     let grid = deck.snapshot_grid();
     assert!(
-        grid.contains("dot-agent-deck \u{2014}"),
+        grid.contains("agent-worker-deck \u{2014}"),
         "the `schedule` authoring session must open as a single-agent DASHBOARD CARD: the \
-         dashboard's `dot-agent-deck — N agent(s)` title renders only on the Dashboard \
+         dashboard's `agent-worker-deck — N agent(s)` title renders only on the Dashboard \
          tab, so its presence is what proves the authoring session stayed a card.\nGrid:\n{grid}"
     );
     assert!(

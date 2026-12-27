@@ -864,7 +864,7 @@ fn claude_020_hooks_too_old_names_the_fix_and_the_fix_delivers() {
     use std::os::unix::fs::PermissionsExt;
     let daemon = daemon(&[]);
     let home = daemon.home().to_path_buf();
-    let old = home.join("old-deck/dot-agent-deck");
+    let old = home.join("old-deck/agent-worker-deck");
     std::fs::create_dir_all(old.parent().unwrap()).unwrap();
     std::fs::write(
         &old,
@@ -935,7 +935,7 @@ fn claude_020_hooks_too_old_names_the_fix_and_the_fix_delivers() {
 
     // The harness seeds the deck's durable copy into HOME; the daemon may be
     // running it, so it is used as it is, never written over.
-    let installed = home.join(".local/bin/dot-agent-deck");
+    let installed = home.join(".local/bin/agent-worker-deck");
     if !installed.exists() {
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         if std::fs::hard_link(env!("CARGO_BIN_EXE_dot-agent-deck"), &installed).is_err() {
@@ -1136,7 +1136,7 @@ fn claude_048_an_upgrade_refreshes_pre_inbox_hooks_and_the_waiter_delivers() {
     use std::os::unix::fs::PermissionsExt;
     let daemon = daemon(&[]);
     let home = daemon.home().to_path_buf();
-    let old = home.join("old-deck/dot-agent-deck");
+    let old = home.join("old-deck/agent-worker-deck");
     std::fs::create_dir_all(old.parent().unwrap()).unwrap();
     // Its version is unreadable, so no copy takes its pin over, wherever the
     // harness puts HOME.
@@ -1192,7 +1192,7 @@ fn claude_048_an_upgrade_refreshes_pre_inbox_hooks_and_the_waiter_delivers() {
 
     // The harness seeds the deck's durable copy into HOME; the daemon may be
     // running it, so it is used as it is, never written over.
-    let installed = home.join(".local/bin/dot-agent-deck");
+    let installed = home.join(".local/bin/agent-worker-deck");
     if !installed.exists() {
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         if std::fs::hard_link(env!("CARGO_BIN_EXE_dot-agent-deck"), &installed).is_err() {

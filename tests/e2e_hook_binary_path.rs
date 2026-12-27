@@ -50,7 +50,7 @@ const CODEX_SUFFIX: &str = "hook --agent codex";
 const BUILD_ARTIFACT_MARKERS: &[&str] = &["target/debug", "target/release"];
 
 /// A stand-in executable. Never run by these tests — the resolver's contract for
-/// `~/.local/bin/dot-agent-deck` is "exists and is executable", which is a stat,
+/// `~/.local/bin/agent-worker-deck` is "exists and is executable", which is a stat,
 /// so the body only has to be a valid script.
 const STUB_BODY: &str = "#!/bin/sh\nexit 0\n";
 
@@ -144,7 +144,7 @@ fn opencode_plugin_files(home: &Path) -> [PathBuf; 2] {
 /// installed deck leaked in through an inherited `PATH`.
 fn deck_on_path(path_value: &str) -> Vec<PathBuf> {
     std::env::split_paths(path_value)
-        .map(|dir| dir.join("dot-agent-deck"))
+        .map(|dir| dir.join("agent-worker-deck"))
         .filter(|candidate| candidate.exists())
         .collect()
 }
@@ -182,7 +182,7 @@ fn durable_command_problems(label: &str, commands: &[String], durable: &str) -> 
                  `{durable}` (resolution order step 2a)"
             ));
         }
-        if command.starts_with("dot-agent-deck ") {
+        if command.starts_with("dot-agent-deck ") || command.starts_with("agent-worker-deck ") {
             problems.push(format!(
                 "{label}: hook command `{command}` is a bare command name, not an absolute \
                  path to a file that exists"
@@ -244,7 +244,7 @@ fn launch_with_home(home: &Path, path_value: &str) -> TuiDeck {
 
 /// Scenario: Launch the real (`target/debug`) deck into an isolated HOME that has
 /// `~/.claude/`, `~/.codex/` and `~/.opencode/` present and a durable executable
-/// seeded at `$HOME/.local/bin/dot-agent-deck`, with no `dot-agent-deck` on the
+/// seeded at `$HOME/.local/bin/agent-worker-deck`, with no `dot-agent-deck` on the
 /// child's PATH. Every hook command the deck writes into `~/.claude/settings.json`
 /// and `~/.codex/hooks.json`, and the OpenCode plugin's `BINARY_PATH`, must name
 /// that seeded durable path, and no written config may mention `target/debug` or
@@ -259,7 +259,7 @@ fn install_004_durable_path_is_written_not_the_build_artifact() {
 
     // The durable candidate the resolver must prefer (PRD #381 step 2a — the
     // same choice `remote.rs:1034` already makes).
-    let durable_path = home.join(".local").join("bin").join("dot-agent-deck");
+    let durable_path = home.join(".local").join("bin").join("agent-worker-deck");
     write_executable(&durable_path, STUB_BODY);
     let durable = durable_path
         .to_str()
@@ -272,7 +272,7 @@ fn install_004_durable_path_is_written_not_the_build_artifact() {
     // location in the REAL home).
     assert!(
         deck_on_path(&path_value).is_empty(),
-        "PATH handed to the deck must contain no `dot-agent-deck`: {path_value}"
+        "PATH handed to the deck must contain no `agent-worker-deck`: {path_value}"
     );
 
     let _deck = launch_with_home(&home, &path_value);
@@ -362,7 +362,7 @@ fn install_004_durable_path_is_written_not_the_build_artifact() {
 
 /// Scenario: Launch the real (`target/debug`) deck into an isolated HOME that has
 /// `~/.claude/`, `~/.codex/` and `~/.opencode/` present but NO
-/// `$HOME/.local/bin/dot-agent-deck` and no `dot-agent-deck` anywhere on the
+/// `$HOME/.local/bin/agent-worker-deck` and no `dot-agent-deck` anywhere on the
 /// child's PATH. With no durable path resolvable the deck must write no hook rule
 /// at all for any of the three integrations, and the dashboard must still paint —
 /// refusing is not fatal.
@@ -379,9 +379,9 @@ fn install_005_refuses_to_write_when_no_durable_path_exists() {
         !home
             .join(".local")
             .join("bin")
-            .join("dot-agent-deck")
+            .join("agent-worker-deck")
             .exists(),
-        "the no-durable-path case must not have a ~/.local/bin/dot-agent-deck"
+        "the no-durable-path case must not have a ~/.local/bin/agent-worker-deck"
     );
     // If the host's installed deck leaked in through an inherited PATH the
     // resolver would legitimately find a durable path and this test would pass
@@ -390,7 +390,7 @@ fn install_005_refuses_to_write_when_no_durable_path_exists() {
     // a `dot-agent-deck` on it.
     assert!(
         deck_on_path(&path_value).is_empty(),
-        "PATH handed to the deck must contain no `dot-agent-deck`: {path_value}"
+        "PATH handed to the deck must contain no `agent-worker-deck`: {path_value}"
     );
 
     // The `wait_for_string` inside is the assertion that the TUI came up: a
@@ -471,7 +471,7 @@ fn install_006_startup_consolidates_deck_pins_and_keeps_user_handler_indices() {
 
     // The install this launch performs — the binary whose prior command may be
     // refreshed.
-    let durable_path = home.join(".local").join("bin").join("dot-agent-deck");
+    let durable_path = home.join(".local").join("bin").join("agent-worker-deck");
     write_executable(&durable_path, STUB_BODY);
     let durable = durable_path.to_str().expect("durable path is UTF-8");
     let ours = format!("{durable} {CODEX_SUFFIX}");
@@ -487,7 +487,7 @@ fn install_006_startup_consolidates_deck_pins_and_keeps_user_handler_indices() {
     // A SECOND, genuinely different install: absolute, present, executable, and
     // not under `target/`. It must be consolidated on an installed event.
     // Sharing the deck basename distinguishes it from an unrelated user hook.
-    let foreign_path = home.join(".other").join("bin").join("dot-agent-deck");
+    let foreign_path = home.join(".other").join("bin").join("agent-worker-deck");
     write_executable(&foreign_path, STUB_BODY);
     let foreign = format!(
         "{} {CODEX_SUFFIX}",
@@ -496,7 +496,7 @@ fn install_006_startup_consolidates_deck_pins_and_keeps_user_handler_indices() {
 
     assert!(
         deck_on_path(&path_value).is_empty(),
-        "PATH handed to the deck must contain no `dot-agent-deck`: {path_value}"
+        "PATH handed to the deck must contain no `agent-worker-deck`: {path_value}"
     );
 
     // A handler object with NO string `command`. Codex's structural validator
@@ -651,12 +651,12 @@ fn install_006_startup_consolidates_deck_pins_and_keeps_user_handler_indices() {
 }
 
 /// A HOME with only `~/.claude/` seeded and a durable executable at
-/// `~/.local/bin/dot-agent-deck`, and a PATH with no agent on it, so Claude
+/// `~/.local/bin/agent-worker-deck`, and a PATH with no agent on it, so Claude
 /// Code is the one agent the startup install finds (PRD #91).
 fn seed_claude_only_home(home: &Path) -> &'static str {
     std::fs::create_dir_all(home.join(".claude")).expect("seed ~/.claude");
     write_executable(
-        &home.join(".local").join("bin").join("dot-agent-deck"),
+        &home.join(".local").join("bin").join("agent-worker-deck"),
         STUB_BODY,
     );
     "/usr/bin:/bin"
@@ -763,7 +763,7 @@ fn install_037_the_tui_says_when_it_could_not_check_claude_codes_version() {
     let settings = home.join(".claude").join("settings.json");
     install_to_with_gates(
         &settings,
-        home.join(".local/bin/dot-agent-deck").to_str().unwrap(),
+        home.join(".local/bin/agent-worker-deck").to_str().unwrap(),
         ClaudeHookGates::for_version(Some((2, 1, 353))),
     )
     .expect("seed the full set of hooks");

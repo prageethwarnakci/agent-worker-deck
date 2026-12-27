@@ -42,11 +42,11 @@ export const INBOX_WORDS = {
     uncertain_input: "waiting: the deck's notice may be in its input. Check it before Enter.",
     dialog_during_ring: "waiting: a dialog may have taken the deck's keys. Check its pane.",
     /** PRD #1666 part 3 (Q35, R4 §7.5): the deck holds its notice until the agent fetches its messages itself. */
-    needs_fetch: "waiting: ask the agent to run dot-agent-deck inbox fetch; reinstall the deck integration to restore automatic delivery",
+    needs_fetch: "waiting: ask the agent to run agent-worker-deck inbox fetch; reinstall the deck integration to restore automatic delivery",
     /** PRD #1666 part 3 (Q35): the deck can't check the agent's input box, when no detail it understands says why. */
     cannot_check: "waiting: the deck can't check this agent's input box. Check its pane.",
     /** Issue #2389: the agent shows as busy, and its oldest message has waited the busy bound with nothing from the agent. */
-    no_activity: "not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.",
+    no_activity: "not taken: the agent shows as busy but has sent nothing for a while. Ask it to run agent-worker-deck inbox fetch.",
   } as Partial<Record<string, string>>,
   /**
    * PRD #1666 part 3 (Q35): `cannot_check`'s words with a detail; `{cause}`
@@ -170,8 +170,8 @@ export const INBOX_WORDS = {
   adapterTooOld: "this agent's deck integration is out of date; restart the agent to update it",
   cliTooOld: "the dot-agent-deck command this agent runs does not support this deck's integration: upgrade dot-agent-deck, then restart the agent",
   notArmed: "this agent's deck integration has not connected yet; its messages wait until it does",
-  refreshFailed: "the deck could not update this agent's deck integration: run dot-agent-deck hooks install --agent opencode to see why, then restart the agent",
-  refreshFailedPi: "the deck could not update this agent's Pi extension: run dot-agent-deck orchestrator setup with the same HOME and PI_CODING_AGENT_DIR as the agent to see why, then restart the agent",
+  refreshFailed: "the deck could not update this agent's deck integration: run agent-worker-deck hooks install --agent opencode to see why, then restart the agent",
+  refreshFailedPi: "the deck could not update this agent's Pi extension: run agent-worker-deck orchestrator setup with the same HOME and PI_CODING_AGENT_DIR as the agent to see why, then restart the agent",
   /** The agent's deck hooks run an older dot-agent-deck; followed by the command that fixes them. */
   hooksTooOld: "this agent's deck hooks run a dot-agent-deck too old for its messages",
   /** `hooksTooOld`'s fix when the deck names no command. */

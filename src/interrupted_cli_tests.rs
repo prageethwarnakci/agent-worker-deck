@@ -823,7 +823,7 @@ fn an_item_with_more_reports_points_at_the_next_page() {
     let listed = render_item(&unit);
     assert!(
         listed.contains(&format!(
-            "dot-agent-deck interrupted show {UNIT_ID} --reports-from 16"
+            "agent-worker-deck interrupted show {UNIT_ID} --reports-from 16"
         )),
         "{listed}"
     );
@@ -849,7 +849,7 @@ fn an_item_with_more_reports_points_at_the_next_page() {
     assert!(text.contains("Reports 17 to 32 of 40."), "{text}");
     assert!(
         text.contains(&format!(
-            "dot-agent-deck interrupted show {UNIT_ID} --reports-from 32"
+            "agent-worker-deck interrupted show {UNIT_ID} --reports-from 32"
         )),
         "{text}"
     );
@@ -1433,7 +1433,7 @@ fn held_saved_task(attempt: &str, successor: &str) -> words::AutoRestoreStatus {
 #[test]
 fn a_held_saved_task_names_the_command_that_sends_it() {
     let status = held_saved_task(ATTEMPT, "42");
-    let command = "dot-agent-deck send-saved-task 42";
+    let command = "agent-worker-deck send-saved-task 42";
     let mut unit = item(UNIT_ID, ItemKind::Unit, "fresh-unit");
     unit.agents.push(words::ItemAgent {
         attempt: crate::work_journal::AttemptId::parse(ATTEMPT).unwrap(),
@@ -1524,7 +1524,7 @@ fn a_held_saved_task_names_the_command_that_sends_it() {
         );
         for (surface, output) in [("list", list), ("show", show)] {
             assert!(
-                !output.contains("dot-agent-deck send-saved-task"),
+                !output.contains("agent-worker-deck send-saved-task"),
                 "{surface} must not print a send-saved-task command for {case} \
                  (successor={successor:?}):\n{output}"
             );

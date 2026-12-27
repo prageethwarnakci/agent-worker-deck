@@ -1570,7 +1570,7 @@ mod tests {
         // test failed on `build-windows` alone (PR #733).
         let name = format!(
             "{}{}",
-            crate::platform::paths::DEFAULT_BINARY_NAME,
+            crate::platform::paths::INSTALLED_BINARY_NAME,
             std::env::consts::EXE_SUFFIX
         );
         let durable = home.join(".local").join("bin").join(&name);
@@ -1670,7 +1670,7 @@ mod tests {
             "issue #536: the bare crate name is never the answer here"
         );
         assert!(
-            err.contains("cargo install --path ."),
+            err.contains("agent-worker-deck hooks install"),
             "not actionable: {err}"
         );
     }

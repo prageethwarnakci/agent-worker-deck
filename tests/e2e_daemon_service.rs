@@ -73,7 +73,7 @@ impl Drop for ServeGuard {
 }
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    deck(root, &root.join("home/.local/bin/dot-agent-deck"))
+    deck(root, &root.join("home/.local/bin/agent-worker-deck"))
         .args(args)
         .output()
         .expect("run the real deck binary")
@@ -112,7 +112,7 @@ fn sandbox(root: &Path) -> PathBuf {
     std::fs::create_dir_all(&bin).expect("create ~/.local/bin");
     std::os::unix::fs::symlink(
         env!("CARGO_BIN_EXE_dot-agent-deck"),
-        bin.join("dot-agent-deck"),
+        bin.join("agent-worker-deck"),
     )
     .expect("install the built deck at ~/.local/bin");
     let stubs = root.join("stubs");
@@ -180,7 +180,7 @@ impl Serve {
     }
 
     fn start(root: &Path, supervised: Option<&str>, endpoints: &[(&str, &str)]) -> Self {
-        let binary = root.join("home/.local/bin/dot-agent-deck");
+        let binary = root.join("home/.local/bin/agent-worker-deck");
         let mut command = match supervised {
             Some(script) => {
                 let mut command = deck(root, Path::new("/bin/sh"));

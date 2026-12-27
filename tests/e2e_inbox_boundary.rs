@@ -330,7 +330,7 @@ fn boundary_025_a_start_refreshes_the_adapter_first_or_says_it_could_not() {
         .home
         .join("foreign-install")
         .join("bin")
-        .join("dot-agent-deck");
+        .join("agent-worker-deck");
     executable(
         &foreign,
         "#!/bin/sh\necho '      --adapter-integration <N>  The integration'\nexit 0\n".to_string(),

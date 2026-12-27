@@ -250,7 +250,8 @@ fn an_orchestrator_is_told_how_many_idle_workers_stayed_stopped() {
     assert!(idle_left_sentence(1).contains("1 worker that was idle"));
     let two = idle_left_sentence(2);
     assert!(two.contains("2 workers that were idle"), "{two}");
-    assert!(two.contains("`dot-agent-deck instance list`"), "{two}");
+    let bin = crate::platform::paths::binary_name();
+    assert!(two.contains(&format!("`{bin} instance list`")), "{two}");
 }
 
 #[test]
@@ -258,7 +259,8 @@ fn the_kept_reports_sentence_counts_them() {
     assert_eq!(kept_reports_sentence(0), "");
     assert!(kept_reports_sentence(1).starts_with(" 1 report sent to you"));
     assert!(kept_reports_sentence(3).starts_with(" 3 reports sent to you"));
-    assert!(kept_reports_sentence(3).contains("dot-agent-deck interrupted show"));
+    let bin = crate::platform::paths::binary_name();
+    assert!(kept_reports_sentence(3).contains(&format!("{bin} interrupted show")));
 }
 
 #[test]

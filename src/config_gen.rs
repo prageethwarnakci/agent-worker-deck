@@ -891,6 +891,19 @@ mod tests {
         assert!(!prompt.contains("{dir}"));
     }
 
+    /// The request names the program by its bare installed name, because the
+    /// agent copies it into a file that is committed: the running binary's
+    /// path must not reach it.
+    #[test]
+    fn the_request_names_the_installed_binary_and_never_the_running_path() {
+        let dir = "/nonexistent/project";
+        let request = config_gen_prompt_for(dir, &ExistingConfig::Absent);
+        assert!(request.contains("agent-worker-deck delegate --to <role>"));
+        assert!(request.contains("`agent-worker-deck work-done`"));
+        assert!(!request.contains(&crate::platform::paths::binary_name()));
+        assert!(!request.contains("{bin}"));
+    }
+
     #[test]
     fn prompt_existing_config_is_read_and_updated_only_after_approval() {
         let directory = tempfile::tempdir().unwrap();

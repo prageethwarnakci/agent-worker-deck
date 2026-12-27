@@ -433,7 +433,7 @@ fn pi_021_live_unwritable_extension_shows_pi_refresh_remedy() {
     );
     assert!(
         pi.deck
-            .wait_for_grid_string_within("dot-agent-deck orchestrator setup", BUDGET),
+            .wait_for_grid_string_within("agent-worker-deck orchestrator setup", BUDGET),
         "Pi remedy rendered; {}",
         pi.evidence()
     );

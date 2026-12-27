@@ -407,7 +407,7 @@ fn list_rows(notes: &[ReleaseNotes], width: usize) -> Vec<Line<'static>> {
                     let instead = format!("Instead: {}", clean(instead));
                     push(&instead, INDENT, Style::default());
                 }
-                let docs = format!("Docs: dot-agent-deck docs {}", clean(&entry.page));
+                let docs = format!("Docs: agent-worker-deck docs {}", clean(&entry.page));
                 push(&docs, INDENT, dim);
             }
         }

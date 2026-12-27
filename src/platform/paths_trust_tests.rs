@@ -12,12 +12,12 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use super::{
-    DEFAULT_BINARY_NAME, ResolutionArm, TrustedWriters, durable_binary_resolution_judged,
+    INSTALLED_BINARY_NAME, ResolutionArm, TrustedWriters, durable_binary_resolution_judged,
     is_private_group, untrusted_writer,
 };
 
 fn name() -> String {
-    format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX)
+    format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX)
 }
 
 fn me() -> u32 {

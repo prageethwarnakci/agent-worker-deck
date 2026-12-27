@@ -3439,7 +3439,7 @@ async fn desktop_open_install_docs(webview: Webview) -> Result<Option<String>, S
         use dot_agent_deck::system_browser::{LAUNCH_GRACE, open_with_platform_opener};
         open_with_platform_opener(INSTALL_DOCS_URL, LAUNCH_GRACE)
             .err()
-            .map(|_| format!("No browser could be opened. The installation docs are at {INSTALL_DOCS_URL}, or run `dot-agent-deck docs installation` in a terminal."))
+            .map(|_| format!("No browser could be opened. The installation docs are at {INSTALL_DOCS_URL}, or run `agent-worker-deck docs installation` in a terminal."))
     })
     .await
     .map_err(|error| format!("Could not open the installation docs: {error}"))

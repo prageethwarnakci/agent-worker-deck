@@ -4345,8 +4345,9 @@ pub(crate) fn instance_stays_open_notice(instance: &str) -> String {
     let word = crate::platform::paths::shell_quote_if_needed(&shown);
     format!(
         " Instance {shown} stays open until closed (dot-agent-deck daemon report): send it \
-         a follow-up with `dot-agent-deck delegate --to {word}`, or close it with \
-         `dot-agent-deck instance close {word}` once you no longer need it."
+         a follow-up with `{bin} delegate --to {word}`, or close it with \
+         `{bin} instance close {word}` once you no longer need it.",
+        bin = crate::platform::paths::binary_name()
     )
 }
 

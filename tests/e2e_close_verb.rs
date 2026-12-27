@@ -1171,7 +1171,7 @@ fn close_verb_012_keep_worktree_keeps_a_clean_units_tree() {
         "the human report must say the worktree was kept on request, with its path\n{text}"
     );
     assert!(
-        text.contains("dot-agent-deck worktree reclaim"),
+        text.contains("agent-worker-deck worktree reclaim"),
         "the report must say how to find the kept worktree later\n{text}"
     );
     test.assert_gone(&human);
