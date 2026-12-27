@@ -16,6 +16,9 @@
 //!    docs site, stale and main-red workflows carry the upstream-only gate, and
 //!    `build-macos` stays off on pull requests.
 //! 5. The release repository (`src/repo_identity.rs`) is not upstream.
+//! 6. Every workflow file is one already known here, so that a sync cannot add
+//!    or rename one unseen. A new file is added to `KNOWN_WORKFLOWS` once it
+//!    has been checked.
 //!
 //! **Only what files show.** A workflow can also be disabled in GitHub's
 //! settings, which is how the release, release-publish, tag-release, agent
@@ -33,7 +36,8 @@ pub const NAME: &str = "fork-declined-items";
 
 pub const SUMMARY: &str = "What this repository removed or turned off stays that way: no \
      `.mcp.json`, Windows, desktop app, docs site, stale, main-red and `nix` jobs gated off, \
-     `build-macos` off on pull requests, and a release repository that is not upstream. Workflows \
+     `build-macos` off on pull requests, a release repository that is not upstream, and no workflow \
+     file this repository does not know. Workflows \
      disabled only in GitHub's settings are not visible to it.";
 
 const UPSTREAM_SLUG: &str = "vfarcic/dot-agent-deck";
@@ -45,6 +49,25 @@ const UPSTREAM_GATE: &str = "github.repository == 'vfarcic/dot-agent-deck'";
 const NOT_ON_PULL_REQUEST: &str = "github.event_name != 'pull_request'";
 
 const WORKFLOW_DIR: &str = ".github/workflows";
+
+/// The workflow files that have been checked here. A workflow is turned off in
+/// GitHub's settings by its file, so a new or renamed one must not pass unseen.
+const KNOWN_WORKFLOWS: &[&str] = &[
+    "aarch64-crossbuild-check.yml",
+    "agentics-maintenance.yml",
+    "ci.yml",
+    "docs-preview.yml",
+    "docs-publish.yml",
+    "docs.yml",
+    "main-red-backstop.yml",
+    "pr-review-batch.yml",
+    "pr-review.lock.yml",
+    "release-publish.yml",
+    "release.yml",
+    "rerun-unacquired.yml",
+    "stale.yml",
+    "tag-release.yml",
+];
 
 /// Workflows in which every job is turned off.
 const OFF_WORKFLOWS: &[&str] = &[
@@ -97,6 +120,13 @@ fn check_workflows(root: &Path, failures: &mut Vec<String>) {
         if !(file.ends_with(".yml") || file.ends_with(".yaml")) {
             continue;
         }
+        if !KNOWN_WORKFLOWS.contains(&file) {
+            failures.push(format!(
+                "{WORKFLOW_DIR}/{file}: unknown workflow file; check whether it must be turned \
+                 off here (CLAUDE.md rule 32), then add it to `KNOWN_WORKFLOWS` in \
+                 xtask/linkage-check/src/fork_declined_items.rs"
+            ));
+        }
         let docs = std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
             .and_then(|text| YamlLoader::load_from_str(&text).map_err(|e| e.to_string()));
@@ -131,9 +161,16 @@ fn check_jobs(file: &str, doc: &Yaml, failures: &mut Vec<String>) {
         if let Some(kind) = kind
             && !requires(condition, UPSTREAM_GATE)
         {
+            // Gating a matrix job would also turn off the other systems.
+            let remedy = if any_string(&job["strategy"], &names_windows) {
+                ", or, if the job also builds other systems, remove the Windows leg from its \
+                 matrix instead"
+            } else {
+                ""
+            };
             failures.push(format!(
                 "{WORKFLOW_DIR}/{file}: {kind} `{id}` is turned on; its `if:` must require \
-                 `{UPSTREAM_GATE}`: {POINTER}"
+                 `{UPSTREAM_GATE}`{remedy}: {POINTER}"
             ));
         }
 
@@ -147,10 +184,13 @@ fn check_jobs(file: &str, doc: &Yaml, failures: &mut Vec<String>) {
 }
 
 fn is_windows_job(id: &str, job: &Yaml) -> bool {
-    let names_windows = |s: &str| s.to_ascii_lowercase().contains("windows");
     names_windows(id)
         || any_string(&job["runs-on"], &names_windows)
         || any_string(&job["strategy"], &names_windows)
+}
+
+fn names_windows(s: &str) -> bool {
+    s.to_ascii_lowercase().contains("windows")
 }
 
 fn is_desktop_job(id: &str, job: &Yaml) -> bool {
@@ -175,12 +215,22 @@ fn any_string(node: &Yaml, pred: &dyn Fn(&str) -> bool) -> bool {
 
 /// Whether the `if:` expression can only be true when `wanted` is: `wanted` is
 /// one of its top-level `&&` terms, and no top-level `||` gets around it.
+///
+/// GitHub reads a value with any text outside a single `${{ }}`, a trailing
+/// newline included, as a non-empty string, which is always true. So a value
+/// holding `${{` counts only when it is exactly one wrapper.
 fn requires(condition: &str, wanted: &str) -> bool {
-    let condition = condition.trim();
-    let expr = condition
-        .strip_prefix("${{")
-        .and_then(|rest| rest.strip_suffix("}}"))
-        .unwrap_or(condition);
+    let expr = if condition.contains("${{") {
+        match condition
+            .strip_prefix("${{")
+            .and_then(|rest| rest.strip_suffix("}}"))
+        {
+            Some(inner) if !inner.contains("${{") && !inner.contains("}}") => inner,
+            _ => return false,
+        }
+    } else {
+        condition
+    };
 
     let mut terms = Vec::new();
     let (mut depth, mut quoted, mut start) = (0i32, false, 0);
@@ -373,9 +423,41 @@ mod tests {
             format!("a || ({UPSTREAM_GATE})"),
             format!("!({UPSTREAM_GATE})"),
             format!("contains('&& {UPSTREAM_GATE} &&', x)"),
+            // Always true to GitHub: text outside a single `${{ }}`.
+            format!("${{{{ {UPSTREAM_GATE} }}}}\n"),
+            format!("${{{{ inputs.x }}}} && {UPSTREAM_GATE}"),
+            format!("{UPSTREAM_GATE} && ${{{{ inputs.x }}}}"),
+            format!("${{{{ inputs.x }}}} && {UPSTREAM_GATE} && ${{{{ inputs.y }}}}"),
+            format!("${{{{ inputs.x }}}} && {UPSTREAM_GATE} }}}}"),
         ] {
             assert!(!requires(&condition, UPSTREAM_GATE), "{condition}");
         }
+    }
+
+    #[test]
+    fn an_unknown_workflow_file_fails() {
+        let body = format!("{}    runs-on: ubuntu-latest\n", gated());
+        for file in ["nightly.yml", "release-v2.yaml"] {
+            assert_one_failure(&job(file, "any", &body), "unknown workflow file");
+        }
+        for file in KNOWN_WORKFLOWS {
+            assert_eq!(job(file, "any", &body), Vec::<String>::new(), "{file}");
+        }
+        assert!(failures_for(".github/workflows/notes.md", "text\n").is_empty());
+    }
+
+    #[test]
+    fn a_windows_matrix_entry_also_offers_removing_the_leg() {
+        let matrixed = "    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    runs-on: ${{ matrix.os }}\n";
+        assert_one_failure(
+            &job("release.yml", "build", matrixed),
+            "remove the Windows leg",
+        );
+        let plain = job("ci.yml", "portable", "    runs-on: windows-latest\n");
+        assert!(
+            !plain[0].contains("remove the Windows leg"),
+            "got {plain:?}"
+        );
     }
 
     #[test]
