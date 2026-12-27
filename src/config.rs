@@ -4044,10 +4044,90 @@ pub fn load_features_file(
     }
 }
 
+/// What [`load_features_file`] would find at a path, so that
+/// `features status` can say why a value was not read from the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeaturesFileOutcome {
+    /// No file at the path.
+    NotFound,
+    /// The target is not a regular file (directory, FIFO, device).
+    NotRegular,
+    /// The target is larger than the loader reads.
+    Oversized,
+    /// The target could not be stat'd, opened or read.
+    Unreadable,
+    /// The target was read but is not valid TOML.
+    Malformed,
+    /// The target was read and parsed, with or without a `[features]` table.
+    Parsed,
+}
+
+/// Which branch [`load_features_file`] takes for `path`. It labels the outcome
+/// only: the value itself still comes from the loader.
+pub fn describe_features_file(path: &std::path::Path) -> FeaturesFileOutcome {
+    use std::io::Read;
+
+    let metadata = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return FeaturesFileOutcome::NotFound;
+        }
+        Err(_) => return FeaturesFileOutcome::Unreadable,
+    };
+    if !metadata.is_file() {
+        return FeaturesFileOutcome::NotRegular;
+    }
+    if metadata.len() > MAX_FEATURES_CONFIG_BYTES {
+        return FeaturesFileOutcome::Oversized;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return FeaturesFileOutcome::Unreadable;
+    };
+    let mut contents = String::new();
+    if file
+        .take(MAX_FEATURES_CONFIG_BYTES)
+        .read_to_string(&mut contents)
+        .is_err()
+    {
+        return FeaturesFileOutcome::Unreadable;
+    }
+    match parse_features(&contents) {
+        Ok(_) => FeaturesFileOutcome::Parsed,
+        Err(_) => FeaturesFileOutcome::Malformed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use spec::spec;
+
+    #[test]
+    fn describe_features_file_names_each_outcome() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join(".dot-agent-deck.toml");
+        assert_eq!(describe_features_file(&path), FeaturesFileOutcome::NotFound);
+        assert_eq!(
+            describe_features_file(dir.path()),
+            FeaturesFileOutcome::NotRegular
+        );
+        for (contents, expected) in [
+            (
+                "[features]\nexperimental = true\n",
+                FeaturesFileOutcome::Parsed,
+            ),
+            ("", FeaturesFileOutcome::Parsed),
+            ("[features\n", FeaturesFileOutcome::Malformed),
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            assert_eq!(describe_features_file(&path), expected, "{contents:?}");
+        }
+        std::fs::write(&path, "#".repeat(MAX_FEATURES_CONFIG_BYTES as usize + 1)).unwrap();
+        assert_eq!(
+            describe_features_file(&path),
+            FeaturesFileOutcome::Oversized
+        );
+    }
 
     /// Issue #2137 N1: a reader that opens `config.toml` while `config set`
     /// saves it — the daemon spawning an agent does exactly that — must see the

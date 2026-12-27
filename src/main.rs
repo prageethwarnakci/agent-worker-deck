@@ -79,6 +79,11 @@ enum Commands {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Inspect the experimental feature flag
+    Features {
+        #[command(subcommand)]
+        action: FeaturesAction,
+    },
     /// Generate a .dot-agent-deck.toml template in the current or specified directory
     Init {
         /// Target directory (defaults to current directory)
@@ -1528,6 +1533,14 @@ enum HooksAction {
 }
 
 #[derive(Subcommand)]
+enum FeaturesAction {
+    /// Print the `.dot-agent-deck.toml` the flag is read from, whether it
+    /// exists, the `experimental` value and which source decided it. Works
+    /// whether or not the deck is running
+    Status,
+}
+
+#[derive(Subcommand)]
 enum ConfigAction {
     /// Get a configuration value
     Get {
@@ -2858,6 +2871,9 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         },
+        Some(Commands::Features {
+            action: FeaturesAction::Status,
+        }) => run_features_status(&launch_project_dir()),
         Some(Commands::Init { path }) => dot_agent_deck::init::run_init(&path),
         Some(Commands::Watch { interval, command }) => {
             dot_agent_deck::watch::run_watch(interval, &command)
@@ -4020,6 +4036,62 @@ fn launch_project_dir() -> std::path::PathBuf {
     dot_agent_deck::config::resolve_project_dir(&start)
 }
 
+/// `features status`: the value this command line resolves, through the same
+/// path and loader as startup, and the source that decided it.
+///
+/// A running deck can differ on a file it cannot load: it keeps the value it
+/// loaded before, while this command has none and reports the default.
+fn run_features_status(project_dir: &std::path::Path) -> ExitCode {
+    use dot_agent_deck::config::{
+        EXPERIMENTAL_ENV, FeaturesFileOutcome, describe_features_file, features_config_path,
+        load_features_file, resolve_features,
+    };
+    use dot_agent_deck::project_config::CONFIG_FILE_NAME;
+
+    let path = features_config_path(project_dir);
+    let (path_source, file_kind) = if std::env::var("DOT_AGENT_DECK_FEATURES_CONFIG").is_ok() {
+        ("DOT_AGENT_DECK_FEATURES_CONFIG override", "override target")
+    } else {
+        ("ancestor walk from the current directory", "project file")
+    };
+    let outcome = describe_features_file(&path);
+    let resolved = resolve_features(load_features_file(&path, Default::default()));
+    let value_source = if std::env::var(EXPERIMENTAL_ENV).is_ok() {
+        format!("{EXPERIMENTAL_ENV} env override")
+    } else {
+        match outcome {
+            FeaturesFileOutcome::Parsed => file_kind.to_string(),
+            FeaturesFileOutcome::NotFound => format!("default (no {CONFIG_FILE_NAME} found)"),
+            FeaturesFileOutcome::NotRegular => {
+                format!("default ({file_kind} is not a regular file)")
+            }
+            FeaturesFileOutcome::Oversized => {
+                format!("default ({file_kind} exceeds the size cap)")
+            }
+            FeaturesFileOutcome::Unreadable => {
+                format!("default ({file_kind} exists but could not be read)")
+            }
+            FeaturesFileOutcome::Malformed => format!(
+                "default ({file_kind} has malformed TOML; a running deck would keep its previous value instead)"
+            ),
+        }
+    };
+
+    println!(
+        "config path: {} ({path_source})",
+        dot_agent_deck::untrusted_text::escape_control_and_bidi(&path.display().to_string())
+    );
+    println!(
+        "config path exists: {}",
+        outcome != FeaturesFileOutcome::NotFound
+    );
+    println!(
+        "experimental: {} ({value_source})",
+        if resolved.experimental { "on" } else { "off" }
+    );
+    ExitCode::SUCCESS
+}
+
 #[tokio::main]
 async fn run_dashboard() -> ExitCode {
     init_logging_from_env();
@@ -4163,10 +4235,12 @@ async fn run_tui_session() -> ExitCode {
     // `.dot-agent-deck.toml` `[features]` (env override wins) and start the
     // live re-read watcher. The startup state is recorded via a single
     // `tracing::info!` line, which surfaces only when file logging is enabled
-    // (`DOT_AGENT_DECK_LOG`); it is never printed to the terminal. The project
-    // directory is resolved HERE, at the entry point, and passed down (issue
-    // #577) — see `launch_project_dir`.
-    dot_agent_deck::features::init_and_watch(&launch_project_dir());
+    // (`DOT_AGENT_DECK_LOG`). Warnings about the config file are printed here,
+    // before the alternate screen. The project directory is resolved HERE, at
+    // the entry point, and passed down (issue #577) — see `launch_project_dir`.
+    for warning in dot_agent_deck::features::init_and_watch(&launch_project_dir()) {
+        eprintln!("Warning: {warning}");
+    }
 
     // Install hooks/plugins for detected agents (best-effort), driven from the
     // agent registry: each spec's OWN startup install, in `ALL` order (PRD #20

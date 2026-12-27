@@ -50,6 +50,12 @@ That last point is the **residual**: a deck launched somewhere with no project a
 
 The startup log line names the file it read (below), so "which `.dot-agent-deck.toml` did this deck actually load?" is answerable from the log rather than by inference.
 
+### Checking what was read
+
+`dot-agent-deck features status` prints the config path, whether it exists, the resolved `experimental` value and the source that decided it. It works whether or not the deck is running, and reads the current directory and environment of the shell it is run in.
+
+The TUI also prints a warning before it opens when no `.dot-agent-deck.toml` was found, unless `DOT_AGENT_DECK_FEATURES_CONFIG` or `DOT_AGENT_DECK_EXPERIMENTAL` is set.
+
 ## Default and precedence
 
 | Source | Value | Result |
