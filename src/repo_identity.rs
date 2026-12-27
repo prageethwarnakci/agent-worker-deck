@@ -71,7 +71,11 @@ macro_rules! derive_repo_identity {
 
 // ─── THE SEAM ───
 // Change this one line to point a build at a different repository.
-derive_repo_identity!("vfarcic/dot-agent-deck");
+//
+// This repository's own slug, so the update check and `upgrade` follow its
+// releases. `tests/build_version.rs` fails if an upstream sync restores
+// upstream's.
+derive_repo_identity!("prageethwarnakci/agent-worker-deck");
 
 #[cfg(test)]
 mod tests {
