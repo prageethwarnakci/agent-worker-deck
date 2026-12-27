@@ -1,5 +1,5 @@
-//! Single source of truth for the upstream GitHub repository identity
-//! (issue #945).
+//! Single source of truth for the identity of the GitHub repository this
+//! build's releases come from (issue #945).
 //!
 //! The slug `vfarcic/dot-agent-deck` used to be spelled out at seven sites
 //! across `src/version.rs`, `src/remote.rs` and `src/ui.rs`: the release feed,
@@ -36,7 +36,7 @@
 /// Expand the whole repo-identity surface from one `<owner>/<repo>` literal.
 macro_rules! derive_repo_identity {
     ($slug:literal) => {
-        /// `<owner>/<repo>` of the upstream repository.
+        /// `<owner>/<repo>` of the repository this build's releases come from.
         pub const SLUG: &str = $slug;
 
         /// Canonical repository URL — what the star prompt opens in the
@@ -71,7 +71,11 @@ macro_rules! derive_repo_identity {
 
 // ─── THE SEAM ───
 // Change this one line to point a build at a different repository.
-derive_repo_identity!("vfarcic/dot-agent-deck");
+//
+// This repository's own slug, so the update check and `upgrade` follow its
+// releases. `tests/build_version.rs` fails if an upstream sync restores
+// upstream's.
+derive_repo_identity!("prageethwarnakci/agent-worker-deck");
 
 #[cfg(test)]
 mod tests {
