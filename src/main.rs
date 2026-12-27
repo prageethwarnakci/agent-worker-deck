@@ -4044,15 +4044,27 @@ fn launch_project_dir() -> std::path::PathBuf {
 fn run_features_status(project_dir: &std::path::Path) -> ExitCode {
     use dot_agent_deck::config::{
         EXPERIMENTAL_ENV, FeaturesFileOutcome, describe_features_file, features_config_path,
-        load_features_file, resolve_features,
+        features_file_is_foreign, load_features_file, resolve_features, skipped_features_config,
     };
     use dot_agent_deck::project_config::CONFIG_FILE_NAME;
 
     let path = features_config_path(project_dir);
-    let (path_source, file_kind) = if std::env::var("DOT_AGENT_DECK_FEATURES_CONFIG").is_ok() {
-        ("DOT_AGENT_DECK_FEATURES_CONFIG override", "override target")
+    let named = std::env::var("DOT_AGENT_DECK_FEATURES_CONFIG");
+    let (path_source, file_kind) = match &named {
+        Ok(_) => ("DOT_AGENT_DECK_FEATURES_CONFIG override", "override target"),
+        Err(std::env::VarError::NotUnicode(_)) => (
+            "ancestor walk from the current directory; DOT_AGENT_DECK_FEATURES_CONFIG is \
+             ignored, it is not valid UTF-8",
+            "project file",
+        ),
+        Err(std::env::VarError::NotPresent) => {
+            ("ancestor walk from the current directory", "project file")
+        }
+    };
+    let skipped = if named.is_ok() || path.is_file() {
+        None
     } else {
-        ("ancestor walk from the current directory", "project file")
+        skipped_features_config(project_dir)
     };
     let outcome = describe_features_file(&path);
     let resolved = resolve_features(load_features_file(&path, Default::default()));
@@ -4061,7 +4073,16 @@ fn run_features_status(project_dir: &std::path::Path) -> ExitCode {
     } else {
         match outcome {
             FeaturesFileOutcome::Parsed => file_kind.to_string(),
-            FeaturesFileOutcome::NotFound => format!("default (no {CONFIG_FILE_NAME} found)"),
+            FeaturesFileOutcome::NotFound => match &named {
+                Ok(p) if p.is_empty() => {
+                    "default (DOT_AGENT_DECK_FEATURES_CONFIG is empty)".to_string()
+                }
+                Ok(_) => format!("default ({file_kind} does not exist)"),
+                Err(_) if skipped.is_some() => {
+                    format!("default (the {CONFIG_FILE_NAME} found was skipped)")
+                }
+                Err(_) => format!("default (no {CONFIG_FILE_NAME} found)"),
+            },
             FeaturesFileOutcome::NotRegular => {
                 format!("default ({file_kind} is not a regular file)")
             }
@@ -4085,6 +4106,15 @@ fn run_features_status(project_dir: &std::path::Path) -> ExitCode {
         "config path exists: {}",
         outcome != FeaturesFileOutcome::NotFound
     );
+    if features_file_is_foreign(&path) {
+        println!("config file owner: another user");
+    }
+    if let Some((skipped, why)) = &skipped {
+        println!(
+            "skipped config: {} ({why})",
+            dot_agent_deck::untrusted_text::escape_control_and_bidi(&skipped.display().to_string())
+        );
+    }
     println!(
         "experimental: {} ({value_source})",
         if resolved.experimental { "on" } else { "off" }

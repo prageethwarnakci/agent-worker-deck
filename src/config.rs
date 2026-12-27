@@ -4044,6 +4044,41 @@ pub fn load_features_file(
     }
 }
 
+/// Whether the file at `path` belongs to another user. [`load_features_file`]
+/// reads it all the same, so the diagnostics say whose it is.
+pub fn features_file_is_foreign(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path)
+            .is_ok_and(|m| !config_owner_is_trusted(m.uid(), crate::platform::paths::current_uid()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// The nearest `.dot-agent-deck.toml` at or above `start` that
+/// [`resolve_project_dir`] passes over although something is there, and why.
+/// For diagnostics only: it decides nothing about which file is read.
+pub fn skipped_features_config(start: &Path) -> Option<(PathBuf, String)> {
+    start.ancestors().find_map(|dir| {
+        let path = dir.join(crate::project_config::CONFIG_FILE_NAME);
+        if config_candidate_is_trusted(&path) {
+            return None;
+        }
+        let why = match std::fs::metadata(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(err) => format!("it could not be checked: {err}"),
+            Ok(m) if !m.is_file() => "it is not a regular file".to_string(),
+            Ok(_) => "it is owned by another user".to_string(),
+        };
+        Some((path, why))
+    })
+}
+
 /// What [`load_features_file`] would find at a path, so that
 /// `features status` can say why a value was not read from the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

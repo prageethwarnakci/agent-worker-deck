@@ -54,7 +54,9 @@ The startup log line names the file it read (below), so "which `.dot-agent-deck.
 
 `dot-agent-deck features status` prints the config path, whether it exists, the resolved `experimental` value and the source that decided it. It works whether or not the deck is running, and reads the current directory and environment of the shell it is run in.
 
-The TUI also prints a warning before it opens when no `.dot-agent-deck.toml` was found, unless `DOT_AGENT_DECK_FEATURES_CONFIG` or `DOT_AGENT_DECK_EXPERIMENTAL` is set.
+It also reports a file that belongs to another user, a config that the ancestor walk skipped (with the reason), and a `DOT_AGENT_DECK_FEATURES_CONFIG` that is empty, names a missing file or is not valid UTF-8.
+
+The TUI prints a warning before it opens when no `.dot-agent-deck.toml` was found, when the one found was skipped, when the one read belongs to another user, and when `DOT_AGENT_DECK_FEATURES_CONFIG` is not valid UTF-8. It prints none when `DOT_AGENT_DECK_EXPERIMENTAL` is set. With a `DOT_AGENT_DECK_FEATURES_CONFIG` that is valid UTF-8, it warns only about another user's file.
 
 ## Default and precedence
 

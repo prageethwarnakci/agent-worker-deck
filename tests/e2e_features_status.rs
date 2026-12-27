@@ -307,3 +307,162 @@ fn status_004_override_names_override_target() {
         "expected experimental: on from the override target, got:\n{text}"
     );
 }
+
+/// A project directory holding a `.dot-agent-deck.toml` that is a symlink to a
+/// root-owned file, which is what a config owned by another user looks like
+/// without a second account. `None` when the test itself runs as that owner.
+fn dir_with_foreign_config() -> Option<tempfile::TempDir> {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = common::race_safe_tempdir();
+    let ours = std::fs::metadata(dir.path()).expect("stat tempdir").uid();
+    let theirs = std::fs::metadata("/etc/passwd")
+        .expect("stat /etc/passwd")
+        .uid();
+    if ours == theirs {
+        return None;
+    }
+    std::os::unix::fs::symlink("/etc/passwd", dir.path().join(".dot-agent-deck.toml"))
+        .expect("symlink foreign config");
+    Some(dir)
+}
+
+/// A directory below `parent`, to launch from.
+fn child_of(parent: &Path) -> std::path::PathBuf {
+    let child = parent.join("child");
+    std::fs::create_dir(&child).expect("create child dir");
+    child
+}
+
+/// Scenario: Run `features status` below a directory whose
+/// `.dot-agent-deck.toml` belongs to another user. It names the skipped file and
+/// why, and does not say that none was found.
+#[spec("features/status/005")]
+#[test]
+fn status_005_skipped_parent_config_is_named() {
+    let Some(parent) = dir_with_foreign_config() else {
+        return;
+    };
+    let text = run_features_status(&child_of(parent.path()), &[]);
+
+    let skipped = std::fs::canonicalize(parent.path())
+        .expect("canonicalize")
+        .join(".dot-agent-deck.toml");
+    assert!(
+        text.contains(&format!(
+            "skipped config: {} (it is owned by another user)",
+            skipped.display()
+        )),
+        "expected the skipped file and the reason, got:\n{text}"
+    );
+    assert!(
+        !text.contains("no .dot-agent-deck.toml found"),
+        "a file exists, so status must not say none was found, got:\n{text}"
+    );
+}
+
+/// Scenario: Run `features status` in a directory whose `.dot-agent-deck.toml`
+/// belongs to another user and is therefore read without being trusted. The
+/// output says the file is another user's.
+#[spec("features/status/006")]
+#[test]
+fn status_006_read_config_of_another_user_is_reported() {
+    let Some(dir) = dir_with_foreign_config() else {
+        return;
+    };
+    let text = run_features_status(dir.path(), &[]);
+
+    assert!(
+        text.contains("config file owner: another user"),
+        "expected the owner to be reported, got:\n{text}"
+    );
+}
+
+/// Scenario: Run `features status` with `DOT_AGENT_DECK_FEATURES_CONFIG` empty,
+/// then naming a missing file. Each is reported as such, not as a missing
+/// project config.
+#[spec("features/status/007")]
+#[test]
+fn status_007_empty_or_missing_override_is_reported() {
+    let dir = common::race_safe_tempdir();
+    let missing = dir.path().join("missing.toml");
+
+    for (value, expected) in [
+        ("", "default (DOT_AGENT_DECK_FEATURES_CONFIG is empty)"),
+        (
+            missing.to_str().expect("utf8 override path"),
+            "default (override target does not exist)",
+        ),
+    ] {
+        let text = run_features_status(dir.path(), &[("DOT_AGENT_DECK_FEATURES_CONFIG", value)]);
+        assert!(
+            text.contains(expected),
+            "expected {expected:?}, got:\n{text}"
+        );
+    }
+}
+
+/// Scenario: Run `features status` with a `DOT_AGENT_DECK_FEATURES_CONFIG` that
+/// is not UTF-8. The output says the variable is ignored.
+#[spec("features/status/008")]
+#[test]
+fn status_008_non_utf8_override_is_reported_as_ignored() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = common::race_safe_tempdir();
+    let out = Command::new(bin())
+        .args(["features", "status"])
+        .current_dir(dir.path())
+        .env_clear()
+        .env(
+            "DOT_AGENT_DECK_FEATURES_CONFIG",
+            std::ffi::OsStr::from_bytes(b"\xff.toml"),
+        )
+        .output()
+        .expect("spawn dot-agent-deck features status");
+    let text = String::from_utf8_lossy(&out.stdout);
+
+    assert!(
+        text.contains("DOT_AGENT_DECK_FEATURES_CONFIG is ignored, it is not valid UTF-8"),
+        "expected the override to be reported as ignored, got:\n{text}"
+    );
+}
+
+/// Scenario: Start the TUI below a directory whose `.dot-agent-deck.toml`
+/// belongs to another user. The warning says the file was skipped and why, and
+/// does not say that none was found.
+#[spec("features/startup-warning/004")]
+#[test]
+fn startup_warning_004_names_skipped_parent_config() {
+    let Some(parent) = dir_with_foreign_config() else {
+        return;
+    };
+    let (out, text) = run_tui_startup_isolated(&child_of(parent.path()), &[]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("skipped ") && stderr.contains(": it is owned by another user"),
+        "expected the skipped file and the reason, got:\n{text}"
+    );
+    assert!(
+        !stderr.contains("no .dot-agent-deck.toml found"),
+        "a file exists, so the warning must not say none was found, got:\n{text}"
+    );
+}
+
+/// Scenario: Start the TUI in a directory whose `.dot-agent-deck.toml` belongs
+/// to another user. The warning says so.
+#[spec("features/startup-warning/005")]
+#[test]
+fn startup_warning_005_reports_config_of_another_user() {
+    let Some(dir) = dir_with_foreign_config() else {
+        return;
+    };
+    let (out, text) = run_tui_startup_isolated(dir.path(), &[]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("is owned by another user; experimental flags are read from it"),
+        "expected the owner to be reported, got:\n{text}"
+    );
+}

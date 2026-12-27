@@ -13807,6 +13807,34 @@ These entries cover `dot-agent-deck features status`, an on-demand diagnostic th
 - **Does not assert:** the no-override cases (`features/status/001`–`003`); an override pointed at a missing/malformed/non-regular target (unit-covered via `describe_features_file` in `src/config.rs`).
 - **Platform coverage:** mac+linux.
 
+##### features/status/005 — `features status` names a parent directory's config that the walk skipped, and why.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Launched from a child directory. Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stdout has the `skipped config:` line with the path and `it is owned by another user`, and never `no .dot-agent-deck.toml found`.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/status/006 — `features status` says when the config it reads belongs to another user.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stdout has `config file owner: another user`.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/status/007 — `features status` reports an empty or missing `DOT_AGENT_DECK_FEATURES_CONFIG` target as that.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An empty tempdir is the process cwd.
+- **Agent:** none.
+- **Asserts:** stdout names the variable as empty, then the override target as nonexistent.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/status/008 — `features status` reports a non-UTF-8 `DOT_AGENT_DECK_FEATURES_CONFIG` as ignored.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An empty tempdir is the process cwd.
+- **Agent:** none.
+- **Asserts:** stdout says the variable is ignored because it is not valid UTF-8.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
 #### features/startup-warning
 
 These entries cover the startup warning on stderr when no `.dot-agent-deck.toml` is found at or above the launch directory, printed with no `DOT_AGENT_DECK_LOG` set.
@@ -13830,6 +13858,20 @@ These entries cover the startup warning on stderr when no `.dot-agent-deck.toml`
 - **Agent:** none.
 - **Asserts:** the process exits 0 and stderr contains no missing-config warning.
 - **Does not assert:** the no-override cases (`features/startup-warning/001`–`002`); an override pointed at an existing-but-unusable target (malformed TOML, non-regular, oversized — unit-covered via `describe_features_file` in `src/config.rs`, which backs the `features status` labeling for the same outcomes).
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/004 — The startup warning names a parent directory's skipped config instead of saying none exists.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Same drive as `features/startup-warning/001`, from a child directory. Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stderr says the file was skipped as owned by another user, and never `no .dot-agent-deck.toml found`.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/005 — The startup warning says when the config read belongs to another user.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Same drive as `features/startup-warning/001`. Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stderr says the file is owned by another user and that the flags are read from it.
+- **Does not assert:** the exact wording beyond the required substrings.
 - **Platform coverage:** mac+linux.
 
 ### Fleet observation (PRD #742)

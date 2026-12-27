@@ -104,34 +104,57 @@ pub fn show_desktop_fleet_view() -> bool {
 /// no-op rather than leaking a duplicate poll thread.
 static INIT: Once = Once::new();
 
-/// The startup warning for a deck that found no config file to read `[features]`
-/// from, so the flag is at its default with nothing else to say why.
+/// The startup warning about the config file `[features]` is read from: there
+/// is none, the one found was skipped, it belongs to another user, or
+/// `DOT_AGENT_DECK_FEATURES_CONFIG` is ignored because it is not UTF-8.
 ///
-/// `None` when `path` is a file, and when an env variable decides the matter:
-/// `DOT_AGENT_DECK_FEATURES_CONFIG` pointing nowhere is a different problem from
-/// nobody having written a config, and with `DOT_AGENT_DECK_EXPERIMENTAL` set
-/// the file does not decide the value. `is_file()` is also false for a
-/// non-regular file and for a failed `stat`, which the wording allows for.
-fn missing_config_warning(path: &std::path::Path, project_dir: &std::path::Path) -> Option<String> {
-    if std::env::var_os(FEATURES_CONFIG_ENV).is_some()
-        || std::env::var_os(crate::config::EXPERIMENTAL_ENV).is_some()
-        || path.is_file()
-    {
+/// `None` otherwise, and with `DOT_AGENT_DECK_EXPERIMENTAL` set, since the file
+/// does not decide the value then. An override pointing nowhere is silent too:
+/// that is a different problem from nobody having written a config.
+fn config_warning(path: &std::path::Path, project_dir: &std::path::Path) -> Option<String> {
+    if std::env::var_os(crate::config::EXPERIMENTAL_ENV).is_some() {
         return None;
     }
-    // Both paths come from the launch directory and are printed raw to the
-    // terminal, so escape control and bidi characters in them.
+    // These paths come from the launch directory or the environment and are
+    // printed raw to the terminal, so escape control and bidi characters.
     let shown = |p: &std::path::Path| {
         crate::untrusted_text::escape_control_and_bidi(&p.display().to_string())
     };
-    Some(format!(
-        "no {} found in {} or any ancestor directory (or one exists there but is not a \
-         readable regular file); experimental flags default to OFF. This run reads only {}: \
-         a config created elsewhere takes effect after a restart",
-        crate::project_config::CONFIG_FILE_NAME,
-        shown(project_dir),
-        shown(path),
-    ))
+    let foreign = crate::config::features_file_is_foreign(path).then(|| {
+        format!(
+            "{} is owned by another user; experimental flags are read from it",
+            shown(path)
+        )
+    });
+    // `var`, not `var_os`, to agree with `config::features_config_path`.
+    let ignored = match std::env::var(FEATURES_CONFIG_ENV) {
+        Ok(_) => return foreign,
+        Err(std::env::VarError::NotUnicode(_)) => Some(format!(
+            "{FEATURES_CONFIG_ENV} is not valid UTF-8 and is ignored"
+        )),
+        Err(std::env::VarError::NotPresent) => None,
+    };
+    let found = if path.is_file() {
+        foreign
+    } else {
+        let reason = match crate::config::skipped_features_config(project_dir) {
+            Some((skipped, why)) => format!("skipped {}: {why}", shown(&skipped)),
+            None => format!(
+                "no {} found in {} or any ancestor directory",
+                crate::project_config::CONFIG_FILE_NAME,
+                shown(project_dir),
+            ),
+        };
+        Some(format!(
+            "{reason}; experimental flags default to OFF. This run reads only {}: a config \
+             created elsewhere takes effect after a restart",
+            shown(path),
+        ))
+    };
+    match (ignored, found) {
+        (Some(ignored), Some(found)) => Some(format!("{ignored}; {found}")),
+        (ignored, found) => ignored.or(found),
+    }
 }
 
 /// Initialize the process-global `Features` from the `[features]` table of
@@ -169,7 +192,7 @@ pub fn init_and_watch(project_dir: &std::path::Path) -> Vec<String> {
             if resolved.experimental { "ON" } else { "OFF" },
             path.display()
         );
-        if let Some(message) = missing_config_warning(&path, project_dir) {
+        if let Some(message) = config_warning(&path, project_dir) {
             tracing::warn!("{message}");
             warnings.push(message);
         }
