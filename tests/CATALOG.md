@@ -13775,6 +13775,105 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Does not assert:** the real file-watcher / debounce mechanics (the synthetic event stands in for the watcher's apply step); env-override precedence; partial/invalid-TOML reload handling (unit-covered).
 - **Platform coverage:** mac+linux+windows.
 
+#### features/status
+
+These entries cover `dot-agent-deck features status`, an on-demand diagnostic that uses `features_config_path()`, `load_features_file()` and `resolve_features()`, the same calls startup makes.
+
+##### features/status/001 — `dot-agent-deck features status` names the env override as the winning source and reports the resolved value as ON.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An isolated tempdir with no `.dot-agent-deck.toml` in its ancestry is the process cwd; `DOT_AGENT_DECK_EXPERIMENTAL=1` is set.
+- **Agent:** none.
+- **Asserts:** stdout names `DOT_AGENT_DECK_EXPERIMENTAL env override` as the winning source and reports `experimental: on`.
+- **Does not assert:** the resolved config path's existence or naming (covered by `features/status/002`–`003`); the `DOT_AGENT_DECK_FEATURES_CONFIG` path-override axis.
+- **Platform coverage:** mac+linux.
+
+##### features/status/002 — `dot-agent-deck features status` finds a project `.dot-agent-deck.toml`, names it as the winning source, and reports the resolved value as ON.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An isolated tempdir carrying `[features] experimental = true` is the process cwd; no env override is set.
+- **Agent:** none.
+- **Asserts:** stdout reports `config path exists: true`, names `(project file)` as the winning source, and reports `experimental: on`.
+- **Does not assert:** the env-override case (`features/status/001`); the no-config-found case (`features/status/003`); the ancestor-walk mechanism itself (covered by `features/gating/004` and `tests/features.rs`).
+- **Platform coverage:** mac+linux.
+
+##### features/status/003 — `dot-agent-deck features status` reports the no-config-found default when no `.dot-agent-deck.toml` exists anywhere in the process cwd's ancestry, with no env override.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An isolated, empty tempdir with no `.dot-agent-deck.toml` in its ancestry is the process cwd; no env override is set.
+- **Agent:** none.
+- **Asserts:** stdout reports `config path exists: false`, names `default (no .dot-agent-deck.toml found)` as the source, and reports `experimental: off`.
+- **Does not assert:** the env-override or project-file cases (`features/status/001`–`002`); the `DOT_AGENT_DECK_FEATURES_CONFIG` path-override axis (`features/status/004`).
+- **Platform coverage:** mac+linux.
+
+##### features/status/004 — `dot-agent-deck features status` names `DOT_AGENT_DECK_FEATURES_CONFIG` (not the ancestor walk) as the path source and the override target (not "project file") as the value source, when the override is set to an existing file.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Two isolated tempdirs: the process cwd (no `.dot-agent-deck.toml` in its own ancestry) and a separate directory holding `override.toml` (`[features] experimental = true`), pointed at via `DOT_AGENT_DECK_FEATURES_CONFIG`.
+- **Agent:** none.
+- **Asserts:** stdout names `DOT_AGENT_DECK_FEATURES_CONFIG override` as the path source, `(override target)` — distinct from `(project file)` — as the value source, and `experimental: on`.
+- **Does not assert:** the no-override cases (`features/status/001`–`003`); an override pointed at a missing/malformed/non-regular target (unit-covered via `describe_features_file` in `src/config.rs`).
+- **Platform coverage:** mac+linux.
+
+##### features/status/005 — `features status` names a parent directory's config that the walk skipped, and why.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Launched from a child directory. Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stdout has the `skipped config:` line with the path and `it is owned by another user`, and never `no .dot-agent-deck.toml found`.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/status/006 — `features status` says when the config it reads belongs to another user.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stdout has `config file owner: another user`.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/status/007 — `features status` reports an empty or missing `DOT_AGENT_DECK_FEATURES_CONFIG` target as that.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An empty tempdir is the process cwd.
+- **Agent:** none.
+- **Asserts:** stdout names the variable as empty, then the override target as nonexistent.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/status/008 — `features status` reports a non-UTF-8 `DOT_AGENT_DECK_FEATURES_CONFIG` as ignored.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An empty tempdir is the process cwd.
+- **Agent:** none.
+- **Asserts:** stdout says the variable is ignored because it is not valid UTF-8.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+#### features/startup-warning
+
+These entries cover the startup warning on stderr when no `.dot-agent-deck.toml` is found at or above the launch directory, printed with no `DOT_AGENT_DECK_LOG` set.
+
+##### features/startup-warning/001 — The deck's TUI startup path prints a missing-config warning to stderr when no `.dot-agent-deck.toml` exists anywhere in the process cwd's ancestry, with no `DOT_AGENT_DECK_LOG` set.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive — driven through `init_and_watch` and the daemon handshake via `DOT_AGENT_DECK_EXIT_AFTER_HANDSHAKE`, mirroring `lifecycle/handshake/004`'s non-PTY drive). An isolated tempdir with no `.dot-agent-deck.toml` in its ancestry is both the process cwd and `HOME`; `DOT_AGENT_DECK_LOG` is left unset.
+- **Agent:** none.
+- **Asserts:** the process exits 0 and stderr contains the missing-config warning naming `.dot-agent-deck.toml` and `experimental flags default to OFF`.
+- **Does not assert:** the silent case when a config is present (`features/startup-warning/002`); the exact wording beyond the required substrings; the `features status` subcommand's own output (`features/status/00N`).
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/002 — The deck's TUI startup path is completely silent on stderr when a `.dot-agent-deck.toml` is present at the launch directory.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive — same `DOT_AGENT_DECK_EXIT_AFTER_HANDSHAKE` drive as `features/startup-warning/001`). An isolated tempdir carrying `[features] experimental = false` is both the process cwd and `HOME`.
+- **Agent:** none.
+- **Asserts:** the process exits 0 and stderr contains no missing-config warning.
+- **Does not assert:** the missing-config case (`features/startup-warning/001`); any behavior of the `experimental` value itself (covered elsewhere in this section); the `DOT_AGENT_DECK_FEATURES_CONFIG` override axis (`features/startup-warning/003`).
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/003 — The deck's TUI startup path is completely silent on stderr when `DOT_AGENT_DECK_FEATURES_CONFIG` is set, even to a target that does not exist, and no `.dot-agent-deck.toml` exists in the process cwd's own ancestry either.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive — same `DOT_AGENT_DECK_EXIT_AFTER_HANDSHAKE` drive as `features/startup-warning/001`–`002`). An isolated, empty tempdir with no `.dot-agent-deck.toml` in its ancestry is both the process cwd and `HOME`; `DOT_AGENT_DECK_FEATURES_CONFIG` is set to a sibling path inside that same tempdir that is never created.
+- **Agent:** none.
+- **Asserts:** the process exits 0 and stderr contains no missing-config warning.
+- **Does not assert:** the no-override cases (`features/startup-warning/001`–`002`); an override pointed at an existing-but-unusable target (malformed TOML, non-regular, oversized — unit-covered via `describe_features_file` in `src/config.rs`, which backs the `features status` labeling for the same outcomes).
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/004 — The startup warning names a parent directory's skipped config instead of saying none exists.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Same drive as `features/startup-warning/001`, from a child directory. Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stderr says the file was skipped as owned by another user, and never `no .dot-agent-deck.toml found`.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/005 — The startup warning says when the config read belongs to another user.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Same drive as `features/startup-warning/001`. Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stderr says the file is owned by another user and that the flags are read from it.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
 ### Fleet observation (PRD #742)
 
 #### fleet/observe
