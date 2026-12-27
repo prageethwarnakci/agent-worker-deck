@@ -97,9 +97,10 @@ pub(crate) fn config_write_allowed(dest: &Path) -> bool {
 
 /// Whether the deck's file logger may open `log` (issues #1791, #1796): always
 /// when containment is unarmed; in a test process only when `log` resolves
-/// inside an owned root and is not the deck's default debug log, which sits in
-/// the OS temp dir — itself a default root — and is shared by every deck on the
-/// machine that runs with `DOT_AGENT_DECK_LOG=1`.
+/// inside an owned root and is not the shared debug log that upstream builds
+/// write for `DOT_AGENT_DECK_LOG=1`, which sits in the OS temp dir — itself a
+/// default root — and is shared by every such deck on the machine. This build's
+/// own default is `deck.log` in the state directory.
 ///
 /// Why: a test run inherits `DOT_AGENT_DECK_LOG` from the shell that started
 /// it — a developer's, or the deck pane's the tests were started in — and every

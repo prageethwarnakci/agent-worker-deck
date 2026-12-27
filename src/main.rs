@@ -79,6 +79,11 @@ enum Commands {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Inspect the experimental feature flag
+    Features {
+        #[command(subcommand)]
+        action: FeaturesAction,
+    },
     /// Generate a .dot-agent-deck.toml template in the current or specified directory
     Init {
         /// Target directory (defaults to current directory)
@@ -1528,6 +1533,14 @@ enum HooksAction {
 }
 
 #[derive(Subcommand)]
+enum FeaturesAction {
+    /// Print the `.dot-agent-deck.toml` the flag is read from, whether it
+    /// exists, the `experimental` value and which source decided it. Works
+    /// whether or not the deck is running
+    Status,
+}
+
+#[derive(Subcommand)]
 enum ConfigAction {
     /// Get a configuration value
     Get {
@@ -2863,6 +2876,9 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         },
+        Some(Commands::Features {
+            action: FeaturesAction::Status,
+        }) => run_features_status(&launch_project_dir()),
         Some(Commands::Init { path }) => dot_agent_deck::init::run_init(&path),
         Some(Commands::Watch { interval, command }) => {
             dot_agent_deck::watch::run_watch(interval, &command)
@@ -4025,6 +4041,92 @@ fn launch_project_dir() -> std::path::PathBuf {
     dot_agent_deck::config::resolve_project_dir(&start)
 }
 
+/// `features status`: the value this command line resolves, through the same
+/// path and loader as startup, and the source that decided it.
+///
+/// A running deck can differ on a file it cannot load: it keeps the value it
+/// loaded before, while this command has none and reports the default.
+fn run_features_status(project_dir: &std::path::Path) -> ExitCode {
+    use dot_agent_deck::config::{
+        EXPERIMENTAL_ENV, FeaturesFileOutcome, describe_features_file, features_config_path,
+        features_file_is_foreign, load_features_file, resolve_features, skipped_features_config,
+    };
+    use dot_agent_deck::project_config::CONFIG_FILE_NAME;
+
+    let path = features_config_path(project_dir);
+    let named = std::env::var("DOT_AGENT_DECK_FEATURES_CONFIG");
+    let (path_source, file_kind) = match &named {
+        Ok(_) => ("DOT_AGENT_DECK_FEATURES_CONFIG override", "override target"),
+        Err(std::env::VarError::NotUnicode(_)) => (
+            "ancestor walk from the current directory; DOT_AGENT_DECK_FEATURES_CONFIG is \
+             ignored, it is not valid UTF-8",
+            "project file",
+        ),
+        Err(std::env::VarError::NotPresent) => {
+            ("ancestor walk from the current directory", "project file")
+        }
+    };
+    let skipped = if named.is_ok() || path.is_file() {
+        None
+    } else {
+        skipped_features_config(project_dir)
+    };
+    let outcome = describe_features_file(&path);
+    let resolved = resolve_features(load_features_file(&path, Default::default()));
+    let value_source = if std::env::var(EXPERIMENTAL_ENV).is_ok() {
+        format!("{EXPERIMENTAL_ENV} env override")
+    } else {
+        match outcome {
+            FeaturesFileOutcome::Parsed => file_kind.to_string(),
+            FeaturesFileOutcome::NotFound => match &named {
+                Ok(p) if p.is_empty() => {
+                    "default (DOT_AGENT_DECK_FEATURES_CONFIG is empty)".to_string()
+                }
+                Ok(_) => format!("default ({file_kind} does not exist)"),
+                Err(_) if skipped.is_some() => {
+                    format!("default (the {CONFIG_FILE_NAME} found was skipped)")
+                }
+                Err(_) => format!("default (no {CONFIG_FILE_NAME} found)"),
+            },
+            FeaturesFileOutcome::NotRegular => {
+                format!("default ({file_kind} is not a regular file)")
+            }
+            FeaturesFileOutcome::Oversized => {
+                format!("default ({file_kind} exceeds the size cap)")
+            }
+            FeaturesFileOutcome::Unreadable => {
+                format!("default ({file_kind} exists but could not be read)")
+            }
+            FeaturesFileOutcome::Malformed => format!(
+                "default ({file_kind} has malformed TOML; a running deck would keep its previous value instead)"
+            ),
+        }
+    };
+
+    println!(
+        "config path: {} ({path_source})",
+        dot_agent_deck::untrusted_text::escape_control_and_bidi(&path.display().to_string())
+    );
+    println!(
+        "config path exists: {}",
+        outcome != FeaturesFileOutcome::NotFound
+    );
+    if features_file_is_foreign(&path) {
+        println!("config file owner: another user");
+    }
+    if let Some((skipped, why)) = &skipped {
+        println!(
+            "skipped config: {} ({why})",
+            dot_agent_deck::untrusted_text::escape_control_and_bidi(&skipped.display().to_string())
+        );
+    }
+    println!(
+        "experimental: {} ({value_source})",
+        if resolved.experimental { "on" } else { "off" }
+    );
+    ExitCode::SUCCESS
+}
+
 #[tokio::main]
 async fn run_dashboard() -> ExitCode {
     init_logging_from_env();
@@ -4051,14 +4153,12 @@ fn init_logging_from_env() {
     let file = std::env::var("DOT_AGENT_DECK_LOG")
         .ok()
         .and_then(|log_val| {
-            // Issue #1135: the default is resolved per platform, not spelled as a
-            // Unix literal. `/tmp/...` is rooted but driveless on Windows, so it
-            // resolved against the current drive as `\tmp\dot-agent-deck.log` —
-            // a directory that usually does not exist, and the open below creates
-            // the file but never its parent, so the subscriber was never installed
-            // and nothing was logged. An explicit value is still used verbatim.
-            let log_path = if log_val.is_empty() || log_val == "1" {
-                dot_agent_deck::platform::paths::default_debug_log_path()
+            // The default is `deck.log` in the owner-only state directory, never
+            // a predictable name in a world-writable `/tmp`. An explicit value
+            // is still used verbatim.
+            let is_default = log_val.is_empty() || log_val == "1";
+            let log_path = if is_default {
+                dot_agent_deck::platform::paths::state_debug_log_path()
             } else {
                 std::path::PathBuf::from(log_val)
             };
@@ -4067,11 +4167,29 @@ fn init_logging_from_env() {
             if !dot_agent_deck::config_write_guard::log_write_allowed(&log_path) {
                 return None;
             }
-            match std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
+            // Made after the check above, so a refused test process creates
+            // nothing.
+            if is_default
+                && let Some(dir) = log_path.parent()
+                && let Err(e) = dot_agent_deck::platform::fsperm::ensure_owner_only_dir(dir)
             {
+                eprintln!(
+                    "Warning: failed to create the state directory {}: {e}",
+                    dir.display()
+                );
+                return None;
+            }
+            // The default log gets the hardening `daemon.log` has; an explicit
+            // path is the user's own choice and stays on the plain open.
+            let opened = if is_default {
+                open_deck_log_file(&log_path)
+            } else {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path)
+            };
+            match opened {
                 Ok(log_file) => Some(
                     tracing_subscriber::fmt::layer()
                         .with_writer(log_file)
@@ -4094,6 +4212,41 @@ fn init_logging_from_env() {
         return;
     }
     tracing_subscriber::registry().with(file).with(otlp).init();
+}
+
+/// Opens the default `deck.log` with the same symlink/mode hardening
+/// `daemon.log` already has (`platform/detach/unix.rs`): `O_NOFOLLOW` +
+/// mode `0o600`, refusing rather than following a pre-planted symlink at the
+/// exact log path. Applies only to the default `state_dir()`-derived path —
+/// `init_logging_from_env`'s explicit `DOT_AGENT_DECK_LOG=<path>` branch is
+/// user-specified and stays on the unhardened open, matching how the rest of
+/// this fix draws that line.
+#[cfg(unix)]
+fn open_deck_log_file(log_path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(log_path)
+    {
+        Ok(f) => Ok(f),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Err(std::io::Error::other(format!(
+            "log path {} is a symlink — refusing to follow (someone may have planted it to redirect log output)",
+            log_path.display()
+        ))),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(unix))]
+fn open_deck_log_file(log_path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
 }
 
 /// Prepare the endpoint directory, then lazy-spawn a daemon at `endpoint` if
@@ -4168,10 +4321,12 @@ async fn run_tui_session() -> ExitCode {
     // `.dot-agent-deck.toml` `[features]` (env override wins) and start the
     // live re-read watcher. The startup state is recorded via a single
     // `tracing::info!` line, which surfaces only when file logging is enabled
-    // (`DOT_AGENT_DECK_LOG`); it is never printed to the terminal. The project
-    // directory is resolved HERE, at the entry point, and passed down (issue
-    // #577) — see `launch_project_dir`.
-    dot_agent_deck::features::init_and_watch(&launch_project_dir());
+    // (`DOT_AGENT_DECK_LOG`). Warnings about the config file are printed here,
+    // before the alternate screen. The project directory is resolved HERE, at
+    // the entry point, and passed down (issue #577) — see `launch_project_dir`.
+    for warning in dot_agent_deck::features::init_and_watch(&launch_project_dir()) {
+        eprintln!("Warning: {warning}");
+    }
 
     // Install hooks/plugins for detected agents (best-effort), driven from the
     // agent registry: each spec's OWN startup install, in `ALL` order (PRD #20
@@ -7525,6 +7680,64 @@ mod tests {
                  must be treated as unverifiable, not as success: {line}"
             );
         }
+    }
+
+    // --- issue #467 F1: `open_deck_log_file`'s symlink refusal + file mode ---
+
+    /// Scenario: pre-create the log path as a symlink to another file, call
+    /// `open_deck_log_file` directly against it, and confirm it returns an
+    /// error — the `O_NOFOLLOW`/`ELOOP` refusal — instead of silently
+    /// opening and writing through the symlink.
+    #[test]
+    #[cfg(unix)]
+    fn open_deck_log_file_refuses_a_preexisting_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("elsewhere.log");
+        std::fs::write(&target, b"not the deck log\n").expect("write symlink target");
+        let log_path = dir.path().join("deck.log");
+        std::os::unix::fs::symlink(&target, &log_path).expect("create symlink");
+
+        let err = open_deck_log_file(&log_path)
+            .expect_err("a pre-planted symlink at the log path must be refused, not followed");
+        assert!(
+            err.to_string().contains("symlink"),
+            "the refusal error should name the symlink as the cause: {err}"
+        );
+
+        // Refusing means never opening through the symlink at all, not
+        // opening-then-erroring — the target must be untouched.
+        let target_contents =
+            std::fs::read_to_string(&target).expect("symlink target must still be readable");
+        assert_eq!(
+            target_contents, "not the deck log\n",
+            "the symlink target must not have been truncated or appended to"
+        );
+    }
+
+    /// Scenario: call `open_deck_log_file` against a fresh, non-symlinked
+    /// path and confirm the file it creates is mode `0o600` — the
+    /// file-mode half `lifecycle/log-path/001` doesn't cover, since that
+    /// e2e test only asserts the parent directory's mode (`0o700`).
+    #[test]
+    #[cfg(unix)]
+    fn open_deck_log_file_creates_a_fresh_file_at_mode_0o600() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("deck.log");
+
+        let file =
+            open_deck_log_file(&log_path).expect("a fresh, non-symlinked path must open cleanly");
+        drop(file);
+
+        let mode = std::fs::metadata(&log_path)
+            .expect("the log file must exist after a successful open")
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "expected the log file to be created owner-only (mode 0o600), got {mode:#o}"
+        );
     }
 
     /// Issue #1383: `ack` exits 0 whatever happens, and says on stderr — never

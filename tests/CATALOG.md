@@ -6119,6 +6119,169 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 ### Hook delivery
 
+#### hooks/bound
+
+##### hooks/bound/001 — A hook.log line holds the fixed keys in the fixed order, with `-` for a stage not reached and `slow=1` from 2 s (issue #874).
+- **Layer:** L1 unit (src/hook_log.rs).
+- **Agent:** none.
+- **Asserts:** the exact line for a sent run and for a run the watchdog cut (`outcome=watchdog stage=write ... slow=1`), millisecond UTC time, and `connect_failed:<io kind>` for a failed connect.
+- **Does not assert:** that the hook calls the writer (`hooks/bound/011` to `015` run the real binary).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/002 — A hook.log line is one line of at most 512 bytes whatever the names or timings are (issue #874).
+- **Layer:** L1 unit (src/hook_log.rs).
+- **Agent:** none.
+- **Asserts:** names of 10,000 characters with spaces, newlines and non-ASCII text give one newline-ended line of at most 512 bytes; `agent`, `event` and `tool` are cut to 64 bytes of `[A-Za-z0-9_.:-]` with no space; an over-long text is cut and still ends with one newline.
+- **Does not assert:** the line of a real hook run.
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/003 — Command text, prompt and the other payload fields cannot reach hook.log (issue #874).
+- **Layer:** L1 unit (src/hook_log.rs).
+- **Agent:** none.
+- **Asserts:** a payload carrying a marker in the Bash command, description, prompt, turn reply, working directory, session id and transcript path gives a line and a file without the marker, because the log takes only `hook_event_name` and `tool_name` from it; a missing or non-string name is `-`.
+- **Does not assert:** that the hook feeds the writer only through `payload_labels` (`hooks/bound/011` to `015` check the real binary's file).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/004 — hook.log rotates to one `hook.log.1` at 1 MiB and is created owner-only (issue #874).
+- **Layer:** L1 unit (src/hook_log.rs).
+- **Agent:** none.
+- **Asserts:** a file one byte under the cap takes the next line without rotating; at the cap the file moves to `hook.log.1` and a fresh `hook.log` holds only the new line; a second rotation replaces the old `.1`; a created file has mode 0600 on Unix.
+- **Does not assert:** two hooks rotating at the same instant, where up to 1 MiB of old lines may be lost.
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/005 — hook.log is in the state directory, and an unusable destination is swallowed (issue #874).
+- **Layer:** L1 unit (src/hook_log.rs).
+- **Agent:** none.
+- **Asserts:** the path is `hook.log` in the state directory; a missing directory, a parent that is a regular file and a symlink at the path write nothing, panic nowhere, and leave the symlink's target unwritten.
+- **Does not assert:** the state directory's creation, or the test-process write guard (`config_write_guard` tests).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/006 — The status-hook budgets are 2 s, 3 s and 8 s, and a test override can only shorten one (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** the three defaults; a shorter millisecond override takes effect for its own budget only; a longer, zero, negative, empty or non-numeric override leaves the default.
+- **Does not assert:** the hook's behaviour when a budget runs out (`hooks/bound/011` to `013`).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/007 — The status-hook watchdog fires its action once at the budget, and the log claim stops a normal finish and the watchdog from both finishing the run (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** a watchdog armed with a short budget calls its action once with the stage the run was in and `won` true, and the main path then finds the claim taken; a watchdog armed after the main path took the claim still fires but with `won` false; the cancel of a watchdog that fired reports it.
+- **Does not assert:** the process exit or the `hook.log` line the production action writes (`hooks/bound/013` runs the real binary).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/008 — A run that finishes normally cancels its watchdog at once and the watchdog's action never runs (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** the cancel of a watchdog armed with a 30 s budget returns in well under that, reports it had not fired, never runs the action, and leaves the log claim free for the run's own line.
+- **Does not assert:** that a held `PermissionRequest` arms no watchdog (`hooks/bound/015`).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/009 — A payload that is already whole JSON when the stdin deadline passes is kept (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** a reader that sends a whole object and never ends times out holding exactly those bytes, which parse as one object; a reader that ends inside the deadline gives its payload as complete; a payload over the cap is rejected.
+- **Does not assert:** the deadline of the real stdin (`hooks/bound/011`).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/010 — Half a payload at the stdin deadline times out and is not kept (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** a reader that sends half an object and never ends times out holding bytes that are not one whole JSON object, and a stdin that sends nothing times out with no bytes.
+- **Does not assert:** the exit code or the `hook.log` line of the real hook (`hooks/bound/011`).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/011 — A status-only Claude Code hook whose stdin never closes ends with exit 0 at its stdin deadline and logs `outcome=stdin_timeout` (issue #874).
+- **Layer:** L2 subprocess (the built `dot-agent-deck hook --agent claude-code` run with the budget overrides; no PTY, no agent, no daemon).
+- **Agent:** none; the child's stdin is held open and nothing is written to it.
+- **Asserts:** exit code 0 (never 2) in under 2.5 s, with the test's own 20 s guard that kills a hung hook; a single `hook.log` line next to the `DOT_AGENT_DECK_LOG` path with `outcome=stdin_timeout`, `exit=0` and no command text.
+- **Does not assert:** the exact stdin deadline, or what a payload that arrives before the deadline does (`hooks/bound/014`).
+- **Platform coverage:** mac+linux.
+
+##### hooks/bound/012 — A daemon that accepts the connection and never reads cannot hold a status-only hook; the hook exits 0 and logs `write_failed` (issue #874).
+- **Layer:** L2 subprocess (the built hook binary against a fake daemon on a temp Unix socket).
+- **Agent:** none; a `PreToolUse` Bash payload whose command is 1 MiB, so every socket buffer fills.
+- **Asserts:** exit code 0 in under 2.5 s with the 20 s guard; one `hook.log` line with `outcome=write_failed:<io kind>` and `exit=0`; the command's marker text is not in `hook.log`.
+- **Does not assert:** which I/O error kind the platform reports, or the connect-stage bound (a full accept queue is covered by a unit test on Linux only).
+- **Platform coverage:** mac+linux.
+
+##### hooks/bound/013 — A daemon that reads slowly but steadily is cut by the overall watchdog, not by the per-write idle timeout (issue #874).
+- **Layer:** L2 subprocess (the built hook binary against a fake daemon on a temp Unix socket).
+- **Agent:** none; a 1 MiB `PreToolUse` Bash payload; the daemon reads 64 KiB every 200 ms, inside an idle timeout set to 1.2 s.
+- **Asserts:** exit code 0 in under 2.5 s with the 20 s guard; one `hook.log` line with `outcome=watchdog stage=write` and `exit=0`; no command text in `hook.log`.
+- **Does not assert:** the exact watchdog instant, or an 8 s production budget (the test shortens it with `DOT_AGENT_DECK_HOOK_BUDGET_MS`).
+- **Platform coverage:** mac+linux.
+
+##### hooks/bound/014 — A live daemon receives the status event unchanged and the hook exits 0 with `outcome=sent` (issue #874).
+- **Layer:** L2 subprocess (the built hook binary against a fake daemon that reads the line).
+- **Agent:** none; a `PreToolUse` Bash payload.
+- **Asserts:** one connection carrying one event line with `event_type` `tool_start`, the tool name, the tool use id and the `bash_command` metadata equal to the payload's; exit code 0; one `hook.log` line with `outcome=sent` and no command text.
+- **Does not assert:** other event types, or the daemon's handling of the event.
+- **Platform coverage:** mac+linux.
+
+##### hooks/bound/015 — A `PermissionRequest` that the hook holds is not cut by the status-hook watchdog (issue #874).
+- **Layer:** L2 subprocess (the built hook binary against a fake daemon that closes the connection after 800 ms without a reply).
+- **Agent:** none; the captured Claude Code `PermissionRequest` payload for a Bash command, with the watchdog budget shortened to 200 ms.
+- **Asserts:** exit code 0 after at least 800 ms, so the 200 ms watchdog did not fire; one `hook.log` line with `class=gated` and `outcome=passthrough`, and no `watchdog` in it.
+- **Does not assert:** the answer path of a held question (`tests/agent_questions.rs`), or the hold's own deadline.
+- **Platform coverage:** mac+linux.
+
+##### hooks/bound/016 — A status-only hook that is still building its event at the budget is cut by the watchdog, not left to the agent's timeout (issue #874).
+- **Layer:** L2 subprocess (the built hook binary; no daemon).
+- **Agent:** none; a Claude Code `StopFailure` with `error=rate_limit` whose transcript is a regular `.jsonl` file with no API-error record, so the hook re-reads it three times 100 ms apart while it builds the event; the watchdog budget is shortened to 150 ms.
+- **Asserts:** exit code 0 in under 2.5 s with the 20 s guard; one `hook.log` line with `event=StopFailure`, `outcome=watchdog`, `stage=build` and `exit=0`.
+- **Does not assert:** a transcript on a stalled filesystem (a named pipe cannot stand in: the transcript read opens it non-blocking and refuses anything but a regular file); the exact watchdog instant.
+- **Platform coverage:** mac+linux.
+
+##### hooks/bound/017 — A hook.log write that never finishes cannot hold the hook's exit: the bounded write gives up at its wait (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** a write that blocks until released is given up after the wait and the call reports it did not finish, in far less than the time the write would take; a write that finishes inside the wait is reported finished and has run.
+- **Does not assert:** the real filesystem path of `hook.log` (`hooks/bound/001` to `005`) or the process exit.
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/018 — A watchdog that fires while its hook.log write is stuck still ends the run within the log wait (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** a watchdog that won the log claim and whose write never finishes still calls its exit within seconds; a watchdog that lost the claim exits without calling its write at all.
+- **Does not assert:** the real `process::exit` or the production line (`hooks/bound/013` and `hooks/bound/016` run the real binary).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/019 — At the stdin deadline only a part payload that names a status-only event is given up (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** a part payload of a `PermissionRequest`, `Stop`, `UserPromptSubmit` or `SessionStart`, one that has not named its event yet, and one that only quotes a status name inside another value are read to the end; a part payload of each of the nine status events is given up, also when its name arrives after the deadline.
+- **Does not assert:** the real binary (`hooks/bound/022`).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/020 — The status-only hook events are exactly nine, for Claude Code only (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** the exact list; `Stop`, `SessionStart`, `UserPromptSubmit`, `PermissionRequest` and the other agents are not status-only.
+- **Does not assert:** what a status-only run does (`hooks/bound/011` to `016`).
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/021 — A disarmed status-hook watchdog never fires (issue #874).
+- **Layer:** L1 unit (src/hook.rs).
+- **Agent:** none.
+- **Asserts:** disarming takes the watchdog away, its action never runs past the budget, the log claim stays free, and a second disarm does nothing.
+- **Does not assert:** which runs disarm; none of the nine status events announces or holds today.
+- **Platform coverage:** mac+linux+windows.
+
+##### hooks/bound/022 — A `PermissionRequest` or `Stop` payload still arriving at the stdin deadline is waited for (issue #874).
+- **Layer:** L2 subprocess (the built hook binary against a fake daemon on a temp Unix socket).
+- **Agent:** none; each payload is written in two parts, the second 900 ms after the first, past the 300 ms stdin deadline.
+- **Asserts:** exit code 0; the daemon receives the event; one `hook.log` line with the event name and no `stdin_timeout`.
+- **Does not assert:** `UserPromptSubmit` and `SessionStart` (`hooks/bound/019`).
+- **Platform coverage:** mac+linux.
+
+##### hooks/bound/023 — hook.log stays in the state directory when `DOT_AGENT_DECK_LOG` names another directory (issue #874).
+- **Layer:** L2 subprocess (the built hook binary; no daemon).
+- **Agent:** none; a `PreToolUse` Bash payload.
+- **Asserts:** exit code 0; `hook.log` in the state directory and none beside the named log file.
+- **Does not assert:** where `deck.log` itself goes.
+- **Platform coverage:** mac+linux.
+
 #### hooks/delivery
 
 ##### hooks/delivery/001 — A Claude Code `SessionStart` hook arriving at the daemon's hook socket creates a session entry on the dashboard.
@@ -6647,6 +6810,16 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Platform coverage:** portable.
 
 ### Pane / agent lifecycle
+
+#### lifecycle/log-path
+
+##### lifecycle/log-path/001 — With file logging enabled and no override path, the log lands under the per-user state dir (created owner-only) instead of the hardcoded, predictable `/tmp/dot-agent-deck.log` (issue #467).
+- **Layer:** L2 (real `daemon serve` subprocess spawn; no PTY — driven through attach-socket readiness, the same non-PTY drive as `lifecycle/sigterm/001`).
+- **Agent:** none (a bare `daemon serve` with idle shutdown disabled).
+- **Asserts:** with `DOT_AGENT_DECK_LOG=1` and `DOT_AGENT_DECK_STATE_DIR` pointed at a fresh, not-yet-created directory, once the daemon has bound its attach socket the log file exists at `<state_dir>/deck.log` with tracing output, `<state_dir>` itself was created at mode `0o700` (owner-only) — mirroring `daemon_attach.rs`'s `ensure_owner_only_dir` call ahead of `daemon.log` — and the `deck.log` file itself was created at mode `0o600` (owner-only), pinning that `init_logging_from_env` actually reaches `open_deck_log_file` on the default branch rather than the plain unhardened open it replaced.
+- **Does not assert:** the exact log content beyond the presence of startup output; behavior when `DOT_AGENT_DECK_LOG` names an explicit override path (unchanged by this fix — only the empty/`"1"` default branch is affected); Windows ACL semantics; symlink refusal, and the file mode check's own correctness in isolation — those deeper properties of `open_deck_log_file`'s hardening are covered by the two unit tests directly against the helper (`open_deck_log_file_refuses_a_preexisting_symlink`, `open_deck_log_file_creates_a_fresh_file_at_mode_0o600` in `src/main.rs`); this entry's mode check exists only to prove the production call site actually reaches that helper end-to-end.
+- **Regression origin:** `init_logging_from_env` resolved the empty/`"1"` default to the hardcoded `/tmp/dot-agent-deck.log`, opened with `create(true).append(true)` and no symlink protection — a predictable path in a world-writable directory (CWE-59/377).
+- **Platform coverage:** linux+mac (Unix-only permission check; the test itself is `#[cfg(unix)]`-gated).
 
 #### lifecycle/start
 
@@ -13783,6 +13956,105 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Asserts:** starting from a shared `Features` value (M1.2's per-process `Arc<RwLock<Features>>`) with `experimental = false`, the wrapper `features::show_experimental_footer()` reports hidden and the rendered footer is absent; after a synthetic `.dot-agent-deck.toml` change flips `experimental -> true` (modeled via `features::set_for_test(..)`), the wrapper re-evaluates to visible and the next render shows the `experimental: on` footer — with no process restart.
 - **Does not assert:** the real file-watcher / debounce mechanics (the synthetic event stands in for the watcher's apply step); env-override precedence; partial/invalid-TOML reload handling (unit-covered).
 - **Platform coverage:** mac+linux+windows.
+
+#### features/status
+
+These entries cover `dot-agent-deck features status`, an on-demand diagnostic that uses `features_config_path()`, `load_features_file()` and `resolve_features()`, the same calls startup makes.
+
+##### features/status/001 — `dot-agent-deck features status` names the env override as the winning source and reports the resolved value as ON.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An isolated tempdir with no `.dot-agent-deck.toml` in its ancestry is the process cwd; `DOT_AGENT_DECK_EXPERIMENTAL=1` is set.
+- **Agent:** none.
+- **Asserts:** stdout names `DOT_AGENT_DECK_EXPERIMENTAL env override` as the winning source and reports `experimental: on`.
+- **Does not assert:** the resolved config path's existence or naming (covered by `features/status/002`–`003`); the `DOT_AGENT_DECK_FEATURES_CONFIG` path-override axis.
+- **Platform coverage:** mac+linux.
+
+##### features/status/002 — `dot-agent-deck features status` finds a project `.dot-agent-deck.toml`, names it as the winning source, and reports the resolved value as ON.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An isolated tempdir carrying `[features] experimental = true` is the process cwd; no env override is set.
+- **Agent:** none.
+- **Asserts:** stdout reports `config path exists: true`, names `(project file)` as the winning source, and reports `experimental: on`.
+- **Does not assert:** the env-override case (`features/status/001`); the no-config-found case (`features/status/003`); the ancestor-walk mechanism itself (covered by `features/gating/004` and `tests/features.rs`).
+- **Platform coverage:** mac+linux.
+
+##### features/status/003 — `dot-agent-deck features status` reports the no-config-found default when no `.dot-agent-deck.toml` exists anywhere in the process cwd's ancestry, with no env override.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An isolated, empty tempdir with no `.dot-agent-deck.toml` in its ancestry is the process cwd; no env override is set.
+- **Agent:** none.
+- **Asserts:** stdout reports `config path exists: false`, names `default (no .dot-agent-deck.toml found)` as the source, and reports `experimental: off`.
+- **Does not assert:** the env-override or project-file cases (`features/status/001`–`002`); the `DOT_AGENT_DECK_FEATURES_CONFIG` path-override axis (`features/status/004`).
+- **Platform coverage:** mac+linux.
+
+##### features/status/004 — `dot-agent-deck features status` names `DOT_AGENT_DECK_FEATURES_CONFIG` (not the ancestor walk) as the path source and the override target (not "project file") as the value source, when the override is set to an existing file.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Two isolated tempdirs: the process cwd (no `.dot-agent-deck.toml` in its own ancestry) and a separate directory holding `override.toml` (`[features] experimental = true`), pointed at via `DOT_AGENT_DECK_FEATURES_CONFIG`.
+- **Agent:** none.
+- **Asserts:** stdout names `DOT_AGENT_DECK_FEATURES_CONFIG override` as the path source, `(override target)` — distinct from `(project file)` — as the value source, and `experimental: on`.
+- **Does not assert:** the no-override cases (`features/status/001`–`003`); an override pointed at a missing/malformed/non-regular target (unit-covered via `describe_features_file` in `src/config.rs`).
+- **Platform coverage:** mac+linux.
+
+##### features/status/005 — `features status` names a parent directory's config that the walk skipped, and why.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Launched from a child directory. Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stdout has the `skipped config:` line with the path and `it is owned by another user`, and never `no .dot-agent-deck.toml found`.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/status/006 — `features status` says when the config it reads belongs to another user.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stdout has `config file owner: another user`.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/status/007 — `features status` reports an empty or missing `DOT_AGENT_DECK_FEATURES_CONFIG` target as that.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An empty tempdir is the process cwd.
+- **Agent:** none.
+- **Asserts:** stdout names the variable as empty, then the override target as nonexistent.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/status/008 — `features status` reports a non-UTF-8 `DOT_AGENT_DECK_FEATURES_CONFIG` as ignored.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). An empty tempdir is the process cwd.
+- **Agent:** none.
+- **Asserts:** stdout says the variable is ignored because it is not valid UTF-8.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+#### features/startup-warning
+
+These entries cover the startup warning on stderr when no `.dot-agent-deck.toml` is found at or above the launch directory, printed with no `DOT_AGENT_DECK_LOG` set.
+
+##### features/startup-warning/001 — The deck's TUI startup path prints a missing-config warning to stderr when no `.dot-agent-deck.toml` exists anywhere in the process cwd's ancestry, with no `DOT_AGENT_DECK_LOG` set.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive — driven through `init_and_watch` and the daemon handshake via `DOT_AGENT_DECK_EXIT_AFTER_HANDSHAKE`, mirroring `lifecycle/handshake/004`'s non-PTY drive). An isolated tempdir with no `.dot-agent-deck.toml` in its ancestry is both the process cwd and `HOME`; `DOT_AGENT_DECK_LOG` is left unset.
+- **Agent:** none.
+- **Asserts:** the process exits 0 and stderr contains the missing-config warning naming `.dot-agent-deck.toml` and `experimental flags default to OFF`.
+- **Does not assert:** the silent case when a config is present (`features/startup-warning/002`); the exact wording beyond the required substrings; the `features status` subcommand's own output (`features/status/00N`).
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/002 — The deck's TUI startup path is completely silent on stderr when a `.dot-agent-deck.toml` is present at the launch directory.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive — same `DOT_AGENT_DECK_EXIT_AFTER_HANDSHAKE` drive as `features/startup-warning/001`). An isolated tempdir carrying `[features] experimental = false` is both the process cwd and `HOME`.
+- **Agent:** none.
+- **Asserts:** the process exits 0 and stderr contains no missing-config warning.
+- **Does not assert:** the missing-config case (`features/startup-warning/001`); any behavior of the `experimental` value itself (covered elsewhere in this section); the `DOT_AGENT_DECK_FEATURES_CONFIG` override axis (`features/startup-warning/003`).
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/003 — The deck's TUI startup path is completely silent on stderr when `DOT_AGENT_DECK_FEATURES_CONFIG` is set, even to a target that does not exist, and no `.dot-agent-deck.toml` exists in the process cwd's own ancestry either.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive — same `DOT_AGENT_DECK_EXIT_AFTER_HANDSHAKE` drive as `features/startup-warning/001`–`002`). An isolated, empty tempdir with no `.dot-agent-deck.toml` in its ancestry is both the process cwd and `HOME`; `DOT_AGENT_DECK_FEATURES_CONFIG` is set to a sibling path inside that same tempdir that is never created.
+- **Agent:** none.
+- **Asserts:** the process exits 0 and stderr contains no missing-config warning.
+- **Does not assert:** the no-override cases (`features/startup-warning/001`–`002`); an override pointed at an existing-but-unusable target (malformed TOML, non-regular, oversized — unit-covered via `describe_features_file` in `src/config.rs`, which backs the `features status` labeling for the same outcomes).
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/004 — The startup warning names a parent directory's skipped config instead of saying none exists.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Same drive as `features/startup-warning/001`, from a child directory. Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stderr says the file was skipped as owned by another user, and never `no .dot-agent-deck.toml found`.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
+
+##### features/startup-warning/005 — The startup warning says when the config read belongs to another user.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Same drive as `features/startup-warning/001`. Another user's file is a symlink to the root-owned `/etc/passwd`; the test returns early when run as that owner.
+- **Agent:** none.
+- **Asserts:** stderr says the file is owned by another user and that the flags are read from it.
+- **Does not assert:** the exact wording beyond the required substrings.
+- **Platform coverage:** mac+linux.
 
 ### Fleet observation (PRD #742)
 
