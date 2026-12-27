@@ -644,6 +644,9 @@ fn fill(text: &str, dir: &str, roles: &str) -> String {
         if let Some(after) = tail.strip_prefix("{dir}") {
             out.push_str(dir);
             rest = after;
+        } else if let Some(after) = tail.strip_prefix("{bin}") {
+            out.push_str(&crate::platform::paths::binary_name());
+            rest = after;
         } else if let Some(after) = tail.strip_prefix("{roles}") {
             out.push_str(roles);
             rest = after;
@@ -901,6 +904,7 @@ mod tests {
             CONFIG_GEN_PROMPT_TEMPLATE
                 .replace("{dir}", cwd)
                 .replace("{roles}", &render_roles_section(role_library()))
+                .replace("{bin}", &crate::platform::paths::binary_name())
         );
         let path = directory.path().join(".dot-agent-deck.toml");
         std::fs::create_dir(&path).unwrap();
@@ -1020,6 +1024,7 @@ mod tests {
             CONFIG_GEN_PROMPT_TEMPLATE
                 .replace("{dir}", dir)
                 .replace("{roles}", &render_roles_section(role_library()))
+                .replace("{bin}", &crate::platform::paths::binary_name())
         );
     }
 
@@ -1766,7 +1771,8 @@ mod tests {
             config_gen_prompt_for(dir, &ExistingConfig::Absent),
             CONFIG_GEN_PROMPT_TEMPLATE
                 .replace("{dir}", dir)
-                .replace("{roles}", &render_roles_section(role_library())),
+                .replace("{roles}", &render_roles_section(role_library()))
+                .replace("{bin}", &crate::platform::paths::binary_name()),
             "the Absent request is today's, byte for byte"
         );
     }

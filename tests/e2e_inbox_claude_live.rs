@@ -2502,14 +2502,14 @@ fn claude_049_live_hooks_refreshed_after_an_upgrade_deliver() {
     skip_unless!(common::check_claude_available());
     let claude = Claude::new();
     let home = claude.deck.home_dir().to_path_buf();
-    let installed = home.join(".local/bin/dot-agent-deck");
+    let installed = home.join(".local/bin/agent-worker-deck");
     assert!(
         installed.exists(),
         "the harness seeds the deck's durable copy"
     );
 
     // A pre-0.47 install: the status hooks run another copy, with no waiter.
-    let old = home.join("old-deck/dot-agent-deck");
+    let old = home.join("old-deck/agent-worker-deck");
     std::fs::create_dir_all(old.parent().unwrap()).unwrap();
     std::fs::write(
         &old,

@@ -117,7 +117,7 @@ impl Daemon {
         std::fs::create_dir_all(&bin_dir).expect("create durable bin dir");
         std::os::unix::fs::symlink(
             common::contained_deck_binary(),
-            bin_dir.join("dot-agent-deck"),
+            bin_dir.join("agent-worker-deck"),
         )
         .expect("seed durable deck symlink");
         // The stand-in first, then the system directories its shell needs.

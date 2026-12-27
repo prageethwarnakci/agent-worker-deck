@@ -249,7 +249,7 @@ fn could_not_update(agent: &AgentType, why: &[String]) -> String {
 
 /// What follows the startup install's failures when the TUI exits.
 pub const STARTUP_FIX: &str =
-    "Fix what it names, then start the deck again or run `dot-agent-deck hooks refresh`.";
+    "Fix what it names, then start the deck again or run `agent-worker-deck hooks refresh`.";
 
 /// The most bytes of a configured path a report repeats.
 const MAX_SHOWN_BINARY_BYTES: usize = 512;

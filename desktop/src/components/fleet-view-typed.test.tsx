@@ -334,7 +334,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     const receipt = within(dispatcher()).getByTestId("fleet-view-delivery-send-control");
     expect(receipt).toHaveTextContent("sent to its inbox: this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release.");
     expect(receipt).toHaveTextContent("Restart it from the deck to update it");
-    expect(receipt).toHaveTextContent("dot-agent-deck hooks install --agent opencode");
+    expect(receipt).toHaveTextContent("agent-worker-deck hooks install --agent opencode");
   });
 
   /// Scenario: a message from "Message the dispatcher" waits while there is text in the dispatcher's input box: its receipt says so with a Cancel, and the lines the deck adds under every message and every press are shown under the field.

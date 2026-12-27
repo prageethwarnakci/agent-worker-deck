@@ -145,7 +145,7 @@ impl ClaudeDeck {
             .home
             .join(".local")
             .join("bin")
-            .join("dot-agent-deck")
+            .join("agent-worker-deck")
     }
 }
 
@@ -273,7 +273,7 @@ fn install_029_a_claude_code_agent_starts_with_hooks_repaired_from_a_deleted_cop
         .home
         .join("removed-install")
         .join("bin")
-        .join("dot-agent-deck");
+        .join("agent-worker-deck");
     let user_hook = "/usr/bin/true issue-1973-users-own-hook";
     let seeded = serde_json::json!({
         "theme": "issue-1973-theme",
@@ -481,7 +481,7 @@ fn install_035_an_antigravity_agent_set_up_after_the_daemon_starts_with_its_hook
         .home
         .join(".local")
         .join("bin")
-        .join("dot-agent-deck");
+        .join("agent-worker-deck");
     assert!(
         !commands.is_empty()
             && commands.iter().all(|c| {

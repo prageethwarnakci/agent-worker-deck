@@ -714,6 +714,10 @@ fn route_007_tui_config_generation_posts_bound_message() {
         .find(|record| record.id == pane.agent)
         .and_then(|record| record.cwd)
         .expect("the daemon knows the target cwd");
+    // The daemon names its own binary in the request.
+    dot_agent_deck::platform::paths::set_test_current_exe_override(
+        common::contained_deck_binary().to_path_buf(),
+    );
     let expected = dot_agent_deck::config_gen::config_gen_prompt(&cwd);
     let assert_body = |message: &serde_json::Value| {
         let text = message["text"].as_str().expect("rendered inbox body");

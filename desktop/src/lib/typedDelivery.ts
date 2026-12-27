@@ -77,7 +77,7 @@ export function typedRouteWords(route: string | undefined, inboxReason?: string)
 export function inboxReasonWords(reason: string | undefined): string {
   switch (reason) {
     case "integration_outdated":
-      return "this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release. Restart it from the deck to update it; for OpenCode, run dot-agent-deck hooks install --agent opencode first if its presses still go to its inbox after the restart";
+      return "this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release. Restart it from the deck to update it; for OpenCode, run agent-worker-deck hooks install --agent opencode first if its presses still go to its inbox after the restart";
     case "integration_not_connected":
       return "the deck's OpenCode plugin or Pi extension in this agent is not connected to the deck. Restart it from the deck if this keeps happening";
     case "no_input_signal":

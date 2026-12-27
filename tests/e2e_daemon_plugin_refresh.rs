@@ -80,7 +80,7 @@ fn install_023_a_scheduled_opencode_agent_loads_a_plugin_pinned_to_the_daemon() 
         .home
         .join("removed-install")
         .join("bin")
-        .join("dot-agent-deck");
+        .join("agent-worker-deck");
     let stale = format!("{}\n", pin_line(&deleted));
     for plugin in &plugins {
         std::fs::create_dir_all(plugin.parent().unwrap()).expect("create the plugin dir");
@@ -127,7 +127,7 @@ fn install_023_a_scheduled_opencode_agent_loads_a_plugin_pinned_to_the_daemon() 
             .home
             .join(".local")
             .join("bin")
-            .join("dot-agent-deck"),
+            .join("agent-worker-deck"),
     );
     let [global, legacy] = &plugins[..] else {
         unreachable!("two roots")

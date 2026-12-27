@@ -5980,7 +5980,7 @@ pub(crate) mod tests {
         // refused and both tests below failed on `build-windows` (PR #733).
         let name = format!(
             "{}{}",
-            crate::platform::paths::DEFAULT_BINARY_NAME,
+            crate::platform::paths::INSTALLED_BINARY_NAME,
             std::env::consts::EXE_SUFFIX
         );
         let artifact = root

@@ -28,7 +28,7 @@ impl Install {
         let xdg = home.join(".config");
         let root = xdg.join("opencode");
         std::fs::create_dir_all(&root).unwrap();
-        let bin = home.join(".local/bin/dot-agent-deck");
+        let bin = home.join(".local/bin/agent-worker-deck");
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();

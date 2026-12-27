@@ -375,7 +375,7 @@ pub const ADAPTER_TOO_OLD: &str =
     "this agent's deck integration is out of date; restart the agent to update it";
 /// PRD #1666 §11: the deck could not rewrite the agent's integration files
 /// as the agent started, so a restart does not update them.
-pub const REFRESH_FAILED: &str = "the deck could not update this agent's deck integration: run dot-agent-deck hooks install --agent opencode to see why, then restart the agent";
+pub const REFRESH_FAILED: &str = "the deck could not update this agent's deck integration: run agent-worker-deck hooks install --agent opencode to see why, then restart the agent";
 /// PRD #1666 G6: [`REFRESH_FAILED`] for a Pi agent, whose extension is
 /// written by `orchestrator setup` into the directory its own `HOME` and
 /// `PI_CODING_AGENT_DIR` resolve.

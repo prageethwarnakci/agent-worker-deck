@@ -43,7 +43,7 @@ fn wrap(fixture: &Path, codex_home: &Path, log: &Path, armed: Armed<'_>) {
     let home = fixture.join("home");
     // A durable install for the hook command to name, so the install gets as
     // far as the guarded write instead of refusing cargo's build artifact.
-    let durable = home.join(".local/bin/dot-agent-deck");
+    let durable = home.join(".local/bin/agent-worker-deck");
     std::fs::create_dir_all(durable.parent().unwrap()).unwrap();
     std::fs::write(&durable, b"#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(&durable, std::fs::Permissions::from_mode(0o755)).unwrap();

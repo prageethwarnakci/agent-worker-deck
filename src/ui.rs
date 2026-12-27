@@ -48494,7 +48494,7 @@ mod tests {
         );
         insta::assert_snapshot!(card, @r"
         │Dir:  —                                                   │
-        │Run dot-agent-deck hooks install --agent opencode, then   │
+        │Run agent-worker-deck hooks install --agent opencode, then│
         │restart: the deck's OpenCode plugin is not reporting from │
         │this agent                                                │
         │                                                          │
@@ -48517,7 +48517,7 @@ mod tests {
         insta::assert_snapshot!(card, @r"
         │Dir:  —                                                   │
         │Add --standalone to the command (OpenCode 2) or run       │
-        │dot-agent-deck hooks install --agent opencode, then       │
+        │agent-worker-deck hooks install --agent opencode, then    │
         │restart: the deck's OpenCode plugin is not reporting      │
         │                                                          │
         │                                                          │

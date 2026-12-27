@@ -16,10 +16,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{DEFAULT_BINARY_NAME, ResolutionArm, durable_binary_resolution_with};
+use super::{INSTALLED_BINARY_NAME, ResolutionArm, durable_binary_resolution_with};
 
 fn name() -> String {
-    format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX)
+    format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// An empty file at `path`, with its folders. The resolver never runs a
@@ -109,7 +109,7 @@ fn a_scoop_shim_starting_a_program_every_user_can_modify_is_not_pinned() {
         .join(name());
     program(&target);
     std::fs::write(
-        shims.join(format!("{DEFAULT_BINARY_NAME}.shim")),
+        shims.join(format!("{INSTALLED_BINARY_NAME}.shim")),
         format!("path = \"{}\"\r\n", target.display()),
     )
     .expect("write the shim file");

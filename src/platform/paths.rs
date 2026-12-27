@@ -502,6 +502,12 @@ fn sid_in_token(
 /// `"dot-agent-deck"`.
 pub const DEFAULT_BINARY_NAME: &str = env!("CARGO_PKG_NAME");
 
+/// The file name this deck is installed under. It differs from
+/// [`DEFAULT_BINARY_NAME`], which stays the name cargo builds: a
+/// `dot-agent-deck` on the same machine is upstream's deck, so the durable-path
+/// resolver never looks for that name (issue #7).
+pub const INSTALLED_BINARY_NAME: &str = "agent-worker-deck";
+
 /// The command word generated text uses to tell an agent to run **this** deck
 /// — the `delegate` / `work-done` / `pane` CLI examples in
 /// `orchestrator_context::build_orchestrator_context`,
@@ -730,8 +736,8 @@ impl PinPurpose {
     /// The command that writes the pin again once the deck is installed.
     fn command(self) -> &'static str {
         match self {
-            Self::Hooks => "dot-agent-deck hooks install",
-            Self::Service => "dot-agent-deck daemon install",
+            Self::Hooks => "agent-worker-deck hooks install",
+            Self::Service => "agent-worker-deck daemon install",
         }
     }
 
@@ -847,7 +853,7 @@ fn durable_binary_resolution_for(
     writers: &TrustedWriters,
     purpose: PinPurpose,
 ) -> Result<Resolved, String> {
-    let name = durable_binary_file_name();
+    let name = installed_binary_file_name();
     let installed = home.join(".local").join("bin").join(&name);
     // Issue #732: every candidate that existed but failed the trust policy,
     // with why, so whichever answer comes back can name them. A `RefCell`
@@ -887,7 +893,7 @@ fn durable_binary_resolution_for(
         // name. See the doc comment above.
         Err(e) => {
             return Err(format!(
-                "refusing to write dot-agent-deck into {}: the running executable's own path is \
+                "refusing to write agent-worker-deck into {}: the running executable's own path is \
                  unavailable ({e}), so there is no absolute path to write, and a bare command \
                  name would be resolved by whatever `$PATH` it happens to run with. {}",
                 purpose.target(),
@@ -1019,7 +1025,7 @@ fn durable_binary_resolution_for(
         // Not silent: "silently" is half of what issue #1140 is about, and this
         // is the one branch that persists a path the resolver cannot vouch for.
         tracing::warn!(
-            "pinning `{path}` into {} as a last resort: it is not an installed dot-agent-deck \
+            "pinning `{path}` into {} as a last resort: it is not an installed agent-worker-deck \
              (neither `{}` nor any absolute `$PATH` entry holds one the deck can use), so it \
              will stop working if that file is removed.{} {}",
             purpose.target(),
@@ -1031,7 +1037,7 @@ fn durable_binary_resolution_for(
     }
 
     Err(format!(
-        "refusing to write `{}` into {}: {}. No durable dot-agent-deck was found at `{}` or on \
+        "refusing to write `{}` into {}: {}. No durable agent-worker-deck was found at `{}` or on \
          `$PATH`, and {}.{} {}",
         absolute.display(),
         purpose.target(),
@@ -1176,8 +1182,8 @@ fn rejection_reason(exe: &Path) -> String {
 /// The actionable half of every refusal message: what the operator can do.
 fn repair_advice(installed: &Path, purpose: PinPurpose) -> String {
     format!(
-        "Install the deck to a durable location — `cargo install --path .`, or copy the binary to \
-         `{}` — or put `dot-agent-deck` on your `PATH`, then run `{}`.",
+        "Install the deck to a durable location — copy the built binary to `{}` — or put \
+         `agent-worker-deck` on your `PATH`, then run `{}`.",
         installed.display(),
         purpose.command()
     )
@@ -1207,18 +1213,21 @@ pub(crate) fn is_cargo_test_harness(exe: &Path) -> bool {
             })
 }
 
-/// The file name step 2a and 2b look for: the crate's own package name plus the
-/// platform's executable suffix (`.exe` on Windows, empty elsewhere).
+/// The file name steps 1b, 2a and 2b look for: [`INSTALLED_BINARY_NAME`] plus
+/// the platform's executable suffix (`.exe` on Windows, empty elsewhere).
 ///
-/// Deliberately [`DEFAULT_BINARY_NAME`] rather than `current_exe()`'s own file
-/// name. The two differ only for a deck renamed on disk, and there the
-/// question this function answers is "where is the *installed* deck", whose
-/// answer is the name `remote.rs` and every install path already use. A
-/// renamed build looking for a renamed install would find nothing on the one
-/// machine layout the project actually ships.
-///
-/// `wrap.rs` reuses it for the co-located cargo build its wrapper rewrite looks
-/// for beside a test harness, which cargo names after the package too.
+/// Deliberately a fixed name rather than `current_exe()`'s own file name. The
+/// question the resolver asks is "where is the *installed* deck", and it never
+/// falls back to [`DEFAULT_BINARY_NAME`]: a file of that name on the same
+/// machine is upstream's deck (issue #7).
+pub(crate) fn installed_binary_file_name() -> String {
+    format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The file name cargo builds: the crate's own package name plus the
+/// platform's executable suffix. `wrap.rs` and `enter_verified.rs` look for it
+/// beside a test harness. It is not the installed name
+/// ([`installed_binary_file_name`]).
 pub(crate) fn durable_binary_file_name() -> String {
     format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX)
 }
@@ -1459,7 +1468,7 @@ fn resolve_binary_name(current_exe: std::io::Result<PathBuf>) -> String {
 /// [`resolve_binary_name`]: `current_exe()`'s result as an absolute UTF-8 path
 /// with Linux's ` (deleted)` suffix dropped, or `None` when it is unusable (an
 /// error, no file name, not valid UTF-8, or not absolutisable).
-fn resolve_executable_path(current_exe: std::io::Result<PathBuf>) -> Option<String> {
+pub(crate) fn resolve_executable_path(current_exe: std::io::Result<PathBuf>) -> Option<String> {
     let path = current_exe.ok()?;
     // A path with no usable file name is not a path to an executable, so it is
     // treated as unusable rather than spelled.
@@ -4894,7 +4903,7 @@ mod tests {
             "resolved {path} does not exist on disk"
         );
         assert_ne!(
-            path, DEFAULT_BINARY_NAME,
+            path, INSTALLED_BINARY_NAME,
             "resolved the bare crate name — issue #536: /bin/sh would resolve it through \
              whatever $PATH the agent has"
         );
@@ -4922,7 +4931,7 @@ mod tests {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let install_dir = dir.path().join("usr").join("local").join("bin");
         let installed = install_dir.join(format!(
-            "{DEFAULT_BINARY_NAME}{}",
+            "{INSTALLED_BINARY_NAME}{}",
             std::env::consts::EXE_SUFFIX
         ));
         write_stub_executable(&installed);
@@ -4948,7 +4957,7 @@ mod tests {
     fn durable_binary_path_returns_a_current_exe_in_the_home_install_dir_unchanged() {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let installed = dir.path().join(".local").join("bin").join(format!(
-            "{DEFAULT_BINARY_NAME}{}",
+            "{INSTALLED_BINARY_NAME}{}",
             std::env::consts::EXE_SUFFIX
         ));
         write_stub_executable(&installed);
@@ -4973,7 +4982,7 @@ mod tests {
     fn durable_binary_path_prefers_the_install_over_a_scratch_copy_of_itself() {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let home = dir.path().join("home");
-        let name = format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
 
         let installed = home.join(".local").join("bin").join(&name);
         write_stub_executable(&installed);
@@ -5018,7 +5027,7 @@ mod tests {
             .join("tmp")
             .join("dad-branch")
             .join(format!(
-                "{DEFAULT_BINARY_NAME}{}",
+                "{INSTALLED_BINARY_NAME}{}",
                 std::env::consts::EXE_SUFFIX
             ));
         write_stub_executable(&scratch);
@@ -5049,7 +5058,7 @@ mod tests {
     fn durable_binary_path_prefers_an_install_over_a_macos_app_bundle_sidecar() {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let home = dir.path().join("home");
-        let name = format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
 
         let installed = home.join(".local").join("bin").join(&name);
         write_stub_executable(&installed);
@@ -5078,7 +5087,7 @@ mod tests {
     /// (`LastResort`).
     #[test]
     fn durable_binary_resolution_reports_the_arm() {
-        let name = format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
 
         // Step 1: the running binary is the `~/.local/bin` install.
@@ -5132,11 +5141,11 @@ mod tests {
             .join("dot-agent-deck")
             .join("0.46.0")
             .join("bin")
-            .join(DEFAULT_BINARY_NAME);
+            .join(INSTALLED_BINARY_NAME);
         write_stub_executable(&keg);
         let prefix_bin = dir.path().join("prefix").join("bin");
         std::fs::create_dir_all(&prefix_bin).unwrap();
-        std::os::unix::fs::symlink(&keg, prefix_bin.join(DEFAULT_BINARY_NAME)).unwrap();
+        std::os::unix::fs::symlink(&keg, prefix_bin.join(INSTALLED_BINARY_NAME)).unwrap();
 
         let resolved =
             durable_binary_resolution_with(Ok(keg.clone()), &home, Some(prefix_bin.as_os_str()))
@@ -5145,7 +5154,7 @@ mod tests {
         assert_eq!(resolved.arm, ResolutionArm::Running);
         assert_eq!(
             resolved.path,
-            prefix_bin.join(DEFAULT_BINARY_NAME).to_str().unwrap()
+            prefix_bin.join(INSTALLED_BINARY_NAME).to_str().unwrap()
         );
     }
 
@@ -5161,7 +5170,7 @@ mod tests {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let name = format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
 
         #[cfg(unix)]
         {
@@ -5263,7 +5272,7 @@ mod tests {
             .join("Contents")
             .join("MacOS")
             .join(format!(
-                "{DEFAULT_BINARY_NAME}{}",
+                "{INSTALLED_BINARY_NAME}{}",
                 std::env::consts::EXE_SUFFIX
             ));
         write_stub_executable(&sidecar);
@@ -5285,7 +5294,7 @@ mod tests {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let home = dir.path().join("home");
         let installed = home.join(".local").join("bin").join(format!(
-            "{DEFAULT_BINARY_NAME}{}",
+            "{INSTALLED_BINARY_NAME}{}",
             std::env::consts::EXE_SUFFIX
         ));
         write_stub_executable(&installed);
@@ -5294,7 +5303,7 @@ mod tests {
             .join("checkout")
             .join("target")
             .join("release")
-            .join(DEFAULT_BINARY_NAME);
+            .join(INSTALLED_BINARY_NAME);
         write_stub_executable(&artifact);
 
         let resolved = durable_binary_path_with(Ok(artifact.clone()), &home, None);
@@ -5315,7 +5324,7 @@ mod tests {
         {
             let linked_home = dir.path().join("linked-home");
             let link = linked_home.join(".local").join("bin").join(format!(
-                "{DEFAULT_BINARY_NAME}{}",
+                "{INSTALLED_BINARY_NAME}{}",
                 std::env::consts::EXE_SUFFIX
             ));
             std::fs::create_dir_all(link.parent().expect("link parent")).expect("create link dir");
@@ -5336,7 +5345,7 @@ mod tests {
     fn durable_binary_path_custom_cargo_target_never_becomes_an_install() {
         let fixture = crate::test_temp::tempdir().unwrap();
         let home = fixture.path().join("fake-operator-home");
-        let name = durable_binary_file_name();
+        let name = installed_binary_file_name();
         // Component-wise: the resolver builds its candidate with the host's
         // separator, and this is compared to it as a string.
         let installed = home.join(".local").join("bin").join(&name);
@@ -5378,7 +5387,7 @@ mod tests {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).expect("create home");
-        let name = format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
 
         let artifact_dir = dir.path().join("checkout").join("target").join("debug");
         write_stub_executable(&artifact_dir.join(&name));
@@ -5419,7 +5428,7 @@ mod tests {
     fn durable_binary_path_prefers_the_path_install_that_is_the_running_binary() {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let home = dir.path().join("home");
-        let name = format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
 
         let keg = dir
             .path()
@@ -5467,7 +5476,7 @@ mod tests {
             .join("checkout")
             .join("target")
             .join("debug")
-            .join(DEFAULT_BINARY_NAME);
+            .join(INSTALLED_BINARY_NAME);
         write_stub_executable(&artifact);
         let empty = dir.path().join("empty-bin");
         std::fs::create_dir_all(&empty).expect("create empty PATH dir");
@@ -5482,7 +5491,7 @@ mod tests {
             "the refusal must name the rejected current_exe() path: {err}"
         );
         assert!(
-            err.contains("cargo install --path ."),
+            err.contains("agent-worker-deck hooks install"),
             "the refusal must say what to do about it: {err}"
         );
         assert!(
@@ -5492,7 +5501,7 @@ mod tests {
     }
 
     /// Issue #536: a `current_exe()` that fails is a refusal too, and
-    /// specifically NOT a fall back to `DEFAULT_BINARY_NAME`. `binary_name()`
+    /// specifically NOT a fall back to `INSTALLED_BINARY_NAME`. `binary_name()`
     /// legitimately returns that literal in the same situation — writing it
     /// into a file Claude Code hands to `/bin/sh` is what re-opens the very
     /// `$PATH` miss this PRD exists to close.
@@ -5503,7 +5512,7 @@ mod tests {
         // available, an unknown `current_exe()` must not silently install
         // hooks — and even if it did, it must never be the bare name.
         let installed = dir.path().join(".local").join("bin").join(format!(
-            "{DEFAULT_BINARY_NAME}{}",
+            "{INSTALLED_BINARY_NAME}{}",
             std::env::consts::EXE_SUFFIX
         ));
         write_stub_executable(&installed);
@@ -5516,11 +5525,11 @@ mod tests {
 
         let err = resolved.expect_err("an unresolvable current_exe() must refuse");
         assert!(
-            !err.is_empty() && err != DEFAULT_BINARY_NAME,
+            !err.is_empty() && err != INSTALLED_BINARY_NAME,
             "issue #536: the bare crate name is never an acceptable answer here"
         );
         assert!(
-            err.contains("cargo install --path ."),
+            err.contains("agent-worker-deck hooks install"),
             "the refusal must stay actionable: {err}"
         );
     }
@@ -5662,7 +5671,7 @@ mod tests {
     fn durable_binary_path_accepts_an_install_under_a_directory_named_target() {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let install_dir = dir.path().join("target").join("release-notes");
-        let installed = install_dir.join(DEFAULT_BINARY_NAME);
+        let installed = install_dir.join(INSTALLED_BINARY_NAME);
         write_stub_executable(&installed);
         let path_value = std::env::join_paths([install_dir]).expect("join synthetic PATH");
 
@@ -5702,7 +5711,7 @@ mod tests {
 
         let home = dir.path().join("home");
         let install_dir = format!("{root}{sep}deck{sep}bin");
-        let exe = Path::new(&install_dir).join(DEFAULT_BINARY_NAME);
+        let exe = Path::new(&install_dir).join(INSTALLED_BINARY_NAME);
 
         for spelling in [
             install_dir.clone(),
@@ -5727,7 +5736,7 @@ mod tests {
         }
 
         let artifact_dir = format!("{root}{sep}w{sep}target{sep}release");
-        let artifact_exe = Path::new(&artifact_dir).join(DEFAULT_BINARY_NAME);
+        let artifact_exe = Path::new(&artifact_dir).join(INSTALLED_BINARY_NAME);
         let value = std::env::join_paths([&artifact_dir]).expect("join synthetic PATH");
         assert!(
             !is_installed_location(&artifact_exe, &home, Some(value.as_os_str())),
@@ -5736,7 +5745,7 @@ mod tests {
 
         assert!(
             is_installed_location(
-                &home.join(".local").join("bin").join(DEFAULT_BINARY_NAME),
+                &home.join(".local").join("bin").join(INSTALLED_BINARY_NAME),
                 &home,
                 None
             ),
@@ -5756,11 +5765,11 @@ mod tests {
     fn durable_binary_path_skips_a_current_exe_that_is_no_longer_on_disk() {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let installed = dir.path().join(".local").join("bin").join(format!(
-            "{DEFAULT_BINARY_NAME}{}",
+            "{INSTALLED_BINARY_NAME}{}",
             std::env::consts::EXE_SUFFIX
         ));
         write_stub_executable(&installed);
-        let gone = dir.path().join("gone").join(DEFAULT_BINARY_NAME);
+        let gone = dir.path().join("gone").join(INSTALLED_BINARY_NAME);
 
         let resolved = durable_binary_path_with(Ok(gone), dir.path(), None);
 
@@ -5788,7 +5797,7 @@ mod tests {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).expect("create home");
-        let name = format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
 
         let artifact_dir = dir.path().join("checkout").join("target").join("debug");
         write_stub_executable(&artifact_dir.join(&name));
@@ -5838,7 +5847,7 @@ mod tests {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).expect("create home");
-        let name = format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
 
         let artifact_dir = dir.path().join("checkout").join("target").join("debug");
         write_stub_executable(&artifact_dir.join(&name));
@@ -5880,7 +5889,7 @@ mod tests {
         let dir = crate::test_temp::tempdir().expect("resolver tempdir");
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).expect("create home");
-        let name = format!("{DEFAULT_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
+        let name = format!("{INSTALLED_BINARY_NAME}{}", std::env::consts::EXE_SUFFIX);
 
         let artifact_dir = dir.path().join("checkout").join("target").join("debug");
         let artifact = artifact_dir.join(&name);
@@ -5899,6 +5908,55 @@ mod tests {
             "the symlink spelling is the durable answer and must survive the \
              trust check on its target"
         );
+    }
+
+    /// Issue #7: the installed name is `agent-worker-deck`, and a
+    /// `dot-agent-deck` beside it is upstream's deck. A copy that is not at an
+    /// install location pins the former and never the latter.
+    #[test]
+    fn durable_binary_path_never_falls_back_to_the_upstream_name() {
+        let dir = crate::test_temp::tempdir().expect("resolver tempdir");
+        let home = dir.path().join("home");
+        let bin = home.join(".local").join("bin");
+        let installed = bin.join(installed_binary_file_name());
+        let upstream = bin.join(durable_binary_file_name());
+        write_stub_executable(&installed);
+        write_stub_executable(&upstream);
+        let artifact = dir
+            .path()
+            .join("checkout")
+            .join("target")
+            .join("release")
+            .join(durable_binary_file_name());
+        write_stub_executable(&artifact);
+        let scratch = dir
+            .path()
+            .join("scratch")
+            .join(installed_binary_file_name());
+        write_stub_executable(&scratch);
+
+        for running in [&artifact, &scratch] {
+            for path_value in [None, Some(bin.as_os_str())] {
+                assert_eq!(
+                    durable_binary_path_with(Ok(running.clone()), &home, path_value).as_deref(),
+                    Ok(installed.to_str().unwrap()),
+                    "{}",
+                    running.display()
+                );
+            }
+        }
+
+        std::fs::remove_file(&installed).expect("remove the install");
+        for path_value in [None, Some(bin.as_os_str())] {
+            let err = durable_binary_path_with(Ok(artifact.clone()), &home, path_value)
+                .expect_err("only upstream's deck is installed");
+            assert!(err.contains("agent-worker-deck"), "{err}");
+            assert_eq!(
+                durable_binary_path_with(Ok(scratch.clone()), &home, path_value).as_deref(),
+                Ok(scratch.to_str().unwrap()),
+                "a scratch copy pins itself before it pins upstream's deck"
+            );
+        }
     }
 
     /// PRD #381 audit, MEDIUM-1, at the unit level: [`pin_is_repairable`] is

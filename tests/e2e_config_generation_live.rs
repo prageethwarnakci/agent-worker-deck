@@ -273,6 +273,10 @@ fn run_config_request(fixture: &str, existing: bool) {
     );
     let posted = request().unwrap();
     assert_eq!(posted.bind_agent.as_deref(), Some(agent_id.as_str()));
+    // The daemon names its own binary in the request.
+    dot_agent_deck::platform::paths::set_test_current_exe_override(
+        common::contained_deck_binary().to_path_buf(),
+    );
     let expected_prompt = config_gen_prompt(&cwd);
     assert!(
         posted

@@ -5409,7 +5409,7 @@ pub(crate) fn terminal_reached(
     )
 }
 
-/// PRD #381: seed `<home>/.local/bin/dot-agent-deck` as a **symlink to the
+/// PRD #381: seed `<home>/.local/bin/agent-worker-deck` as a **symlink to the
 /// binary under test** (`target`, which the deck itself runs as), so the deck's
 /// durable-path resolver lands inside the sandbox instead of on the host.
 ///
@@ -5441,9 +5441,9 @@ fn seed_durable_binary(home: &Path, target: &Path) {
     if std::fs::create_dir_all(&bin_dir).is_err() {
         return;
     }
-    // `DEFAULT_BINARY_NAME`'s value, spelled out: the resolver looks for the
-    // crate's package name, not whatever the test binary happens to be called.
-    let link = bin_dir.join("dot-agent-deck");
+    // `INSTALLED_BINARY_NAME`'s value, spelled out: the resolver looks for the
+    // installed name, not whatever the test binary happens to be called.
+    let link = bin_dir.join("agent-worker-deck");
     let _ = std::os::unix::fs::symlink(target, link);
 }
 

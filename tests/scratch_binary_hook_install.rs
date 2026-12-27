@@ -57,7 +57,7 @@ const CLAUDE_SUFFIX: &str = "hook --agent claude-code";
 fn durable_file_name() -> String {
     format!(
         "{}{}",
-        dot_agent_deck::platform::paths::DEFAULT_BINARY_NAME,
+        dot_agent_deck::platform::paths::INSTALLED_BINARY_NAME,
         std::env::consts::EXE_SUFFIX
     )
 }
@@ -347,7 +347,7 @@ impl Fixture {
 
     fn versioned_pin(&self, version: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let pin = self.path().join("opt/old/dot-agent-deck");
+        let pin = self.path().join("opt/old/agent-worker-deck");
         std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
         std::fs::write(
             &pin,
@@ -587,7 +587,7 @@ fn seed_shared_rule(fixture: &Fixture, pin: &Path) {
 fn install_015_a_newer_installed_copy_takes_over_in_place() {
     for (version, takes_over) in [("0.0.1", true), ("999.0.0", false)] {
         let fixture = Fixture::installed_home();
-        let installed = fixture.home().join(".local/bin/dot-agent-deck");
+        let installed = fixture.home().join(".local/bin/agent-worker-deck");
         fixture.copy_deck_to(&installed);
         let pin = fixture.versioned_pin(version);
         seed_shared_rule(&fixture, &pin);
@@ -1208,7 +1208,7 @@ fn install_019_refresh_reports_an_agent_whose_hooks_it_could_not_update() {
 
     // Malformed settings, and no other agent.
     let fixture = Fixture::installed_home();
-    let installed = fixture.home().join(".local/bin/dot-agent-deck");
+    let installed = fixture.home().join(".local/bin/agent-worker-deck");
     fixture.copy_deck_to(&installed);
     std::fs::write(fixture.settings(), b"{ not json").unwrap();
     let (ok, report, all) = fixture.refresh(&installed, &fixture.path().join("emptybin"));
@@ -1273,7 +1273,7 @@ fn install_019_refresh_reports_an_agent_whose_hooks_it_could_not_update() {
     // Settings already naming this copy, but missing hooks, in a folder the
     // update cannot write.
     let fixture = Fixture::installed_home();
-    let installed = fixture.home().join(".local/bin/dot-agent-deck");
+    let installed = fixture.home().join(".local/bin/agent-worker-deck");
     fixture.copy_deck_to(&installed);
     std::fs::write(
         fixture.settings(),
@@ -1325,7 +1325,7 @@ fn install_020_refresh_reports_an_agent_whose_config_folder_it_cannot_inspect() 
 
     // The control: neither agent's folder exists, so neither is installed.
     let fixture = Fixture::installed_home();
-    let installed = fixture.home().join(".local/bin/dot-agent-deck");
+    let installed = fixture.home().join(".local/bin/agent-worker-deck");
     fixture.copy_deck_to(&installed);
     std::fs::remove_dir(fixture.home().join(".claude")).unwrap();
     let (ok, report, all) = fixture.refresh(&installed, &fixture.path().join("emptybin"));
@@ -1387,7 +1387,7 @@ fn install_036_an_unanswered_version_check_keeps_the_hooks_already_installed() {
             .count()
     };
     let fixture = Fixture::installed_home();
-    let installed = fixture.home().join(".local/bin/dot-agent-deck");
+    let installed = fixture.home().join(".local/bin/agent-worker-deck");
     fixture.copy_deck_to(&installed);
     // Written through the library, not by a first `hooks install`, so a loaded
     // box that starves that install's own version check cannot spoil the setup.

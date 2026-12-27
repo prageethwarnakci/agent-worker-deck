@@ -80,7 +80,7 @@
   "adapterTooOld": "this agent's deck integration is out of date; restart the agent to update it",
   "cliTooOld": "the dot-agent-deck command this agent runs does not support this deck's integration: upgrade dot-agent-deck, then restart the agent",
   "notArmed": "this agent's deck integration has not connected yet; its messages wait until it does",
-  "refreshFailed": "the deck could not update this agent's deck integration: run dot-agent-deck hooks install --agent opencode to see why, then restart the agent",
+  "refreshFailed": "the deck could not update this agent's deck integration: run agent-worker-deck hooks install --agent opencode to see why, then restart the agent",
   "refreshFailedPi": "the deck could not update this agent's Pi extension: run dot-agent-deck orchestrator setup with the same HOME and PI_CODING_AGENT_DIR as the agent to see why, then restart the agent",
   "hooksTooOld": "this agent's deck hooks run a dot-agent-deck too old for its messages",
   "hooksTooOldUpgrade": "upgrade the dot-agent-deck the hooks run, or run hooks install from the copy you want them to use, then restart the agent",
