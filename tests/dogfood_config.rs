@@ -189,7 +189,19 @@ fn launched_program(
     scripts: &serde_json::Map<String, serde_json::Value>,
     command: &str,
 ) -> Option<String> {
-    let script = command.strip_prefix("devbox run ")?.trim();
+    // The first word names the script. The only arguments a role may pass on to
+    // it are `--effort <level>`: any other flag could change what the agent is
+    // allowed to do without showing up in `devbox.json`.
+    let mut words = command.strip_prefix("devbox run ")?.split_whitespace();
+    let script = words.next()?;
+    let arguments: Vec<&str> = words.collect();
+    assert!(
+        matches!(
+            arguments.as_slice(),
+            [] | ["--effort", "low" | "medium" | "high" | "xhigh" | "max"]
+        ),
+        "a role runs `{command}`; only `--effort <level>` may follow the script name"
+    );
     let body = scripts.get(script).unwrap_or_else(|| {
         panic!("a role runs `{command}`, but devbox.json defines no script named `{script}`")
     });
@@ -310,6 +322,16 @@ fn each_single_provider_variant_launches_only_that_provider() {
     }
 }
 
+/// The agent behind the wrapper commands `mixed` runs, which live on `PATH`
+/// outside this repository, so `AgentType::from_command` does not know them.
+fn wrapper_agent(line: &str) -> Option<dot_agent_deck::event::AgentType> {
+    matches!(
+        program_word(line)?,
+        "claude-opus-devbox" | "claude-sonnet-devbox" | "claude-haiku-devbox"
+    )
+    .then_some(dot_agent_deck::event::AgentType::ClaudeCode)
+}
+
 /// **The agent-identity guarantee (issue #1243).** Every role resolves to the agent
 /// its `devbox run <script>` actually launches — which, because the command is a
 /// launcher, means every role DECLARES it with `agent = "…"`.
@@ -338,7 +360,8 @@ fn every_role_declares_the_agent_its_launcher_runs() {
         for role in &orch.roles {
             let launched =
                 launched_program(&scripts, &role.command).unwrap_or_else(|| role.command.clone());
-            let launched_type = AgentType::from_command(Some(&launched));
+            let launched_type =
+                AgentType::from_command(Some(&launched)).or_else(|| wrapper_agent(&launched));
             assert!(
                 launched_type.is_some(),
                 "'{}' role '{}' runs `{}` -> `{launched}`, which is not an agent the deck knows",
@@ -367,7 +390,8 @@ fn every_role_declares_the_agent_its_launcher_runs() {
     );
 }
 
-/// And `mixed` earns its name: it is not silently one provider.
+/// `mixed` runs more than one launcher command. They may belong to one provider
+/// (the Sonnet and Opus wrappers do), so this checks launchers, not providers.
 #[test]
 fn mixed_actually_spans_more_than_one_launcher() {
     let scripts = devbox_script_bodies();
@@ -388,7 +412,7 @@ fn mixed_actually_spans_more_than_one_launcher() {
 /// A guard on the file's own most-documented trap: a top-level key written below
 /// the first table header is silently absorbed into that table, and `validate`
 /// still reports the config as valid. `worker_response_timeout_minutes` sits
-/// above the first `[[orchestrations]]` for exactly this reason — assert it survived, since the
+/// above the first table header, of either kind, for exactly this reason — assert it survived, since the
 /// symptom of losing it is only that a silent worker is never reported.
 #[test]
 fn the_top_level_timeout_key_is_still_above_the_first_table_header() {
@@ -397,11 +421,11 @@ fn the_top_level_timeout_key_is_still_above_the_first_table_header() {
         .find("worker_response_timeout_minutes")
         .expect("the key must still be in the file");
     let first_table = text
-        .find("\n[[")
+        .find("\n[")
         .expect("the file defines at least one table");
     assert!(
         key < first_table,
-        "`worker_response_timeout_minutes` has fallen below the first `[[table]]` header, so TOML \
+        "`worker_response_timeout_minutes` has fallen below the first table header, so TOML \
          now reads it as a key of that table and it does nothing — and `dot-agent-deck validate` \
          still says `Config is valid.`"
     );
