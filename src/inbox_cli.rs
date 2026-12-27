@@ -526,7 +526,7 @@ pub const CLI_RECEIPTS_TIMED_OUT: &str = "Could not fetch messages: the deck dae
 /// What `inbox fetch` says when the connection was lost before the deck
 /// answered whether it serves this command: nothing was asked that could take
 /// mail.
-pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost before it answered, so no message was taken. Check that it is running with `dot-agent-deck daemon status`.";
+pub const CLI_RECEIPTS_CONNECTION_LOST: &str = "Could not fetch messages: the connection to the deck daemon was lost before it answered, so no message was taken. Check that it is running with `agent-worker-deck daemon status`.";
 
 /// What `inbox fetch` says when the fetch was sent and its answer did not
 /// come in time. Unlike [`CLI_RECEIPTS_TIMED_OUT`], it does not say nothing

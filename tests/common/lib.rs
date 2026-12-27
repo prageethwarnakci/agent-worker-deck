@@ -5754,9 +5754,10 @@ fn link_shared_copy(_built: &Path, _binary: &Path) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-/// The directory [`contain_path`] puts on `PATH`: it holds only a
-/// `dot-agent-deck` symlink to [`contained_deck_binary`], so a lookup by name
-/// finds the build under test.
+/// The directory [`contain_path`] puts on `PATH`: it holds only
+/// `dot-agent-deck` and `agent-worker-deck` symlinks to
+/// [`contained_deck_binary`], so a lookup by either name finds the build under
+/// test and never a deck installed on the developer's machine.
 ///
 /// Not the link's own directory, deliberately. The resolver treats a running
 /// binary whose directory is on `PATH` as installed and pins THAT path into
@@ -5786,13 +5787,18 @@ fn contained_deck() -> &'static ContainedDeck {
                 )
             });
         }
-        let on_path = path_dir.join(&name);
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&binary, &on_path);
-        #[cfg(not(unix))]
-        let linked = std::fs::hard_link(&binary, &on_path);
-        linked
-            .unwrap_or_else(|e| panic!("link {} to {}: {e}", on_path.display(), binary.display()));
+        // Agent text names the installed `agent-worker-deck`, so it is linked
+        // too.
+        let installed = format!("agent-worker-deck{}", std::env::consts::EXE_SUFFIX);
+        for on_path in [path_dir.join(&name), path_dir.join(installed)] {
+            #[cfg(unix)]
+            let linked = std::os::unix::fs::symlink(&binary, &on_path);
+            #[cfg(not(unix))]
+            let linked = std::fs::hard_link(&binary, &on_path);
+            linked.unwrap_or_else(|e| {
+                panic!("link {} to {}: {e}", on_path.display(), binary.display())
+            });
+        }
         // A base the developer moved into the checkout (`DAD_E2E_TMPDIR`) puts
         // every per-test directory there too, and no link can contain that.
         if is_inside_checkout(&binary) {
