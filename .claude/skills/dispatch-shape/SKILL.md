@@ -90,11 +90,11 @@ Since issue #705 this repo defines **three** orchestrations rather than one: `mi
 - **Shape** (single vs team) is a property of **the work** — is it divisible? You decide it per unit, from the criteria above.
 - **Provider** (`mixed` / `anthropic` / `GPT`) is a property of **the session** — which credits are healthy today, which stack the user wants exercised. It does not vary with the task at all.
 
-**Default to `mixed` and do not ask** — wherever this skill decides the shape; the skills listed at the end keep their own provider step — because it is the repo's default and exercises the most providers. Say which you used. Re-ask only if the user raises it, or if a dispatch fails on that provider's credentials — a credential failure is a session fact, so carry the new answer forward to every later unit rather than re-deciding each time.
+**Default to `mixed` and do not ask** — wherever this skill decides the shape; the skills listed at the end keep their own provider step — because it is the repo's default. Say which you used. Re-ask only if the user raises it, or if a dispatch fails on that provider's credentials — a credential failure is a session fact, so carry the new answer forward to every later unit rather than re-deciding each time.
 
 **Pass the name explicitly, always: `--orchestration 'mixed'`, never a bare `--orchestration=`.** The bare form opens whichever orchestration the repo declares as its default, which is currently `mixed` (`default = true` in `.dot-agent-deck.toml`) — a fact about the config file, not a choice the user made in this conversation. `--list-targets` shows which one that is with a `[default]` marker; that marker is there to inform the question, not to answer it.
 
-If the user has no preference, say which one you are taking and why (`mixed` is the default and exercises the most providers) rather than silently omitting the flag.
+If the user has no preference, say which one you are taking and why (`mixed` is the repo's default) rather than silently omitting the flag.
 
 ## Where this skill does not decide the shape
 

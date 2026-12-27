@@ -55,7 +55,7 @@ Each Devin configuration file is named `devin-<run>-<pid>.json`, for the Devin's
 
 ## Querying the telemetry from Claude Code
 
-The repository's `.mcp.json` declares Honeycomb's hosted MCP server for the US region (`https://mcp.honeycomb.io/mcp`), so a Claude Code session in this repo can query the shared Honeycomb environment that receives the deck's telemetry. The server is remote, so it starts no local process. The file holds no credentials: run `/mcp` once in Claude Code to sign in through the browser with your own Honeycomb account, and the Honeycomb team needs Honeycomb Intelligence enabled for the server to answer. A team in the EU region uses `https://mcp.eu1.honeycomb.io/mcp` instead. Of the agents the deck supports, only Claude Code reads `.mcp.json`; the others need the server added in their own configuration.
+This repository declares no MCP server. Add Honeycomb's hosted MCP server for the US region (`https://mcp.honeycomb.io/mcp`) to your own Claude Code configuration, and a session can query the shared Honeycomb environment that receives the deck's telemetry. The server is remote, so it starts no local process. The declaration holds no credentials: run `/mcp` once in Claude Code to sign in through the browser with your own Honeycomb account, and the Honeycomb team needs Honeycomb Intelligence enabled for the server to answer. A team in the EU region uses `https://mcp.eu1.honeycomb.io/mcp` instead. Other agents need the server added in their own configuration.
 
 ## Sending through a local relay on a maintainer box
 
