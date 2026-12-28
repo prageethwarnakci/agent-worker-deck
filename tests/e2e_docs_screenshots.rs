@@ -1484,7 +1484,9 @@ fn docs_screenshot_orchestration() {
         let scene = stage_orchestration();
         let ready = |grid: &str| {
             grid.contains("demo-loop [×]")
-                && grid.contains("planner")
+                // `planner` is the start role, so its card is titled
+                // `Orchestrator`, cut short when badges leave little room.
+                && grid.contains("· Orchestra")
                 && grid.contains("builder")
                 && grid.contains("Planning the checkout retry flow")
                 && grid.contains("Plan the checkout retry flow.")
@@ -1641,7 +1643,9 @@ fn docs_screenshot_agent_messaging() {
         .expect("post a synthetic queued task");
         let ready = |grid: &str| {
             grid.contains("demo-loop [×]")
-                && grid.contains("planner")
+                // `planner` is the start role, so its card is titled
+                // `Orchestrator`, cut short when badges leave little room.
+                && grid.contains("· Orchestra")
                 && grid.contains("builder")
                 && grid.matches("✉1 queued").count() == 2
                 && grid.matches("Working").count() == 2
