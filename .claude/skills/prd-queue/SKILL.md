@@ -410,10 +410,10 @@ GATES — CLAUDE.md is the authority, this is the summary:
   above: the helper stays the per-task gate. Use it after a push, for what no
   local gate covers (build-macos above all) or when the box is busy, never as
   the per-edit gate. Sweep only the half you are missing:
-  `gh workflow run ci.yml --ref <branch> -f linux_jobs=false
+  `gh workflow run ci.yml --repo prageethwarnakci/agent-worker-deck --ref <branch> -f linux_jobs=false
   -f build_windows=false` for build-macos alone, since the pull request runs
   the Linux jobs and build-windows itself, or
-  `gh workflow run ci.yml --ref <branch>` for the whole matrix, with
+  `gh workflow run ci.yml --repo prageethwarnakci/agent-worker-deck --ref <branch>` for the whole matrix, with
   `-f build_macos=false` when your gates ran `cargo test-fast` on macOS and
   the change leaves build-macos's own job alone. Take the run id from the URL
   it prints. It covers neither lane 2 nor anything you
@@ -505,7 +505,7 @@ before merge, so a finding left for "before merging" is read by nobody.
 
 STOP CONDITION: once the PR is open, CI has settled and every finding is
 answered and resolved, request the agent review LAST (CLAUDE.md rule 8):
-`gh workflow run pr-review-batch.yml -f pr_number=<n> -f dry_run=false`.
+`gh workflow run pr-review-batch.yml --repo prageethwarnakci/agent-worker-deck -f pr_number=<n> -f dry_run=false`.
 Watch that run and read `gh pr view <n> --json reviewDecision`; on
 CHANGES_REQUESTED fix, run the gates, push, reply and resolve, and request
 again, at most three rounds. Then STOP. Do not merge. Per CLAUDE.md rule 8
@@ -577,7 +577,7 @@ lifecycle, and it covers what /prd-full does not.
   for a yes/no before closing; under dispatch nobody is there to answer, so
   the worker's evidence IS that answer, and you do not wait for one. A PRD
   closes with no file change: post /prd-close's closing comment and run
-  its `gh issue close` yourself, say so in your report (no notification), and
+  its `gh issue close <n> --repo prageethwarnakci/agent-worker-deck` yourself, say so in your report (no notification), and
   stop. Partly
   landed: record what landed in the PRD and plan only what remains.
   Ambiguous: proceed and say so; never close on it.
@@ -593,7 +593,7 @@ lifecycle, and it covers what /prd-full does not.
   it says never to send. Send with `scripts/notify.sh "<message>"`; it enforces the explicit
   chat_id and has no inbound path, so those two rules hold by construction.
 - The full matrix can run on GitHub's runners, and it is yours to pass on.
-  After a push, `gh workflow run ci.yml --ref agent/dispatch-prd-<n>` runs it
+  After a push, `gh workflow run ci.yml --repo prageethwarnakci/agent-worker-deck --ref agent/dispatch-prd-<n>` runs it
   there; sweep only the half that is missing (`-f linux_jobs=false
   -f build_windows=false` or `-f build_macos=false` on the dispatch, per
   docs/develop/ci-on-demand.md's table). Use it for what no local gate covers
@@ -614,8 +614,8 @@ lifecycle, and it covers what /prd-full does not.
   red it re-ran to green as unfinished.
 - STOP CONDITION. Your workflow's step 6 merges when CLAUDE.md rule 32's
   conditions hold and asks when they do not. Under dispatch this unit does
-  neither: it ENDS at the pull request, because letting a dispatched unit merge
-  would widen what agents may do, which rule 32 lists among the changes to ask
+  neither: it ENDS at the pull request, because letting a dispatched PRD unit merge
+  would widen what this skill lets agents do, which rule 32 lists among the changes to ask
   the user about. Send the merge-gate notification, report, and stop. Do not
   merge, and do not delegate a merge, even when every condition holds.
   The merge is decided after this unit has ended, through /merge-pr
