@@ -2631,7 +2631,11 @@ fn journal_restore_227_partial_close_retry_consumes_the_replaced_hold() {
     );
     tui.wait_until_grid(
         "only the worker remains visible after partial close",
-        |grid| grid.contains("worker") && !grid.contains("orchestrator"),
+        |grid| {
+            grid.contains("worker")
+                && !grid.contains("orchestrator")
+                && !grid.contains("· Orchestrator")
+        },
     );
     let remaining = common::agent_records_on(&decks.live.attach_socket);
     assert_eq!(

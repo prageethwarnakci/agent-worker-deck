@@ -78,6 +78,7 @@ impl RestoreFocusTrace {
                     || line.contains("Removed stale")
                     || line.contains("restore-live-team")
                     || line.contains("orchestrator")
+                    || line.contains("Orchestrator")
                     || line.contains("coder")
             })
             .collect::<Vec<_>>()
@@ -927,7 +928,8 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
     let (column, row) = attached.wait_for_in_grid("restore-live-team");
     trace.click(&attached, column, row);
     grid(&attached, "both interactive roles visible", |frame| {
-        frame.contains("orchestrator") && frame.contains("coder")
+        (frame.contains("orchestrator") || frame.contains("· Orchestrator"))
+            && frame.contains("coder")
     });
     let file_nonce = nonce();
     let ack_name = format!("ack-team-{file_nonce}.txt");

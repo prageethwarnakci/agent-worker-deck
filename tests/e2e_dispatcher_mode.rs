@@ -1196,7 +1196,13 @@ fn orchestration_dispatch_001_tab_surfaces_with_role_cards() {
 }
 
 fn card_label(role: &str) -> String {
-    format!("ClaudeCode · {role}")
+    // The orchestrator seat's card is titled `Orchestrator`, not by its role.
+    let name = if role == "orchestrator" {
+        "Orchestrator"
+    } else {
+        role
+    };
+    format!("ClaudeCode · {name}")
 }
 
 /// Match a role label only within one same-weight card top-border span.

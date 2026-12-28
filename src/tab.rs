@@ -249,6 +249,15 @@ pub struct ExternalPaneClose {
     pub dead_slot_pane_ids: Vec<String>,
 }
 
+/// The role panes of one open orchestration tab, and each one's role name.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct OrchestrationTabPanes {
+    pub(crate) id: String,
+    pub(crate) panes: Vec<String>,
+    /// Parallel to `panes`.
+    pub(crate) roles: Vec<String>,
+}
+
 pub struct TabManager {
     tabs: Vec<Tab>,
     active_index: usize,
@@ -570,6 +579,36 @@ impl TabManager {
 
     pub fn tab_labels(&self) -> Vec<String> {
         self.tabs.iter().map(|t| t.label().to_string()).collect()
+    }
+
+    /// Each open orchestration tab that has an instance id, in tab order.
+    pub(crate) fn orchestration_tab_panes(&self) -> Vec<OrchestrationTabPanes> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Orchestration {
+                    orchestration_id: Some(id),
+                    role_pane_ids,
+                    config,
+                    ..
+                } => Some(OrchestrationTabPanes {
+                    id: id.clone(),
+                    panes: role_pane_ids.clone(),
+                    roles: config.roles.iter().map(|role| role.name.clone()).collect(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The instance id of the orchestration tab holding `pane_id`.
+    pub(crate) fn orchestration_id_of_pane(&self, pane_id: &str) -> Option<String> {
+        match self.tabs.get(self.tab_index_for_pane(pane_id)?)? {
+            Tab::Orchestration {
+                orchestration_id, ..
+            } => orchestration_id.clone(),
+            Tab::Dashboard { .. } => None,
+        }
     }
 
     pub fn tabs(&self) -> &[Tab] {

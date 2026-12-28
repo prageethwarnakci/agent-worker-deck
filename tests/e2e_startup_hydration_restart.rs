@@ -150,7 +150,7 @@ impl StartupDaemon {
             "7",
             "1",
             if orchestration {
-                "old-coordinator"
+                "coordinator"
             } else {
                 "shell"
             },
@@ -170,7 +170,13 @@ impl StartupDaemon {
         let successor = record(
             "8",
             if orchestration { "1" } else { "20" },
-            if after_commit { "shell" } else { "ordinary-b" },
+            match (after_commit, orchestration) {
+                (true, _) => "shell",
+                // Its name is A's role name, so a card B wrongly inherited A's
+                // seat on would be titled `Orchestrator`.
+                (false, true) => "coordinator",
+                (false, false) => "ordinary-b",
+            },
             &repo,
         );
         let third = record("10", "30", "shell", &repo);
@@ -333,15 +339,20 @@ impl Drop for StartupDaemon {
     }
 }
 
+/// Agent `8` is B's ordinary agent, whatever it is named.
+fn fixture_agent_type(id: &str, name: &str) -> &'static str {
+    match (id, name) {
+        (_, "shell") => "none",
+        (_, "ordinary-b") | ("8", _) => "codex",
+        _ => "claude_code",
+    }
+}
+
 fn record(id: &str, pane: &str, name: &str, repo: &std::path::Path) -> AgentRecord {
     serde_json::from_value(json!({
         "id": id, "pane_id_env": pane, "display_name": name,
         "cwd": repo, "rows": 24, "cols": 80,
-        "agent_type": match name {
-            "shell" => "none",
-            "ordinary-b" => "codex",
-            _ => "claude_code",
-        }
+        "agent_type": fixture_agent_type(id, name)
     }))
     .unwrap()
 }
@@ -350,11 +361,7 @@ async fn surface(stream: &mut UnixStream, pane: &str, id: &str, name: &str) {
     let payload = json!({
         "kind": "event",
             "session_id": format!("startup-{name}"),
-            "agent_type": match name {
-                "ordinary-b" => "codex",
-                "shell" => "none",
-                _ => "claude_code",
-            },
+            "agent_type": fixture_agent_type(id, name),
             "event_type": "session_start", "timestamp": chrono::Utc::now(),
             "pane_id": pane, "agent_id": id, "cwd": "/repo", "display_name": name
     });
@@ -611,7 +618,7 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
     }
 }
 
-/// Scenario: Start the real TUI while daemon A's coordinator attach is delayed, then let its subscriber reconnect to daemon B's ordinary agent on reused pane 1. After production restart cleanup, B must have no ORCHESTRATOR badge or A tab; without the restart, A's coordinator keeps both.
+/// Scenario: Start the real TUI while daemon A's coordinator attach is delayed, then let its subscriber reconnect to daemon B's ordinary agent on reused pane 1. After production restart cleanup, B must not be titled Orchestrator and A's tab must be gone; without the restart, A's coordinator keeps both.
 #[spec("journal/restore/201")]
 #[test]
 fn journal_restore_201_superseded_startup_cannot_badge_the_successor_as_orchestrator() {
@@ -620,12 +627,11 @@ fn journal_restore_201_superseded_startup_cannot_badge_the_successor_as_orchestr
         let deck = control.launch(false);
         let (col, row) = deck.wait_for_in_grid("old-team [×]");
         deck.click(col + 2, row);
-        deck.wait_for_in_grid("ORCHESTRATOR");
-        assert!(deck.snapshot_grid().contains("old-coordinator"));
+        deck.wait_for_in_grid("· Orchestrator ");
     }
     let daemon = StartupDaemon::new(true, true);
     let deck = daemon.launch(false);
-    deck.wait_for_in_grid("ordinary-b");
+    deck.wait_for_in_grid("Codex");
     deck.wait_for_in_grid("The deck restarted; these agents were stopped");
     daemon.assert_superseded_attach();
     deck.wait_until_grid("A's tab removed by production restart cleanup", |grid| {
@@ -633,8 +639,8 @@ fn journal_restore_201_superseded_startup_cannot_badge_the_successor_as_orchestr
     });
     let grid = deck.snapshot_grid();
     assert!(
-        !grid.contains("ORCHESTRATOR"),
-        "superseded startup gave daemon B's ordinary agent A's ORCHESTRATOR badge after restart cleanup; trace: {:?}\n{grid}",
+        !grid.contains("· Orchestrator"),
+        "superseded startup gave daemon B's ordinary agent A's orchestrator name after restart cleanup; trace: {:?}\n{grid}",
         daemon.trace()
     );
     assert!(
@@ -716,7 +722,7 @@ fn shell_card_visible(grid: &str) -> bool {
         .any(|line| line.contains(" · shell") && (line.contains('━') || line.contains('─')))
 }
 
-/// Scenario: Start the real TUI on A's coordinator, pause after its startup listing passes the gate and seeds its cards, then reconnect the subscriber to B's ordinary agent on reused pane 1. Resuming startup must leave B without an ORCHESTRATOR badge after restart cleanup; the same flow without a restart keeps A's coordinator badge.
+/// Scenario: Start the real TUI on A's coordinator, pause after its startup listing passes the gate and seeds its cards, then reconnect the subscriber to B's ordinary agent on reused pane 1. Resuming startup must leave B not titled Orchestrator after restart cleanup; the same flow without a restart keeps A's coordinator so titled.
 #[spec("journal/restore/211")]
 #[test]
 fn journal_restore_211_restart_after_startup_gate_cannot_badge_the_successor() {
@@ -726,8 +732,7 @@ fn journal_restore_211_restart_after_startup_gate_cannot_badge_the_successor() {
         control.resume_after_gate();
         let (col, row) = deck.wait_for_in_grid("old-team [×]");
         deck.click(col + 2, row);
-        deck.wait_for_in_grid("ORCHESTRATOR");
-        assert!(deck.snapshot_grid().contains("old-coordinator"));
+        deck.wait_for_in_grid("· Orchestrator ");
     }
     let daemon = StartupDaemon::with_window(true, true, true);
     let deck = daemon.launch(false);
@@ -741,8 +746,8 @@ fn journal_restore_211_restart_after_startup_gate_cannot_badge_the_successor() {
     });
     let grid = deck.snapshot_grid();
     assert!(
-        !grid.contains("ORCHESTRATOR"),
-        "restart after the startup gate gave B's ordinary agent A's ORCHESTRATOR badge after restart cleanup; trace: {:?}\n{grid}",
+        !grid.contains("· Orchestrator"),
+        "restart after the startup gate gave B's ordinary agent A's orchestrator name after restart cleanup; trace: {:?}\n{grid}",
         daemon.trace()
     );
 }

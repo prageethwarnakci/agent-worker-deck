@@ -477,10 +477,10 @@ fn orchestration_roles_001_lists_seats_and_filters() {
     }
 }
 
-/// Scenario: Open a two-role orchestration with a long start-role name, Working status and a queued inbox at both 220 and 120 terminal columns using the default sidebar width. The orchestrator's live card shows the full ORCHESTRATOR word while the worker's card carries none.
+/// Scenario: Open a two-role orchestration with a long start-role name, Working status and a queued inbox at both 220 and 120 terminal columns using the default sidebar width. The orchestrator's live card is titled Orchestrator, with no ORCHESTRATOR badge, while the worker's card keeps its role name.
 #[spec("orchestration/roles/002")]
 #[test]
-fn orchestration_roles_002_sidebar_marks_only_orchestrator() {
+fn orchestration_roles_002_sidebar_names_only_orchestrator() {
     for cols in [120, 220] {
         let fixture = AddressDeck::with_sidebar(cols, "orchestrator-with-a-very-long-role-name");
         fixture.deck.send_keys(b"\x0e");
@@ -493,9 +493,16 @@ fn orchestration_roles_002_sidebar_marks_only_orchestrator() {
         fixture.deck.send_keys(b"\r");
         assert!(common::wait_until(WAIT, || fixture.records().len() == 2));
         let sidebar_width = usize::from(cols) * 34 / 100;
+        // At 120 columns the status badge leaves too little room for the whole
+        // name, which is cut like any other.
+        let title = if cols == 120 {
+            "· Orchestra…"
+        } else {
+            "· Orchestrator "
+        };
         fixture
             .deck
-            .wait_until_grid("orchestrator card badge", |grid| {
+            .wait_until_grid("orchestrator card name", |grid| {
                 let sidebar: Vec<String> = grid
                     .lines()
                     .map(|line| line.chars().take(sidebar_width).collect())
@@ -508,10 +515,10 @@ fn orchestration_roles_002_sidebar_marks_only_orchestrator() {
                     .map(|(index, _)| index);
                 worker.is_some_and(|worker| {
                     let leader = sidebar[..worker].join("\n");
-                    leader.contains("ORCHESTRATOR")
+                    leader.contains(title)
                         && leader.contains("Working")
                         && leader.contains("queued")
-                        && sidebar.join("\n").matches("ORCHESTRATOR").count() == 1
+                        && sidebar.join("\n").matches("· Orchestra").count() == 1
                 })
             });
         let grid = fixture.deck.snapshot_grid();
@@ -537,14 +544,16 @@ fn orchestration_roles_002_sidebar_marks_only_orchestrator() {
             "expected Working status and queued inbox at {cols} columns\n{grid}"
         );
         assert!(
-            sidebar[leader..worker]
-                .iter()
-                .any(|l| l.contains("ORCHESTRATOR")),
-            "badge belongs on the orchestrator card\n{grid}"
+            sidebar[leader].contains(title),
+            "the name belongs on the orchestrator card\n{grid}"
         );
         assert!(
-            !sidebar[worker..].iter().any(|l| l.contains("ORCHESTRATOR")),
-            "worker must not have the badge\n{grid}"
+            sidebar[worker].contains("· worker "),
+            "the worker keeps its role name\n{grid}"
+        );
+        assert!(
+            !sidebar.iter().any(|l| l.contains("ORCHESTRATOR")),
+            "no card has the badge\n{grid}"
         );
     }
 }

@@ -506,7 +506,10 @@ fn missing_roles(grid: &str) -> Vec<&'static str> {
     ORCHESTRATION_ROLES
         .iter()
         .copied()
-        .filter(|role| !grid.contains(role))
+        // The start role's card is titled `Orchestrator`, not by its role.
+        .filter(|role| {
+            !grid.contains(role) && !(*role == "coordinator" && grid.contains("· Orchestrator"))
+        })
         .collect()
 }
 
@@ -1298,7 +1301,7 @@ fn visibility_002_desktop_prepared_orchestration_surfaces_into_attached_tui_as_o
             grid.lines().next().is_some_and(|tabs| {
                 tabs.contains("Dashboard") && tabs.contains(ORCHESTRATION_TITLE)
             }) && grid.contains("3 agent(s)")
-                && grid.contains("ClaudeCode · coordinator")
+                && grid.contains("ClaudeCode · Orchestrator")
                 && grid.contains("OpenCode · builder")
                 && grid.contains("Pi · reviewer")
         }),
@@ -1310,7 +1313,7 @@ fn visibility_002_desktop_prepared_orchestration_surfaces_into_attached_tui_as_o
     // The prepared context is what the coordinator started with: its pane
     // shows the agents the daemon-published context lists — the two workers,
     // and not the coordinator itself, which the composer leaves out.
-    let (coordinator_col, coordinator_row) = deck.wait_for_in_grid("ClaudeCode · coordinator");
+    let (coordinator_col, coordinator_row) = deck.wait_for_in_grid("ClaudeCode · Orchestrator");
     deck.click(coordinator_col, coordinator_row);
     assert!(
         common::wait_until(Duration::from_secs(10), || {
@@ -1445,7 +1448,7 @@ fn visibility_002_desktop_prepared_orchestration_started_during_a_stream_gap_get
             let grid = deck.snapshot_grid();
             // Three of the deck's four agents (the trigger pane is the fourth).
             grid.contains("3/4 agent(s)")
-                && grid.contains("ClaudeCode · coordinator")
+                && grid.contains("ClaudeCode · Orchestrator")
                 && grid.contains("OpenCode · builder")
                 && grid.contains("Pi · reviewer")
         }),

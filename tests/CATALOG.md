@@ -3100,7 +3100,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
 - **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent process or credential.
-- **Asserts:** B's ordinary agent on reused pane 1 is applied by the subscriber before A's accepted coordinator attach returns; after production restart cleanup, the Dashboard has no ORCHESTRATOR badge or A orchestration tab. The same startup without the superseding restart retains A's coordinator badge and tab.
+- **Asserts:** B's ordinary agent on reused pane 1 is applied by the subscriber before A's accepted coordinator attach returns; after production restart cleanup, the Dashboard has no card titled `Orchestrator` and no A orchestration tab. The same startup without the superseding restart retains A's `Orchestrator` card and tab.
 - **Does not assert:** direct contents of the TUI process's private role/cwd/orchestrator maps, real daemon process termination, real agents or desktop rendering.
 - **Platform coverage:** mac+linux.
 
@@ -3116,7 +3116,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
 - **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
-- **Asserts:** A's listing passes the gate and seeds its coordinator card before the e2e pause; B's ordinary reused-pane agent is carded during that pause; after startup resumes and restart cleanup removes A's tab, B has no ORCHESTRATOR badge. The no-restart flow keeps A's coordinator badge and tab.
+- **Asserts:** A's listing passes the gate and seeds its coordinator card before the e2e pause; B's ordinary reused-pane agent is carded during that pause; after startup resumes and restart cleanup removes A's tab, B has no card titled `Orchestrator`. The no-restart flow keeps A's `Orchestrator` card and tab.
 - **Does not assert:** private role maps, process termination, real agents or desktop rendering.
 - **Platform coverage:** mac+linux.
 
@@ -9835,11 +9835,83 @@ without depending on the config struct API.
 - **Asserts:** text headers and seat markers, standalone dashes, JSON keys and values, folder filtering and its intersection with the orchestration name across two same-named teams in distinct folders.
 - **Does not assert:** real-agent decisions or old-daemon compatibility.
 
-##### orchestration/roles/002 — The live orchestration sidebar marks the orchestrator seat.
-- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_address.rs`, `orchestration_roles_002_sidebar_marks_only_orchestrator`).
+##### orchestration/roles/002 — The live orchestration sidebar names the orchestrator seat.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_address.rs`, `orchestration_roles_002_sidebar_names_only_orchestrator`).
 - **Agent:** none; identity-recording Python probes standing in for interactive agents.
-- **Asserts:** at 220 and 120 terminal columns with the default sidebar width, a long start-role name, Working status and a queued inbox badge, the live orchestrator card carries the full ORCHESTRATOR word and the worker card does not.
+- **Asserts:** at 220 and 120 terminal columns with the default sidebar width, a long start-role name, Working status and a queued inbox badge, the live orchestrator card is titled `Orchestrator`, the worker card keeps its role name, and neither carries an ORCHESTRATOR badge.
 - **Does not assert:** desktop rendering or pane-border titles.
+
+#### orchestration/card-names
+
+##### orchestration/card-names/001 — A lone orchestrator's card is titled Orchestrator.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** the orchestrator card reads `Orchestrator` in place of its role name, the worker card keeps its role name, and no card carries an ORCHESTRATOR badge.
+- **Does not assert:** the attached TUI (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/002 — Several orchestrators are lettered.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** two read `Orchestrator(A)` and `Orchestrator(B)`; a third reads `Orchestrator(C)` and moves neither.
+- **Does not assert:** the attached TUI (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/003 — A letter stays until its orchestrator closes.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** closing one leaves the others' letters; the last one left reads plain `Orchestrator`; a new one then takes the lowest free letter while the other shows its own again.
+- **Does not assert:** the attached TUI (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/004 — A name the user typed wins over Orchestrator.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** a renamed orchestrator card shows the typed name, and the other orchestrator keeps its letter.
+- **Does not assert:** the attached TUI (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/005 — Orchestrator letters survive closing and reopening the TUI.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_names_005_letters_survive_closing_and_reopening_the_tui`).
+- **Agent:** none; shell stand-ins started over the attach socket.
+- **Asserts:** across four attaches to one running daemon, a lone orchestrator reads `Orchestrator`, two read `(A)` and `(B)`, the second reads plain after the first is stopped, and a third takes `(A)` while the second shows `(B)` again.
+- **Does not assert:** letters across a daemon restart, or two TUIs attached at once (the unit tests in `src/orchestrator_names.rs` cover both against one file).
+- **Platform coverage:** mac+linux.
+
+##### orchestration/card-names/006 — A narrow card keeps an orchestrator's letter.
+- **Layer:** L1 widget (`src/ui.rs`, `card_names_006_a_narrow_card_keeps_the_letter`).
+- **Agent:** none.
+- **Asserts:** from 25 to 60 columns, selected and not, in every status, with and without a queued message and the orphaned marker, the title of an `Orchestrator(B)` card holds `(B)`; the word is shortened first and the agent type is dropped before the letter.
+- **Does not assert:** cards narrower than 25 columns, or a card under 30 columns that also carries `held`.
+- **Platform coverage:** all.
+
+##### orchestration/card-names/007 — A team keeps its letter while its tab is open.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** with the orchestrators keyed by their tabs, one whose card is gone while its tab stays still holds its letter, and the letters go when the tab does.
+- **Does not assert:** how the tab is closed (`orchestration/card-names/009`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/008 — A role renamed in the config is still named Orchestrator.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** a card titled by the daemon's recorded role name, or by the tab's, reads `Orchestrator` although the deck registers the role under another name.
+- **Does not assert:** where the recorded name comes from (`orchestration/card-names/010`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/009 — A closed team releases its letter.
+- **Layer:** Fast (`src/ui.rs`, `TabManager` with a mock pane controller).
+- **Agent:** none.
+- **Asserts:** closing a tab from the TUI releases its letter and forgets its panes' recorded role names; panes stopped by another client release it only when the last one takes the tab with it.
+- **Does not assert:** a team closed while no TUI is attached (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/010 — A role renamed in the config keeps its orchestrator mark through the real TUI.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_names_010_a_role_renamed_in_the_config_is_still_an_orchestrator`).
+- **Agent:** none; shell stand-ins started over the attach socket.
+- **Asserts:** with a config whose start role differs from the daemon's, a team found at attach and one started while attached both have orchestrator titles.
+- **Does not assert:** two on-demand instances.
+- **Platform coverage:** mac+linux.
 
 #### orchestration/address
 
@@ -17304,21 +17376,14 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** L1 (`tests/render_dashboard.rs`), TestBackend card render, 80 columns and 40 columns at Minimal density.
 - **Agent:** none.
 - **Asserts:** at 80 columns, where the whole title fits beside the line, the top border and the Dir row are as they were; a Minimal card whose Blocked reason takes the Dir row's place keeps `✉2 queued` in the top border and cuts the title as before; a card with no agent draws no inbox line.
-- **Does not assert:** the orchestrator seat's card (`inbox/status/040`).
-- **Platform coverage:** all.
-
-##### inbox/status/040 — The orchestrator seat's ORCHESTRATOR word and the inbox line each keep the row they had.
-- **Layer:** Fast (`src/ui.rs`), `render_session_card` into a TestBackend with the seat flag the L1 card seams do not expose.
-- **Agent:** none.
-- **Asserts:** with room for the title, the word and the line, nothing moves; where the line would cut the title it moves to the Dir row, the title is whole and the word keeps its row of its own; where the word's row is a Minimal card's only row the line stays in the top border; and moving the line never changes which rows the card has, so the word keeps its row even where the title would then have room for it.
-- **Does not assert:** the orchestrator seat through the attached TUI (`orchestration/roles/002`).
+- **Does not assert:** the other card densities.
 - **Platform coverage:** all.
 
 ##### inbox/status/041 — Placing the inbox line on the Dir row cannot panic or overrun, at any width.
 - **Layer:** Fast (`src/ui.rs`), the card renderer and the Dir row's two helpers.
 - **Agent:** none.
-- **Asserts:** cards with a queued, delivered or stalled line, with no directory, a wide-character one and a plain one, as the seat or not, at every density and every width from 0 to 90, draw without panicking and draw the line at most once; the Dir row offers the full words, then the count, then nothing, at exact column boundaries, counting a wide first character as two columns and the `…`; the row it draws is never wider than asked, in drawn columns.
-- **Does not assert:** which of those cards moved the line, which `inbox/status/037` to `040` pin.
+- **Asserts:** cards with a queued, delivered or stalled line, with no directory, a wide-character one and a plain one, at every density and every width from 0 to 90, draw without panicking and draw the line at most once; the Dir row offers the full words, then the count, then nothing, at exact column boundaries, counting a wide first character as two columns and the `…`; the row it draws is never wider than asked, in drawn columns.
+- **Does not assert:** which of those cards moved the line, which `inbox/status/037` to `039` pin.
 - **Platform coverage:** all.
 
 ##### inbox/status/042 — A directory's name cannot pass for the inbox line on the Dir row.
@@ -17331,8 +17396,8 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/status/043 — A line the top border showed before it could move to the Dir row is still shown somewhere.
 - **Layer:** Fast (`src/ui.rs`), the card renderer against `card_inbox_badge`, every density, widths 5 to 90.
 - **Agent:** none.
-- **Asserts:** for queued, delivered, stalled and uncertain lines, in Idle and Blocked, for the seat or not, with a short and a long name, every card whose top border would have carried a line carries one in the top border or on the Dir row.
-- **Does not assert:** where the line is (`inbox/status/037` to `040`), or that a line hidden before now shows.
+- **Asserts:** for queued, delivered, stalled and uncertain lines, in Idle and Blocked, with a short and a long name, every card whose top border would have carried a line carries one in the top border or on the Dir row.
+- **Does not assert:** where the line is (`inbox/status/037` to `039`), or that a line hidden before now shows.
 - **Platform coverage:** all.
 
 ##### inbox/status/044 — A held agent is marked `held` on its own card, tile and row, and the header names exactly those agents (issue #2387).

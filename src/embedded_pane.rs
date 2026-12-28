@@ -2551,6 +2551,38 @@ impl EmbeddedPaneController {
         self.panes.lock().unwrap().insert(pane_id, pane);
     }
 
+    /// The daemon process now running and the instance ids of the
+    /// orchestrations it has, a role whose agent exited included. `None` when
+    /// the listing failed or the daemon named no process.
+    pub(crate) fn live_orchestrations(&self) -> Option<(String, HashSet<String>)> {
+        let client = self.client.clone();
+        let listing = self
+            .runtime
+            .block_on(async move {
+                tokio::time::timeout(HYDRATE_LIST_TIMEOUT, client.list_agents_detailed()).await
+            })
+            .ok()?
+            .ok()?;
+        let daemon = listing.incarnation.as_ref()?.as_deref()?.to_string();
+        let ids = listing
+            .records
+            .into_iter()
+            .filter_map(|record| match record.tab_membership {
+                Some(TabMembership::Orchestration {
+                    orchestration_id, ..
+                }) => orchestration_id,
+                _ => None,
+            })
+            .chain(
+                listing
+                    .ended_roles
+                    .into_iter()
+                    .filter_map(|role| role.orchestration_id),
+            )
+            .collect();
+        Some((daemon, ids))
+    }
+
     /// Reconnect to every daemon-side agent on TUI bootstrap (PRD #76
     /// M2.x). The agents the user spawned in a previous session are
     /// still alive in the daemon; without this step the dashboard would

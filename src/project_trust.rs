@@ -540,14 +540,37 @@ fn lock(dir: &TrustedDir) -> io::Result<std::fs::File> {
 /// dropped, creating it owner-only first. Shared with
 /// [`crate::schedule_outcome`].
 pub(crate) fn lock_named(dir: &TrustedDir, name: &str) -> io::Result<std::fs::File> {
+    let file = open_lock_file(dir, name)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// As [`lock_named`], giving up with [`io::ErrorKind::WouldBlock`] once
+/// another handle has held the lock for `wait`. For a caller that must not
+/// stall, such as a thread that draws.
+pub(crate) fn lock_named_within(
+    dir: &TrustedDir,
+    name: &str,
+    wait: std::time::Duration,
+) -> io::Result<std::fs::File> {
+    let file = open_lock_file(dir, name)?;
+    let asked = std::time::Instant::now();
+    while !crate::platform::lock::try_lock_file(&file)? {
+        if asked.elapsed() >= wait {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Ok(file)
+}
+
+fn open_lock_file(dir: &TrustedDir, name: &str) -> io::Result<std::fs::File> {
     match dir.create_new_owner_only(name) {
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
-    let file = dir.open_regular(name)?;
-    file.lock()?;
-    Ok(file)
+    dir.open_regular(name)
 }
 
 #[cfg(test)]
