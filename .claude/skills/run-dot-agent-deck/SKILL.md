@@ -17,7 +17,7 @@ All paths are relative to the repo root.
 - Or it contends on your daemon's lock files and fails to start.
 - `hooks install` rewrites your shell rc files.
 
-The driver redirects every relevant env var (`DOT_AGENT_DECK_SOCKET`, `DOT_AGENT_DECK_ATTACH_SOCKET`, `DOT_AGENT_DECK_LOCK_DIR`, `DOT_AGENT_DECK_STATE_DIR`, `DOT_AGENT_DECK_CONFIG`, `DOT_AGENT_DECK_SESSION`, plus `HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`) into a fresh tempdir per run, so the smoke is hermetic.
+The driver redirects every relevant env var (`DOT_AGENT_DECK_SOCKET`, `DOT_AGENT_DECK_ATTACH_SOCKET`, `DOT_AGENT_DECK_LOCK_DIR`, `DOT_AGENT_DECK_STATE_DIR`, `DOT_AGENT_DECK_CONFIG`, `DOT_AGENT_DECK_SESSION`, plus `HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`) into a fresh tempdir per run, so the smoke is hermetic. It also unsets inherited `DOT_AGENT_DECK_*` and agent config-home variables, and runs the TUI on a tmux server of its own: a session on an already running server would get that server's environment, not the sandbox's.
 
 ## Prerequisites
 
@@ -41,7 +41,7 @@ Release build because the TUI's render path benefits — debug builds visibly st
 Subcommands:
 
 - `cli` — non-interactive surface only: `--version`, `--help`, `init`, `validate`. ~0.1 s. Right for PRs that touch the CLI or config-loading code paths.
-- `tui` — launches the dashboard under tmux, waits for first paint, saves a `capture-pane` screenshot, drives the `Ctrl+C` → `Enter` quit dialog, verifies the tmux session ends cleanly. ~1.5 s.
+- `tui` — launches the dashboard under tmux, waits for first paint, saves a `capture-pane` screenshot, chooses **Stop** in the `Ctrl+C` quit dialog (`Down`, `Enter`), verifies the tmux session ends and that no daemon is left.
 - `all` — both, in order. Default.
 
 Output of a clean run:
@@ -55,13 +55,14 @@ Config is valid.
 == TUI smoke ==
    screenshot saved to /tmp/dad-screenshot.txt (40 lines)
    TUI exited cleanly
+   daemon stopped
 OK
 ```
 
 The screenshot lands at `/tmp/dad-screenshot.txt` (override with `DAD_SCREENSHOT=...`). A clean sandbox shows:
 
 ```
-                                   No active sessions. Press Ctrl+n to create a pane.
+                                   No active agents. Press Ctrl+n to create an agent.
 
 ...
 
@@ -71,7 +72,9 @@ The screenshot lands at `/tmp/dad-screenshot.txt` (override with `DAD_SCREENSHOT
 
 The bottom rows are the persistent button bar (it replaced the old `Ctrl+n: new  Ctrl+w: close …` status-bar legend), and it is mode-aware: the capture above is command mode, so the first button reads `[Back to Pane Ctrl+D]` and `[Close Ctrl+W]` is live. Inside a pane the first reads `[Command Mode Ctrl+D]` and `[Close Ctrl+W]` is dimmed, because `Ctrl+W` closes only from command mode. On a narrow terminal the bar wraps to more rows rather than dropping buttons.
 
-`No active sessions` is the signal that the sandbox is isolated — a non-isolated run would render whatever sessions your real daemon knows about.
+On a fresh sandbox with an agent CLI on `PATH`, the deck installs that agent's hooks at start and its message covers the button bar for a while.
+
+`No active agents` is the signal that the sandbox is isolated — a non-isolated run would render whatever agents your real daemon knows about.
 
 Override the binary path with `DAD_BIN=...` to smoke an alternate build (e.g. `target/debug/dot-agent-deck` for faster iteration).
 
@@ -90,10 +93,10 @@ Gate before commit with `cargo xtask affected-checks --run` ([CLAUDE.md](../../.
 ## Gotchas
 
 - **The dashboard renders YOUR sessions if you skip the sandbox.** The first time I launched the TUI without env-var overrides, it attached to my own running daemon and showed my live Claude pane inside its own pane. That's how I noticed the isolation problem. Always go through `driver.sh`.
-- **`Ctrl+C` doesn't quit — it opens a confirm dialog.** The dialog has `Stop / Cancel`. `Stop` is default-selected, so `Enter` confirms. The driver pauses 0.5 s between the two send-keys because the binary reads the dialog state synchronously between events; back-to-back sends drop one.
+- **`Ctrl+C` doesn't quit — it opens a confirm dialog.** The dialog has `Detach / Stop / Cancel`. `Detach` is preselected, so a bare `Enter` leaves the daemon running; `Down`, `Enter` chooses `Stop`. The driver waits for the dialog and pauses 0.5 s between `Down` and `Enter`, because back-to-back sends drop one.
 - **Don't run two `driver.sh` invocations concurrently from the same shell.** Each gets its own tempdir, but they share `$$` (which seeds the tmux session name suffix in the script). Use separate shells if you need parallel smokes.
 - **Commands with embedded double quotes break `.dot-agent-deck.toml` basic strings silently** — the TOML parser returns an error and the role lookup falls through to "no respawn" with no visible signal in the TUI. Use TOML basic strings with `\"` escapes, or single-quote the TOML value if the shell command contains no `'`. The F12 e2e test in `tests/orchestration_delegate.rs` documents this.
-- **TUI may not exit cleanly under tmux smaller than ~24×80.** The Stop/Cancel dialog needs ~5 rows; on a tiny pane the dialog clips and the Enter doesn't land on the focused button. The driver uses 120×40.
+- **TUI may not exit cleanly under tmux smaller than ~24×80.** The quit dialog needs several rows; on a tiny pane the dialog clips and the Enter doesn't land on the focused button. The driver uses 120×40.
 
 ## Troubleshooting
 
@@ -101,6 +104,7 @@ Gate before commit with `cargo xtask affected-checks --run` ([CLAUDE.md](../../.
 |---|---|
 | `binary not found at .../target/release/dot-agent-deck` | `cargo build --release` first; driver intentionally does not auto-build (separates "build broke" from "binary broke"). |
 | `TUI did not render within 8s` | The dashboard's first frame depends on the daemon coming up. Increase the timeout, or run `target/release/dot-agent-deck` under `RUST_LOG=debug` outside the driver to see what's stuck. |
-| `TUI did not exit after Ctrl+C + Enter` | The Stop/Cancel dialog probably did not open — check the dumped `capture-pane`. If the dashboard is missing the bottom-row hotkey hint, the binary is in a broken state; rebuild. |
+| `Ctrl+C did not open the quit dialog` or `TUI did not exit after choosing Stop` | Check the dumped `capture-pane`. |
+| `daemon still running after Stop` | The quit dialog's options or their order changed, or the daemon failed to shut down. |
 | `Address already in use` from socket bind | A previous driver run left a stale socket. `rm -rf $XDG_RUNTIME_DIR/dot-agent-deck` if you set `XDG_RUNTIME_DIR` yourself; the driver's own tempdir gets cleaned by `trap`. |
 | `hooks install` modified my shell rc files | You ran `dot-agent-deck hooks install` without sandboxing. Restore from git or undo manually. The driver never runs `hooks install`. |

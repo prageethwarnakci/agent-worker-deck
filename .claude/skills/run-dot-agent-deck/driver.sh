@@ -11,7 +11,8 @@
 # Subcommands:
 #   cli   — non-interactive CLI surface (version, help, init, validate)
 #   tui   — launch the dashboard under tmux, capture-pane → screenshot,
-#           drive the Ctrl+C quit dialog, verify clean exit.
+#           choose Stop in the Ctrl+C quit dialog, verify that the TUI
+#           exited and that no daemon is left.
 #   all   — both, in order. Default.
 #
 # Env overrides:
@@ -30,13 +31,24 @@ fi
 
 SANDBOX="$(mktemp -d -t dad-driver-XXXXXXXX)"
 SESSION="dad-driver-$$"
+TMUX_SOCKET="$SANDBOX/tmux.sock"
 SCREENSHOT="${DAD_SCREENSHOT:-/tmp/dad-screenshot.txt}"
 
-cleanup() {
-  tmux kill-session -t "$SESSION" 2>/dev/null || true
-  rm -rf "$SANDBOX"
+# A tmux server of our own. A session on an already running server gets that
+# server's environment instead of this script's, so the TUI would miss every
+# override below and reach the developer's real daemon.
+tm() {
+  tmux -S "$TMUX_SOCKET" -f /dev/null "$@"
 }
-trap cleanup EXIT
+
+# Inherited settings that would point the sandbox back at real state: the
+# deck's own variables (this shell may be a deck pane) and the config homes the
+# deck installs agent hooks into.
+for var in $(env | sed -n 's/^\(DOT_AGENT_DECK_[A-Z0-9_]*\)=.*/\1/p'); do
+  unset "$var"
+done
+unset CLAUDE_CONFIG_DIR CODEX_HOME OPENCODE_CONFIG_DIR PI_CODING_AGENT_DIR \
+  XDG_CONFIG_HOME XDG_DATA_HOME TMUX TMUX_PANE
 
 # Every knob the binary reads to find sockets / locks / state / config.
 # Source of truth: src/config.rs + src/daemon.rs env-var lookups.
@@ -51,6 +63,15 @@ export XDG_STATE_HOME="$SANDBOX/xdg-state"
 export HOME="$SANDBOX/home"
 mkdir -p "$DOT_AGENT_DECK_LOCK_DIR" "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$HOME"
 
+# Set only now that the sockets point into the sandbox, so `daemon stop` can
+# never reach a daemon this script did not start.
+cleanup() {
+  tm kill-server 2>/dev/null || true
+  "$BIN" daemon stop --force >/dev/null 2>&1 || true
+  rm -rf "$SANDBOX"
+}
+trap cleanup EXIT
+
 cli_smoke() {
   echo "== CLI smoke =="
   "$BIN" --version
@@ -62,51 +83,78 @@ cli_smoke() {
   echo "   init + validate OK in sandbox project"
 }
 
-tui_smoke() {
-  echo "== TUI smoke =="
-  tmux kill-session -t "$SESSION" 2>/dev/null || true
-  # 120×40 is wide enough for the default 3-column dashboard layout.
-  tmux new-session -d -s "$SESSION" -x 120 -y 40 "$BIN"
+daemon_running() {
+  "$BIN" daemon status >/dev/null 2>&1
+}
 
-  # Wait up to 8 s for the dashboard to render. The marker is the
-  # bottom-row quit button, which only appears once the TUI has drawn.
-  # It used to be the old status-bar legend's "Ctrl+c: quit"; the
-  # persistent button bar replaced that text with "[Quit Ctrl+C]", so
-  # the probe matched nothing and every run reported a false
-  # "did not render within 8s" while the dashboard was in fact up.
-  for i in 1 2 3 4 5 6 7 8; do
-    if tmux capture-pane -t "$SESSION" -p 2>/dev/null | grep -q "\[Quit Ctrl+C\]"; then
-      break
-    fi
-    sleep 1
-  done
-
-  if ! tmux capture-pane -t "$SESSION" -p 2>/dev/null | grep -q "\[Quit Ctrl+C\]"; then
-    echo "TUI did not render within 8s" >&2
-    tmux capture-pane -t "$SESSION" -p >&2 || true
-    return 1
-  fi
-
-  tmux capture-pane -t "$SESSION" -p > "$SCREENSHOT"
-  echo "   screenshot saved to $SCREENSHOT ($(wc -l < "$SCREENSHOT") lines)"
-
-  # Quit: Ctrl+C opens the Stop/Cancel dialog (Stop is default-selected),
-  # Enter confirms shutdown. Two send-keys calls because the binary
-  # reads the dialog state synchronously between key events.
-  tmux send-keys -t "$SESSION" C-c
-  sleep 0.5
-  tmux send-keys -t "$SESSION" Enter
-
-  for i in 1 2 3 4 5 6 7 8; do
-    if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-      echo "   TUI exited cleanly"
+# Wait up to 8 s for the text in $1 to show on screen.
+wait_for_screen() {
+  for _ in 1 2 3 4 5 6 7 8; do
+    if tm capture-pane -t "$SESSION" -p 2>/dev/null | grep -qF "$1"; then
       return 0
     fi
     sleep 1
   done
+  return 1
+}
 
-  echo "TUI did not exit after Ctrl+C + Enter" >&2
-  tmux capture-pane -t "$SESSION" -p >&2 || true
+tui_smoke() {
+  echo "== TUI smoke =="
+  # 120×40 is wide enough for the default 3-column dashboard layout.
+  tm new-session -d -s "$SESSION" -x 120 -y 40 "$BIN"
+
+  # The marker is the empty dashboard's own text. The bottom rows are no use:
+  # on a fresh HOME with an agent CLI on PATH, the message about installed
+  # hooks covers the button bar.
+  if ! wait_for_screen "No active agents"; then
+    echo "TUI did not render within 8s" >&2
+    tm capture-pane -t "$SESSION" -p >&2 || true
+    return 1
+  fi
+
+  tm capture-pane -t "$SESSION" -p > "$SCREENSHOT"
+  echo "   screenshot saved to $SCREENSHOT ($(wc -l < "$SCREENSHOT") lines)"
+
+  if ! daemon_running; then
+    echo "no daemon answers on the sandbox socket while the TUI is up" >&2
+    return 1
+  fi
+
+  # Quit: Ctrl+C opens the Detach/Stop/Cancel dialog with Detach selected,
+  # which would leave the daemon running. Down selects Stop, Enter confirms.
+  tm send-keys -t "$SESSION" C-c
+  if ! wait_for_screen "shut down agents and daemon"; then
+    echo "Ctrl+C did not open the quit dialog" >&2
+    tm capture-pane -t "$SESSION" -p >&2 || true
+    return 1
+  fi
+  tm send-keys -t "$SESSION" Down
+  sleep 0.5
+  tm send-keys -t "$SESSION" Enter
+
+  for _ in 1 2 3 4 5 6 7 8; do
+    if ! tm has-session -t "$SESSION" 2>/dev/null; then
+      break
+    fi
+    sleep 1
+  done
+  if tm has-session -t "$SESSION" 2>/dev/null; then
+    echo "TUI did not exit after choosing Stop" >&2
+    tm capture-pane -t "$SESSION" -p >&2 || true
+    return 1
+  fi
+  echo "   TUI exited cleanly"
+
+  # Well inside the daemon's 30 s idle exit, so a daemon that was only
+  # detached from is still up and fails here.
+  for _ in 1 2 3 4 5; do
+    if ! daemon_running; then
+      echo "   daemon stopped"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "daemon still running after Stop" >&2
   return 1
 }
 
