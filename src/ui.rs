@@ -2365,10 +2365,12 @@ struct UiState {
     display_names: HashMap<String, String>,
     /// The letter each open orchestrator holds, for its card's title.
     orchestrator_letters: OrchestratorLetters,
-    /// The open orchestration tabs, in tab order, as `(orchestration id,
-    /// role pane ids)`. The main loop takes them from the [`TabManager`]
-    /// before each frame.
-    orchestration_tab_panes: Vec<(String, Vec<String>)>,
+    /// The open orchestration tabs, in tab order. The main loop takes them
+    /// from the [`TabManager`] before each frame.
+    orchestration_tab_panes: Vec<crate::tab::OrchestrationTabPanes>,
+    /// The role name the daemon recorded for each pane the TUI learned from
+    /// it, which the project config may since have renamed.
+    daemon_role_names: HashMap<String, String>,
     columns: usize,
     scroll_offset: usize,
     status_message: Option<(String, std::time::Instant)>,
@@ -3280,6 +3282,7 @@ impl UiState {
             display_names: HashMap::new(),
             orchestrator_letters: OrchestratorLetters::default(),
             orchestration_tab_panes: Vec::new(),
+            daemon_role_names: HashMap::new(),
             columns: 1,
             scroll_offset: 0,
             status_message: None,
@@ -5736,12 +5739,14 @@ fn apply_pane_closure(
     // so the person's later close of the rest still consumes a held one.
     remember_orchestration_tab_teams(ui, tab_manager);
     let forgot_attachment = pane.forget_pane(pane_id);
+    let orchestration = tab_manager.orchestration_id_of_pane(pane_id);
     let tab_outcome = tab_manager.forget_externally_closed_pane(pane_id);
     if tab_outcome
         .as_ref()
         .is_some_and(|outcome| outcome.tab_removed)
     {
         ui.forget_closed_orchestration_tabs(tab_manager);
+        release_orchestrator_letter(ui, orchestration);
     }
     let known = forgot_attachment
         || tab_outcome.is_some()
@@ -5799,6 +5804,7 @@ fn apply_pane_closure(
     ui.forget_held_pane_match(pane_id);
     ui.pane_declared_agent.remove(pane_id);
     ui.pane_display_names.remove(pane_id);
+    ui.daemon_role_names.remove(pane_id);
     ui.pane_names.remove(pane_id);
     leave_copy_mode_on_pane(ui, pane_id);
     let left_active_tab = tab_outcome
@@ -6240,6 +6246,10 @@ fn surface_one_orchestration(
     learned_from: &crate::daemon_client::Incarnation,
     ui: &mut UiState,
 ) {
+    for role in &surface.roles {
+        ui.daemon_role_names
+            .insert(role.pane_id.clone(), role.role_name.clone());
+    }
     // Idempotency: skip if an existing tab already owns every one of this
     // surface's role panes (a duplicate broadcast, or reconnect-hydration that
     // beat us to it). Matching on the globally-unique role pane ids is more
@@ -13711,10 +13721,17 @@ fn close_tab_by_index(
             .unwrap_or_default(),
         _ => Vec::new(),
     };
+    let closing_orchestration = match tab_manager.tabs().get(idx) {
+        Some(Tab::Orchestration {
+            orchestration_id, ..
+        }) => orchestration_id.clone(),
+        _ => None,
+    };
     match tab_manager.close_tab_with(idx, keep_worktree) {
         Ok(outcome) => {
             if outcome.is_clean() {
                 consume_saved_teams_of_closed_tab(ui, &closing_teams);
+                release_orchestrator_letter(ui, closing_orchestration);
             }
             let mut st = state.blocking_write();
             for id in &outcome.closed {
@@ -14276,11 +14293,13 @@ fn dispatch_action(
                             // slot; the tab and its other agents stay.
                             let closed_name = if closing_instance {
                                 let name = ui.pane_display_names.get(&pane_id).cloned();
+                                let orchestration = tab_manager.orchestration_id_of_pane(&pane_id);
                                 if tab_manager
                                     .forget_externally_closed_pane(&pane_id)
                                     .is_some_and(|outcome| outcome.tab_removed)
                                 {
                                     ui.forget_closed_orchestration_tabs(tab_manager);
+                                    release_orchestrator_letter(ui, orchestration);
                                 }
                                 name
                             } else {
@@ -20870,9 +20889,7 @@ pub fn run_tui(
 
     let mut tick: u64 = 0;
     let mut ui = UiState::new(config, keybindings);
-    ui.orchestrator_letters = OrchestratorLetters::persisted_at(
-        crate::config::state_dir().join(crate::orchestrator_names::STORE_FILE),
-    );
+    ui.orchestrator_letters = OrchestratorLetters::persisted_at(crate::config::state_dir());
     ui.forecasts_live = true;
     // PRD #385: where a pane selection is copied to. Created here so the
     // native clipboard, once opened at the first copy, lives as long as the
@@ -21290,6 +21307,12 @@ pub fn run_tui(
                 ended,
                 learned_from,
             } = prepared;
+            for bucket in &partition.orchestration_buckets {
+                for slot in &bucket.role_slots {
+                    ui.daemon_role_names
+                        .insert(slot.pane_id.clone(), slot.role_name.clone());
+                }
+            }
             // Emit deferred diagnostics from the pure partition helper
             // (M2.12 fixup reviewer #3: partition stays I/O-free; logging
             // lives at the hydration call site).
@@ -21487,6 +21510,8 @@ pub fn run_tui(
             commit,
         );
         startup_listing = hydrated.listing();
+        ui.orchestrator_letters
+            .reconcile(|| embedded.live_orchestrations());
         let hydrated = hydrated.into_panes();
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         hydrated_panes = hydrated;
@@ -22402,6 +22427,7 @@ pub fn run_tui(
             }
             clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
             ui.orchestration_tab_panes = tab_manager.orchestration_tab_panes();
+            note_orchestrations_seen(&mut ui, pane.as_ref());
             draw_frame(
                 &mut terminal,
                 &mut ui,
@@ -25067,6 +25093,26 @@ fn draw_frame<B: ratatui::backend::Backend>(
     Ok(())
 }
 
+/// Tell the letters which daemon process each open orchestration is on.
+fn note_orchestrations_seen(ui: &mut UiState, pane: &dyn PaneController) {
+    for tab in &ui.orchestration_tab_panes {
+        let daemon = tab
+            .panes
+            .iter()
+            .find_map(|id| pane.pane_incarnation(id)?.as_deref().map(str::to_string));
+        if let Some(daemon) = daemon {
+            ui.orchestrator_letters.seen_on(&tab.id, &daemon);
+        }
+    }
+}
+
+/// The team `id` was closed, so its orchestrator's letter is free again.
+fn release_orchestrator_letter(ui: &mut UiState, id: Option<String>) {
+    if let Some(id) = id {
+        ui.orchestrator_letters.release(&id);
+    }
+}
+
 /// The orchestrator seats by pane id, and what each one's card is titled.
 ///
 /// An orchestrator stays open while its tab does, even while its pane is gone,
@@ -25075,18 +25121,19 @@ fn draw_frame<B: ratatui::backend::Backend>(
 fn orchestrator_seats(state: &AppState, ui: &mut UiState) -> HashMap<String, OrchestratorSeat> {
     let seats = &state.orchestrator_pane_ids;
     let mut open = Vec::new();
-    let mut seated: Vec<(usize, &String)> = Vec::new();
+    // Each seat's index in `open`, its pane and its tab's name for its role.
+    let mut seated: Vec<(usize, &String, Option<&String>)> = Vec::new();
     let mut in_a_tab: HashSet<&str> = HashSet::new();
-    for (id, panes) in &ui.orchestration_tab_panes {
-        in_a_tab.extend(panes.iter().map(String::as_str));
-        let pane = panes.iter().find(|pane| seats.contains(*pane));
-        if pane.is_none() && !ui.orchestrator_letters.holds(id) {
+    for tab in &ui.orchestration_tab_panes {
+        in_a_tab.extend(tab.panes.iter().map(String::as_str));
+        let slot = tab.panes.iter().position(|pane| seats.contains(pane));
+        if slot.is_none() && !ui.orchestrator_letters.holds(&tab.id) {
             continue;
         }
-        if let Some(pane) = pane {
-            seated.push((open.len(), pane));
+        if let Some(slot) = slot {
+            seated.push((open.len(), &tab.panes[slot], tab.roles.get(slot)));
         }
-        open.push(id.clone());
+        open.push(tab.id.clone());
     }
     let mut loose: Vec<&String> = seats
         .iter()
@@ -25101,16 +25148,21 @@ fn orchestrator_seats(state: &AppState, ui: &mut UiState) -> HashMap<String, Orc
     // Pane ids are numbers, mostly: the shorter is the older.
     loose.sort_by_key(|pane| (pane.len(), pane.as_str()));
     for pane in loose {
-        seated.push((open.len(), pane));
-        open.push(format!("pane:{pane}"));
+        seated.push((open.len(), pane, None));
+        open.push(format!("{}{pane}", crate::orchestrator_names::LOOSE_PREFIX));
     }
     let names = ui.orchestrator_letters.names(&open);
     seated
         .into_iter()
-        .map(|(index, pane)| {
+        .map(|(index, pane, tab_role)| {
+            let roles = [
+                state.pane_role_map.get(pane),
+                ui.daemon_role_names.get(pane),
+                tab_role,
+            ];
             let seat = OrchestratorSeat {
                 name: names[index].clone(),
-                role: state.pane_role_map.get(pane).cloned(),
+                roles: roles.into_iter().flatten().cloned().collect(),
             };
             (pane.clone(), seat)
         })
@@ -32730,20 +32782,8 @@ fn render_session_card(
         (chip_inbox, max_title)
     };
 
-    // Issue #15: a lettered orchestrator title gives up columns inside the
-    // word, not the letter at its end.
     if let Some(name) = display_name {
-        let used: usize = title_segments
-            .iter()
-            .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
-            .sum();
-        let excess = used.saturating_sub(title_budget);
-        if excess > 0
-            && let Some(short) = crate::orchestrator_names::shorten_keeping_letter(name, excess)
-            && let Some((label, _)) = title_segments.get_mut(2)
-        {
-            *label = format!(" · {short} ");
-        }
+        fit_lettered_title(&mut title_segments, name, title_budget);
     }
 
     let title_spans = truncate_styled_segments(title_segments, title_budget);
@@ -32790,6 +32830,47 @@ fn render_session_card(
 
     let content = Paragraph::new(lines);
     frame.render_widget(content, inner);
+}
+
+/// Issue #15: keep the letter of a lettered orchestrator title, which tells
+/// orchestrators apart, on a card too narrow for the whole of it. `segments`
+/// are the card's title: the number, the agent type, ` · <name> ` and any
+/// markers. The title gives up the word, then the agent type, then everything
+/// but the letter.
+fn fit_lettered_title(segments: &mut [(String, Style)], name: &str, budget: usize) {
+    use crate::orchestrator_names::{fit_lettered, letter_mark};
+    let width = unicode_width::UnicodeWidthStr::width;
+    let used: usize = segments.iter().map(|(text, _)| width(text.as_str())).sum();
+    let Some(letter) = letter_mark(name).filter(|_| used > budget) else {
+        return;
+    };
+    // A marker after the name is cut with a `…`, which takes one column.
+    let room = budget.saturating_sub(usize::from(segments.len() > 3));
+    let [(lead, _), (agent, _), (label, _), ..] = segments else {
+        return;
+    };
+    let spaced = |text: String, before: usize| {
+        if before + width(text.as_str()) < room {
+            format!("{text} ")
+        } else {
+            text
+        }
+    };
+    let lead_width = width(lead.as_str());
+    let typed = lead_width + width(agent.as_str()) + width(" · ");
+    if let Some(short) = fit_lettered(name, room.saturating_sub(typed)) {
+        *label = format!(" · {}", spaced(short, typed));
+        return;
+    }
+    agent.clear();
+    if let Some(short) = fit_lettered(name, room.saturating_sub(lead_width)) {
+        *label = spaced(short, lead_width);
+        return;
+    }
+    if lead_width + width(letter) > room {
+        *lead = if width(letter) < room { " " } else { "" }.to_string();
+    }
+    *label = letter.to_string();
 }
 
 /// PRD #2050: the most rows a card gives the daemon's agent notice, which
@@ -47976,19 +48057,192 @@ mod tests {
         );
     }
 
-    /// Scenario: A card titled `Orchestrator(B)` on narrower and narrower
-    /// cards shortens the word and keeps the letter in its title.
+    /// The top row of a selected or unselected card number 1 titled
+    /// `Orchestrator(B)`, `width` columns wide.
+    fn lettered_title_row(
+        session: &SessionState,
+        width: u16,
+        selected: bool,
+        density: CardDensity,
+    ) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, density.card_height());
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_session_card(
+                    frame,
+                    frame.area(),
+                    session,
+                    0,
+                    selected,
+                    Some(&"Orchestrator(B)".to_string()),
+                    Some(1),
+                    density,
+                    UiMode::Normal,
+                    None,
+                    Utc::now(),
+                );
+            })
+            .unwrap();
+        let drawn = buffer_to_string(terminal.backend().buffer());
+        drawn.lines().next().unwrap_or_default().to_string()
+    }
+
+    /// Scenario: draw a card titled `Orchestrator(B)` at every width from 25 to
+    /// 60 columns, selected and not, in each status, with and without a queued
+    /// message and the orphaned marker. The title always holds `(B)`: the word
+    /// is shortened first, and the agent type goes before the letter does.
     #[spec("orchestration/card-names/006")]
     #[test]
     fn card_names_006_a_narrow_card_keeps_the_letter() {
-        let session = make_session(SessionStatus::Idle);
-        let mut shortened = false;
-        for width in 34..=60u16 {
-            let rows = card_rows(&session, "Orchestrator(B)", width, CardDensity::Normal);
-            assert!(rows[0].contains("(B)"), "{width} columns: {}", rows[0]);
-            shortened |= rows[0].contains("…(B)");
+        let queued = crate::inbox_display::CardInbox {
+            pending: 1,
+            ..Default::default()
+        };
+        for status in [
+            SessionStatus::Idle,
+            SessionStatus::Thinking,
+            SessionStatus::Working,
+            SessionStatus::Compacting,
+            SessionStatus::WaitingForInput,
+            SessionStatus::Waiting,
+            SessionStatus::Blocked,
+            SessionStatus::Error,
+        ] {
+            let mut orphaned = make_session(status.clone());
+            orphaned.orchestration_orphaned = true;
+            for session in [
+                make_session(status.clone()),
+                session_with_inbox(status.clone(), &queued),
+                orphaned,
+            ] {
+                for selected in [false, true] {
+                    for density in [CardDensity::Minimal, CardDensity::Normal] {
+                        for width in 25..=60u16 {
+                            let row = lettered_title_row(&session, width, selected, density);
+                            assert!(
+                                row.contains("(B)"),
+                                "{status:?} {width} columns, selected {selected}: {row}"
+                            );
+                        }
+                    }
+                }
+            }
         }
-        assert!(shortened, "no width in the sweep was too narrow");
+        let idle = make_session(SessionStatus::Idle);
+        let row = lettered_title_row(&idle, 36, false, CardDensity::Normal);
+        assert!(row.contains("ClaudeCode · Orch"), "{row}");
+        assert!(row.contains("…(B)"), "{row}");
+        let asking = make_session(SessionStatus::WaitingForInput);
+        let row = lettered_title_row(&asking, 30, true, CardDensity::Normal);
+        assert!(row.contains("▸ 1 Orch…(B)"), "{row}");
+        assert!(!row.contains("ClaudeCode"), "{row}");
+    }
+
+    /// The tab of a team whose roles are `panes`, under the instance id `id`.
+    fn team_tab(id: &str, panes: &[&str]) -> crate::tab::OrchestrationTabPanes {
+        crate::tab::OrchestrationTabPanes {
+            id: id.into(),
+            panes: panes.iter().map(|pane| pane.to_string()).collect(),
+            roles: vec!["lead".into(); panes.len()],
+        }
+    }
+
+    /// Scenario: draw two teams in their tabs, then drop the first team's
+    /// orchestrator card while its tab stays. The other orchestrator still
+    /// reads `Orchestrator(B)`; with the first tab gone too it reads plain.
+    #[test]
+    #[spec("orchestration/card-names/007")]
+    fn card_names_007_a_team_keeps_its_letter_while_its_tab_is_open() {
+        let (mut state, mut ui) = named_card_deck(&[
+            ("pane-1", "lead", "lead", true),
+            ("pane-2", "lead", "lead", true),
+        ]);
+        ui.orchestration_tab_panes = vec![team_tab("x", &["pane-1"]), team_tab("y", &["pane-2"])];
+        assert_eq!(
+            drawn_card_names(&state, &mut ui),
+            ["Orchestrator(A)", "Orchestrator(B)"]
+        );
+        close_named_card(&mut state, &mut ui, "pane-1");
+        assert_eq!(drawn_card_names(&state, &mut ui), ["Orchestrator(B)"]);
+        ui.orchestration_tab_panes.remove(0);
+        assert_eq!(drawn_card_names(&state, &mut ui), ["Orchestrator"]);
+    }
+
+    /// Scenario: the project config renamed the start role after the daemon
+    /// started it, so the card is titled by one name and the deck registers
+    /// another. The card is still titled `Orchestrator`, whether the daemon's
+    /// record or the tab names the role the card carries.
+    #[test]
+    #[spec("orchestration/card-names/008")]
+    fn card_names_008_a_renamed_role_is_still_named_orchestrator() {
+        let (state, mut ui) = named_card_deck(&[("pane-1", "boss", "lead", true)]);
+        ui.daemon_role_names.insert("pane-1".into(), "lead".into());
+        assert_eq!(drawn_card_names(&state, &mut ui), ["Orchestrator"]);
+
+        let (state, mut ui) = named_card_deck(&[("pane-1", "boss", "lead", true)]);
+        ui.orchestration_tab_panes = vec![team_tab("x", &["pane-1"])];
+        assert_eq!(drawn_card_names(&state, &mut ui), ["Orchestrator"]);
+    }
+
+    /// Scenario: give two open teams their letters, then close one tab from the
+    /// TUI and have the other's panes stopped by another client one at a time.
+    /// Each letter is released only once its tab is gone.
+    #[test]
+    #[spec("orchestration/card-names/009")]
+    fn card_names_009_a_closed_team_releases_its_letter() {
+        use tokio::sync::RwLock;
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let config = orch_config_local("team");
+        let (first, _) = tab_manager
+            .open_orchestration_tab(&config, "/p", None, None, (24, 80))
+            .expect("open the first tab");
+        let (_, second_panes) = tab_manager
+            .open_orchestration_tab(&config, "/p", None, None, (24, 80))
+            .expect("open the second tab");
+        let ids: Vec<String> = tab_manager
+            .orchestration_tab_panes()
+            .into_iter()
+            .map(|tab| tab.id)
+            .collect();
+        let mut ui = default_ui();
+        ui.orchestrator_letters.names(&ids);
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+
+        close_tab_by_index(first, &mut ui, &state, &mut tab_manager, false);
+        assert!(!ui.orchestrator_letters.holds(&ids[0]));
+        assert!(ui.orchestrator_letters.holds(&ids[1]));
+
+        for (index, pane_id) in second_panes.iter().enumerate() {
+            assert!(
+                ui.orchestrator_letters.holds(&ids[1]),
+                "held while {index} of its panes are gone"
+            );
+            apply_pane_closure(
+                &state,
+                &*pc,
+                &mut tab_manager,
+                &mut ui,
+                &crate::state::PaneClosure {
+                    pane_id: pane_id.clone(),
+                    agent_id: None,
+                    queued_at: chrono::Utc::now(),
+                },
+            );
+        }
+        assert!(!ui.orchestrator_letters.holds(&ids[1]));
+    }
+
+    /// Scenario: register an orchestrator seat, then forget the placements of a
+    /// pane whose process was replaced. The seat goes with the role, so the
+    /// successor on that pane id is not titled as an orchestrator.
+    #[test]
+    fn forgetting_a_replaced_pane_drops_its_orchestrator_seat() {
+        let (mut state, _) = named_card_deck(&[("pane-1", "lead", "lead", true)]);
+        state.forget_replaced_role_placements(&["pane-1".to_string()]);
+        assert!(!state.orchestrator_pane_ids.contains("pane-1"));
+        assert!(!state.pane_role_map.contains_key("pane-1"));
     }
 
     /// A Needs Input session whose agent raised a Bash permission question
@@ -48232,11 +48486,11 @@ mod tests {
         assert!(top.contains("● Working held"), "{narrow}");
     }
 
-    /// Scenario: draw cards with an inbox line, for the orchestrator seat and
-    /// not, with a long name, a wide-character directory and a plain one, at
-    /// every density and every width from 0 to 90 columns. Nothing panics, and
-    /// the line is drawn at most once, never both in the top border and on the
-    /// `Dir:` row.
+    /// Scenario: draw cards with an inbox line, with a long name and a lettered
+    /// orchestrator title, a wide-character directory and a plain one, at every
+    /// density and every width from 0 to 90 columns. Nothing panics, the line is
+    /// drawn at most once, never both in the top border and on the `Dir:` row,
+    /// and from 34 columns the lettered title keeps its letter.
     #[test]
     #[spec("inbox/status/041")]
     fn status_041_an_inbox_line_on_any_card_size_never_panics_and_is_drawn_once() {
@@ -48271,17 +48525,20 @@ mod tests {
                     CardDensity::Spacious,
                 ] {
                     for width in 0..=90u16 {
-                        let rows = card_rows(
-                            &session,
-                            "orchestrator-with-a-very-long-role-name",
-                            width,
-                            density,
-                        );
-                        let drawn = rows.join("\n");
-                        assert!(
-                            drawn.matches('✉').count() <= 1,
-                            "{width} columns, {density:?}:\n{drawn}"
-                        );
+                        for name in ["orchestrator-with-a-very-long-role-name", "Orchestrator(B)"] {
+                            let rows = card_rows(&session, name, width, density);
+                            let drawn = rows.join("\n");
+                            assert!(
+                                drawn.matches('✉').count() <= 1,
+                                "{width} columns, {density:?}:\n{drawn}"
+                            );
+                            if name.ends_with("(B)") && width >= 34 {
+                                assert!(
+                                    rows[0].contains("(B)"),
+                                    "{width} columns, {density:?}:\n{drawn}"
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -48390,8 +48647,8 @@ mod tests {
     }
 
     /// Scenario: draw cards with a queued, a delivered, a stalled and an
-    /// uncertain inbox line, in an Idle and in a Blocked status, for the seat or
-    /// not, with a short and a long name, at every density and every width from 5
+    /// uncertain inbox line, in an Idle and in a Blocked status, with a short name,
+    /// a long one and a lettered orchestrator title, at every density and every width from 5
     /// to 90 columns. Wherever the line the top border
     /// carried before issue #2143 (`card_inbox_badge`) would have shown, the card
     /// shows a line somewhere, in the top border or on the `Dir:` row.
@@ -48427,7 +48684,11 @@ mod tests {
                 for cwd in ["/work/dot-agent-deck-worktree-name"] {
                     let mut session = session_with_inbox(status.clone(), inbox);
                     session.cwd = Some(cwd.to_string());
-                    for name in ["lead", "orchestrator-with-a-very-long-role-name"] {
+                    for name in [
+                        "lead",
+                        "orchestrator-with-a-very-long-role-name",
+                        "Orchestrator(B)",
+                    ] {
                         for density in [
                             CardDensity::Minimal,
                             CardDensity::Compact,

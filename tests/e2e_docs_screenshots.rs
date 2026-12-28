@@ -3666,13 +3666,13 @@ fn docs_screenshot_stop_refusal_launcher() {
 // of a saved team it did not start again.
 // ---------------------------------------------------------------------------
 
-/// The roles of every team in these scenes, the first one the start role.
 /// Whether `role` shows on screen: by its name, or, for the orchestrator
 /// seat, by the `Orchestrator` its card is titled.
 fn role_on_screen(grid: &str, role: &str) -> bool {
     grid.contains(role) || (role == "orchestrator" && grid.contains("· Orchestrator"))
 }
 
+/// The roles of every team in these scenes, the first one the start role.
 const TEAM_ROLES: [&str; 3] = ["orchestrator", "coder", "reviewer"];
 
 /// What a scene's printed warnings show in place of [`team_folders`]' path,

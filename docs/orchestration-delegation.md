@@ -124,7 +124,7 @@ p-13   coder         /home/me/shop          shop               coder
 p-20   docs-helper   /home/me/notes         -                  -
 ```
 
-`--json` prints one object per agent, and `--folder`, `--orchestration`, `--name` and `--pane` narrow the list the same way `inbox send` chooses. It exits 3 when no daemon is running. In the desktop app the orchestrator's row carries an `ORCHESTRATOR` badge. In the TUI its card is titled `Orchestrator` in place of its role name, for example `ClaudeCode · Orchestrator`. With two or more open they read `Orchestrator(A)`, `Orchestrator(B)` and so on, and each keeps its letter until you close it, also after you quit and reopen the TUI. A card you renamed keeps your name. On a narrow card the word is shortened and the letter stays.
+`--json` prints one object per agent, and `--folder`, `--orchestration`, `--name` and `--pane` narrow the list the same way `inbox send` chooses. It exits 3 when no daemon is running. In the desktop app the orchestrator's row carries an `ORCHESTRATOR` badge. In the TUI its card is titled `Orchestrator` in place of its role name, for example `ClaudeCode · Orchestrator`. With two or more open they read `Orchestrator(A)`, `Orchestrator(B)` and so on, and each keeps its letter until you close its team, also after you quit and reopen the TUI. A team whose orchestrator has exited is still open until you close the team, so it still counts and its letter stays taken. After the deck restarts, a team you have not restored keeps its letter for when it comes back. A card you renamed keeps your name. On a narrow card the word is shortened, then the agent type is left out, so that the letter stays.
 
 ### Send a message
 

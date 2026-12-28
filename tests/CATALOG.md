@@ -9875,15 +9875,43 @@ without depending on the config struct API.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_names_005_letters_survive_closing_and_reopening_the_tui`).
 - **Agent:** none; shell stand-ins started over the attach socket.
 - **Asserts:** across four attaches to one running daemon, a lone orchestrator reads `Orchestrator`, two read `(A)` and `(B)`, the second reads plain after the first is stopped, and a third takes `(A)` while the second shows `(B)` again.
-- **Does not assert:** letters across a daemon restart, or two TUIs attached at once.
+- **Does not assert:** letters across a daemon restart, or two TUIs attached at once (the unit tests in `src/orchestrator_names.rs` cover both against one file).
 - **Platform coverage:** mac+linux.
 
 ##### orchestration/card-names/006 — A narrow card keeps an orchestrator's letter.
 - **Layer:** L1 widget (`src/ui.rs`, `card_names_006_a_narrow_card_keeps_the_letter`).
 - **Agent:** none.
-- **Asserts:** from 34 to 60 columns the title of an `Orchestrator(B)` card still holds `(B)`, and on the narrowest the word is shortened before it.
-- **Does not assert:** cards narrower than 34 columns.
+- **Asserts:** from 25 to 60 columns, selected and not, in every status, with and without a queued message and the orphaned marker, the title of an `Orchestrator(B)` card holds `(B)`; the word is shortened first and the agent type is dropped before the letter.
+- **Does not assert:** cards narrower than 25 columns, or a card under 30 columns that also carries `held`.
 - **Platform coverage:** all.
+
+##### orchestration/card-names/007 — A team keeps its letter while its tab is open.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** with the orchestrators keyed by their tabs, one whose card is gone while its tab stays still holds its letter, and the letters go when the tab does.
+- **Does not assert:** how the tab is closed (`orchestration/card-names/009`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/008 — A role renamed in the config is still named Orchestrator.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** a card titled by the daemon's recorded role name, or by the tab's, reads `Orchestrator` although the deck registers the role under another name.
+- **Does not assert:** where the recorded name comes from (`orchestration/card-names/010`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/009 — A closed team releases its letter.
+- **Layer:** Fast (`src/ui.rs`, `TabManager` with a mock pane controller).
+- **Agent:** none.
+- **Asserts:** closing a tab from the TUI releases its letter; panes stopped by another client release it only when the last one takes the tab with it.
+- **Does not assert:** a team closed while no TUI is attached (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/010 — A role renamed in the config keeps its orchestrator mark through the real TUI.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_names_010_a_role_renamed_in_the_config_is_still_an_orchestrator`).
+- **Agent:** none; shell stand-ins started over the attach socket.
+- **Asserts:** with a config whose start role differs from the daemon's, a team found at attach and one started while attached both have orchestrator titles.
+- **Does not assert:** two on-demand instances.
+- **Platform coverage:** mac+linux.
 
 #### orchestration/address
 

@@ -130,3 +130,29 @@ fn card_names_005_letters_survive_closing_and_reopening_the_tui() {
     assert_card_name(&deck, "yteam", "Orchestrator(B)");
     assert_card_name(&deck, "zteam", "Orchestrator(A)");
 }
+
+/// Scenario: A team's start role is `orchestrator` on the daemon, while the folder's config has since renamed it `boss`. One team is running when the real TUI attaches and a second starts while it is attached; both cards are titled as orchestrators.
+#[spec("orchestration/card-names/010")]
+#[test]
+fn card_names_010_a_role_renamed_in_the_config_is_still_an_orchestrator() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let scratch = common::harness_tempdir().expect("scratch tempdir");
+    let folder = |team: &str| {
+        let dir = scratch.path().join(team);
+        std::fs::create_dir_all(&dir).expect("create the team's folder");
+        let config = format!(
+            "[[orchestrations]]\nname = \"{team}\"\n\
+             [[orchestrations.roles]]\nname = \"boss\"\ncommand = \"sh\"\nstart = true\n\
+             [[orchestrations.roles]]\nname = \"coder\"\ncommand = \"sh\"\n"
+        );
+        std::fs::write(dir.join(".dot-agent-deck.toml"), config).expect("write the config");
+        dir
+    };
+
+    start_orchestrator(&daemon, &folder("xteam"), "xteam");
+    let deck = attach_tui(&daemon, &scratch.path().join("state"));
+    assert_card_name(&deck, "xteam", "Orchestrator");
+    start_orchestrator(&daemon, &folder("yteam"), "yteam");
+    assert_card_name(&deck, "yteam", "Orchestrator(B)");
+    assert_card_name(&deck, "xteam", "Orchestrator(A)");
+}
