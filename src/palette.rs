@@ -172,8 +172,10 @@ pub const STATUS_AWAITING_COMMAND: Color = Color::LightBlue;
 
 /// Observing (issue #33) — the agent's turn is over and work it handed out is
 /// still open. Yellow, the owner's choice, and used by no status. It has the
-/// light-background weakness [`STATUS_WAITING`] records (1.70:1 on white), so
-/// the word `Observing` carries the meaning and the colour never says it alone.
+/// light-background weakness [`STATUS_WAITING`] records (1.70:1 on white).
+/// The card says the word `Observing` in it; the pane border and an
+/// orchestration tab's label carry the colour alone, and a tinted tab name is
+/// hard to read on a light background.
 pub const STATUS_OBSERVING: Color = Color::Yellow;
 
 // ---------------------------------------------------------------------------

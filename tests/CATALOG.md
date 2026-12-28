@@ -5399,6 +5399,27 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** what ends a delivery.
 - **Platform coverage:** mac+linux.
 
+##### daemon/observing/014 — The set is never read on a runtime worker.
+- **Layer:** Fast (`src/daemon_protocol.rs`, a one-worker runtime with the in-process attach server).
+- **Agent:** none.
+- **Asserts:** the broadcaster, `ListAgents` and the ordered subscription each read the set off the runtime's worker thread.
+- **Does not assert:** how long the inbox lock is waited for.
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/015 — A change wakes nobody while the inbox is held.
+- **Layer:** Fast (`src/inbox_hub.rs`).
+- **Agent:** none.
+- **Asserts:** no wake is pending while the lock is held, and one is after its release.
+- **Does not assert:** the dispatched units' lock.
+- **Platform coverage:** all.
+
+##### daemon/observing/016 — A client bounds the broadcast set.
+- **Layer:** Fast (`src/daemon_client.rs`, a scripted daemon).
+- **Agent:** none.
+- **Asserts:** ids not spelled as the deck spells them are dropped and the count is capped.
+- **Does not assert:** the marks in a listing.
+- **Platform coverage:** mac+linux.
+
 #### dashboard/observing
 
 ##### dashboard/observing/001 — Only an idle card reads Observing, in yellow.
@@ -5427,6 +5448,20 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** none.
 - **Asserts:** no bell while observing; one bell after.
 - **Does not assert:** the `on_alert` command.
+- **Platform coverage:** all.
+
+##### dashboard/observing/005 — A card with no agent is not observing.
+- **Layer:** Fast (`src/ui.rs`, `TestBackend`).
+- **Agent:** none.
+- **Asserts:** a quit agent's card reads No agent, counts idle, takes no border and rings the idle bell; after `/clear` it reads Observing.
+- **Does not assert:** a role whose declared agent was quit inside a live pane.
+- **Platform coverage:** all.
+
+##### dashboard/observing/006 — A declared agent counts; an exited role does not.
+- **Layer:** Fast (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** a card with only a config-declared agent reads Observing, and none of the surfaces does once the role is reported exited.
+- **Does not assert:** the exited card's drawing.
 - **Platform coverage:** all.
 
 #### orchestration/observing

@@ -293,6 +293,10 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
                     Ok(Some(BroadcastMsg::AgentLabel(label))) => {
                         state.write().await.queue_agent_label(label);
                     }
+                    // Issue #33: who is waiting on work it handed out.
+                    Ok(Some(BroadcastMsg::Observing(update))) => {
+                        state.write().await.apply_observing(&update);
+                    }
                     // PRD #741 M8 (issue #801 item 3): a `kind` tag this
                     // build does not know, from a newer daemon. Ignored
                     // rather than escalated — there is no payload to act
@@ -307,10 +311,6 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
                     // the loop and reconnects. A daemon pushing the new
                     // variant regularly therefore took the TUI's event
                     // stream down every time it did.
-                    // Issue #33: who is waiting on work it handed out.
-                    Ok(Some(BroadcastMsg::Observing(update))) => {
-                        state.write().await.apply_observing(&update);
-                    }
                     Ok(Some(BroadcastMsg::Unknown)) => {
                         tracing::debug!(
                             "subscribe_events: ignoring a broadcast kind this build does \

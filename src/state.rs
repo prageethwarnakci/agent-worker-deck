@@ -1588,9 +1588,18 @@ fn release_subagent_wait(session: &mut SessionState, ended: &str) -> bool {
 
 impl SessionState {
     /// Issue #33: whether this session's card reads `Observing`, given the
-    /// agents waiting on work they handed out.
-    pub fn reads_observing(&self, observing_agents: &HashSet<String>) -> bool {
+    /// agents waiting on work they handed out and, for a card whose agent has
+    /// not identified itself, the type its config declares. A card with no
+    /// agent never does: nobody there is waiting.
+    pub fn reads_observing(
+        &self,
+        observing_agents: &HashSet<String>,
+        declared_agent_type: Option<&AgentType>,
+    ) -> bool {
+        let has_agent = self.agent_type != AgentType::None
+            || declared_agent_type.is_some_and(|declared| *declared != AgentType::None);
         matches!(self.status, SessionStatus::Idle | SessionStatus::Unknown)
+            && has_agent
             && self
                 .agent_id
                 .as_ref()
@@ -8877,12 +8886,23 @@ impl AppState {
     }
 
     /// Issue #33: whether `session`'s card reads `Observing`: its agent is
-    /// waiting on work it handed out and has nothing of its own to show.
+    /// waiting on work it handed out and has nothing of its own to show. Knows
+    /// no declared agent type; the TUI, which does, asks
+    /// [`SessionState::reads_observing`] with it.
     pub fn is_observing(&self, session: &SessionState) -> bool {
-        session.reads_observing(&self.observing_agents)
+        session.reads_observing(&self.observing_agents, None)
     }
 
     pub fn aggregate_stats(&self) -> DashboardStats {
+        self.aggregate_stats_where(|session| self.is_observing(session))
+    }
+
+    /// [`Self::aggregate_stats`], counting as observing the sessions
+    /// `observing` says are.
+    pub fn aggregate_stats_where(
+        &self,
+        observing: impl Fn(&SessionState) -> bool,
+    ) -> DashboardStats {
         let mut stats = DashboardStats::default();
         for session in self.sessions.values() {
             if session.agent_type == AgentType::None {
@@ -8896,7 +8916,7 @@ impl AppState {
                 SessionStatus::Error => stats.errors += 1,
                 SessionStatus::Blocked => stats.blocked += 1,
                 SessionStatus::Waiting => stats.awaiting += 1,
-                SessionStatus::Idle | SessionStatus::Unknown if self.is_observing(session) => {
+                SessionStatus::Idle | SessionStatus::Unknown if observing(session) => {
                     stats.observing += 1
                 }
                 SessionStatus::Idle => stats.idle += 1,

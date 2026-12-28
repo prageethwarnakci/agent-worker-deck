@@ -21,12 +21,26 @@ use tokio::sync::{Notify, broadcast};
 use crate::agent_pty::{AgentPtyRegistry, AgentRecord};
 use crate::event::BroadcastMsg;
 
+/// Most agents a client keeps from one broadcast.
+pub const MAX_OBSERVING_AGENTS: usize = 4096;
+
 /// The payload of [`BroadcastMsg::Observing`]: every agent that is waiting on
 /// work it handed out, by agent id. It replaces what a client holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservingAgents {
     #[serde(default)]
     pub agent_ids: Vec<String>,
+}
+
+impl ObservingAgents {
+    /// What a client keeps of a daemon's set: ids spelled as the deck spells
+    /// them, at most [`MAX_OBSERVING_AGENTS`] of them.
+    pub fn sanitized(mut self) -> Self {
+        self.agent_ids
+            .retain(|id| crate::agent_pty::is_valid_pane_id_env(id));
+        self.agent_ids.truncate(MAX_OBSERVING_AGENTS);
+        self
+    }
 }
 
 /// Where the records the set is derived from say they changed.
@@ -55,6 +69,15 @@ impl Changes {
         self.notify.notify_one();
     }
 
+    /// Test seam: whether a change is waiting to be read, taking it.
+    #[cfg(test)]
+    pub(crate) fn take_wake(&self) -> bool {
+        use std::future::Future;
+        let notified = std::pin::pin!(self.notify.notified());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        notified.poll(&mut context).is_ready()
+    }
+
     fn take_repeat(&self) -> Option<bool> {
         self.repeat.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
@@ -79,7 +102,13 @@ pub async fn run_broadcast(
     loop {
         changes.notify.notified().await;
         let repeat = changes.take_repeat();
-        let observing = registry.observing_agents();
+        // Reading takes the inbox's lock, so off the runtime's workers.
+        let reader = Arc::clone(&registry);
+        let read = tokio::task::spawn_blocking(move || reader.observing_agents()).await;
+        let Ok(observing) = read else {
+            tracing::warn!("could not read who is waiting on handed-out work");
+            continue;
+        };
         let again = repeat.is_some_and(|marked| marked || !observing.is_empty());
         if observing != sent || again {
             let _ = event_tx.send(BroadcastMsg::Observing(ObservingAgents {

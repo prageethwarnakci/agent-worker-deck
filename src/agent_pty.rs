@@ -8996,6 +8996,9 @@ pub struct AgentPtyRegistry {
     /// Issue #33: where the records the observing set is derived from say
     /// they changed ([`crate::observing`]).
     observing: Arc<crate::observing::Changes>,
+    /// Test seam: the threads that have read the observing set.
+    #[cfg(test)]
+    observing_readers: Mutex<Vec<std::thread::ThreadId>>,
     /// PRD #1590: where an answer to a follow-up goes. See
     /// [`crate::unit_follow_up`]. A leaf: never held with
     /// `dispatched_units`.
@@ -11727,6 +11730,8 @@ impl AgentPtyRegistry {
                     .with_observing_changes(Arc::clone(&observing)),
             ),
             observing,
+            #[cfg(test)]
+            observing_readers: Mutex::new(Vec::new()),
             reply_routes: crate::lock_rank::RankedMutex::new(
                 crate::unit_follow_up::ReplyRoutes::default(),
             ),
@@ -11797,6 +11802,11 @@ impl AgentPtyRegistry {
     /// ([`crate::observing`]). Takes the inbox's and the dispatched units'
     /// locks one after the other, so a caller holds neither.
     pub fn observing_agents(&self) -> std::collections::BTreeSet<String> {
+        #[cfg(test)]
+        self.observing_readers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(std::thread::current().id());
         let mut agents = self.inbox().open_job_owners();
         agents.extend(
             self.dispatched_units()
@@ -11805,6 +11815,15 @@ impl AgentPtyRegistry {
                 .filter(|agent| !agent.is_empty()),
         );
         agents
+    }
+
+    /// Test seam: the threads [`Self::observing_agents`] has run on.
+    #[cfg(test)]
+    pub(crate) fn observing_readers_for_test(&self) -> Vec<std::thread::ThreadId> {
+        self.observing_readers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Issue #33: where [`Self::observing_agents`] changes are announced.

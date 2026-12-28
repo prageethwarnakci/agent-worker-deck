@@ -95,7 +95,7 @@ While a card reads **Waiting**, the agent takes prompts and messages as an **Idl
 
 An agent that delegated a task to a worker, or dispatched a separate unit, reads **Observing** on its TUI card while it has nothing else to show. **Working**, **Thinking**, **Needs Input**, **Error**, **Blocked** and **Waiting** show as themselves.
 
-- A delegated task stays open until the worker reports it.
+- A delegated task stays open until the worker reports it, or until the deck stops expecting a report: it gave up handing the task over, you cancelled it, or the worker was closed or given a newer task.
 - A dispatched unit stays open until it has reported and you have closed it. One that stops or crashes before reporting also stays open until you close it.
 
 The card does not blink, and the pane border, the stats bar (`observing`) and an otherwise idle team tab follow it. The idle bell stays quiet, and rings once when the last job closes if the agent is still idle. The agent takes prompts and messages, and `dot-agent-deck close` treats it, as an **Idle** one. `dot-agent-deck daemon status --json` keeps the status `Idle` and adds `"observing": true`. The desktop app shows it as idle.

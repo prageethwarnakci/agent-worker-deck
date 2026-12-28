@@ -17,7 +17,57 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// A held [`InboxHub`] state lock (rank R3, `crate::lock_rank`).
-type HubGuard<'a> = crate::lock_rank::RankedGuard<'a, { crate::lock_rank::R3 }, HubState>;
+/// The hub held.
+///
+/// Issue #33: an open-job change made under it is announced once the lock is
+/// released, so the reader it wakes does not meet the lock held. Field order
+/// is what releases the lock first.
+struct HubGuard<'a> {
+    state: crate::lock_rank::RankedGuard<'a, { crate::lock_rank::R3 }, HubState>,
+    wake: WakeOpenJobs,
+}
+
+impl<'a> HubGuard<'a> {
+    fn new(state: crate::lock_rank::RankedGuard<'a, { crate::lock_rank::R3 }, HubState>) -> Self {
+        Self {
+            state,
+            wake: WakeOpenJobs(None),
+        }
+    }
+}
+
+impl std::ops::Deref for HubGuard<'_> {
+    type Target = HubState;
+
+    fn deref(&self) -> &HubState {
+        &self.state
+    }
+}
+
+impl std::ops::DerefMut for HubGuard<'_> {
+    fn deref_mut(&mut self) -> &mut HubState {
+        &mut self.state
+    }
+}
+
+impl Drop for HubGuard<'_> {
+    fn drop(&mut self) {
+        if std::mem::take(&mut self.state.open_jobs_changed) {
+            self.wake.0 = self.state.observing.get().cloned();
+        }
+    }
+}
+
+/// Announces an open-job change when dropped.
+struct WakeOpenJobs(Option<Arc<crate::observing::Changes>>);
+
+impl Drop for WakeOpenJobs {
+    fn drop(&mut self) {
+        if let Some(changes) = self.0.take() {
+            changes.changed();
+        }
+    }
+}
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
@@ -723,6 +773,9 @@ struct HubState {
     /// Issue #33: told when a delegation starts or stops being posted, and
     /// after every section that may have changed the task ledger.
     observing: Arc<std::sync::OnceLock<Arc<crate::observing::Changes>>>,
+    /// Issue #33: the open jobs may have changed under the lock held now;
+    /// [`HubGuard`] says so once it is released.
+    open_jobs_changed: bool,
     /// Whether the torn report state was logged, so it is logged once.
     torn_logged: bool,
     /// PRD #1666 part 3, round 5: this run's retained-report store, once the
@@ -773,11 +826,9 @@ impl HubState {
         result
     }
 
-    /// Issue #33: say the open jobs may have changed.
-    fn observing_changed(&self) {
-        if let Some(changes) = self.observing.get() {
-            changes.changed();
-        }
+    /// Issue #33: note that the open jobs may have changed.
+    fn observing_changed(&mut self) {
+        self.open_jobs_changed = true;
     }
 
     /// Read this round's report state, unless a section tore it.
@@ -1072,6 +1123,7 @@ impl InboxHub {
                 exited_ledgers: Vec::new(),
                 pending_posts: HashMap::new(),
                 observing: Arc::clone(&observing),
+                open_jobs_changed: false,
                 card_notice_sink: None,
                 owed_card_notices: Vec::new(),
                 late_acks: HashMap::new(),
@@ -1156,13 +1208,13 @@ impl InboxHub {
     /// it: every existing hub path recovers (PRD #1666 part 3, round 5, plan
     /// D15 rule 1).
     fn lock(&self) -> HubGuard<'_> {
-        self.state.lock_recovering()
+        HubGuard::new(self.state.lock_recovering())
     }
 
     /// The hub's state for a destructor, or for a helper only destructors
     /// call: never panics (`crate::lock_rank::RankedMutex::lock_in_drop`).
     fn lock_in_drop(&self, on_poison: crate::lock_rank::OnPoison) -> Option<HubGuard<'_>> {
-        self.state.lock_in_drop(on_poison)
+        self.state.lock_in_drop(on_poison).map(HubGuard::new)
     }
 
     /// PRD #1666 part 3, round 5: this run's retained-report store.
@@ -9895,6 +9947,27 @@ mod tests {
         })
         .unwrap()
         .unwrap();
+    }
+
+    /// Scenario: The open jobs change while the inbox is held; whoever reads them is woken only after it is let go.
+    #[spec("daemon/observing/015")]
+    #[test]
+    fn observing_015_a_change_wakes_nobody_while_the_hub_is_held() {
+        let hub = hub();
+        let changes = Arc::new(crate::observing::Changes::default());
+        hub.set_observing_changes(Arc::clone(&changes));
+        bind_open_task(&hub, "task-held");
+        assert!(changes.take_wake(), "a new task is announced");
+        {
+            let mut st = hub.lock();
+            st.guarded_section(|_, reports| {
+                reports.tasks.open_task_mut("task-held").unwrap().delivery =
+                    crate::report_recovery::TaskDelivery::Ended;
+            })
+            .unwrap();
+            assert!(!changes.take_wake(), "woken while the hub is held");
+        }
+        assert!(changes.take_wake(), "the change is announced on release");
     }
 
     /// Scenario: A task whose delivery ended without the worker taking it is no longer a job its orchestrator waits on, though the ledger still holds it.
