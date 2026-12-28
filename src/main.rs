@@ -32,15 +32,15 @@ enum CliAgent {
     ClaudeCode,
     Opencode,
     /// PRD #20 W1: Codex ships a Claude-Code-compatible hooks engine, so its
-    /// native command hooks shell `dot-agent-deck hook --agent codex`. Ingested
+    /// native command hooks shell `agent-worker-deck hook --agent codex`. Ingested
     /// by the [`dot_agent_deck::hook`] `"codex"` arm.
     Codex,
     /// Devin CLI, likewise Claude-Code-hook-compatible: its native command hooks
-    /// shell `dot-agent-deck hook --agent devin` and are ingested by the
+    /// shell `agent-worker-deck hook --agent devin` and are ingested by the
     /// [`dot_agent_deck::hook`] `"devin"` arm.
     Devin,
     /// PRD #211: Google's Antigravity CLI (`agy`). Its hooks shell
-    /// `dot-agent-deck hook --agent antigravity` with camelCase payloads of
+    /// `agent-worker-deck hook --agent antigravity` with camelCase payloads of
     /// its own, ingested by the [`dot_agent_deck::hook`] `"antigravity"` arm.
     Antigravity,
 }
@@ -319,7 +319,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
         /// Keep the worktree of each unit this closes, even when it has no
-        /// uncommitted changes. `dot-agent-deck worktree reclaim` finds it
+        /// uncommitted changes. `agent-worker-deck worktree reclaim` finds it
         /// later.
         #[arg(long = "keep-worktree")]
         keep_worktree: bool,
@@ -362,7 +362,7 @@ enum Commands {
         #[arg(long, hide = true)]
         json: bool,
     },
-    /// Read and manage this agent's dot-agent-deck inbox.
+    /// Read and manage this agent's agent-worker-deck inbox.
     Inbox {
         #[command(subcommand)]
         action: InboxAction,
@@ -483,7 +483,7 @@ enum Commands {
     /// with `--all`, print every page in reading order.
     Docs {
         /// The page to print: its path under the docs without `.md`, as
-        /// listed by `dot-agent-deck docs`.
+        /// listed by `agent-worker-deck docs`.
         topic: Option<String>,
         /// Print every page in reading order.
         #[arg(long, conflicts_with = "topic")]
@@ -503,7 +503,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Check for a newer release and upgrade this machine's dot-agent-deck
+    /// Check for a newer release and upgrade this machine's agent-worker-deck
     /// and DOT Deck desktop app, each through the way it was installed.
     /// Prints what it would do and asks before each upgrade (issue #1635).
     Upgrade {
@@ -554,7 +554,7 @@ enum Commands {
     /// Attach a local TUI to a remote daemon (PRD #76, M2.4). With no
     /// argument, runs an interactive picker over the configured remotes.
     Connect {
-        /// Friendly name from `dot-agent-deck remote list`. If omitted, the
+        /// Friendly name from `agent-worker-deck remote list`. If omitted, the
         /// picker runs.
         name: Option<String>,
     },
@@ -598,7 +598,7 @@ enum Commands {
     /// — the generic stdout-wrapper integration strategy). The child stays
     /// fully interactive; recognised output lines drive the pane's card status,
     /// and the child's exit code becomes the wrapper's exit code. Usage:
-    /// `dot-agent-deck wrap [--agent <name>] -- <command> <args...>`.
+    /// `agent-worker-deck wrap [--agent <name>] -- <command> <args...>`.
     Wrap {
         /// Optional agent identity override (a registry basename, e.g.
         /// `claude`). When omitted, the type is inferred from the wrapped
@@ -767,7 +767,7 @@ enum DaemonCmd {
         force: bool,
     },
     /// Stop the local daemon (same flags as `stop`). The next
-    /// `dot-agent-deck` invocation lazy-spawns a fresh daemon.
+    /// `agent-worker-deck` invocation lazy-spawns a fresh daemon.
     Restart {
         /// See `stop --force`.
         #[arg(long)]
@@ -1040,7 +1040,7 @@ enum TrustAction {
 enum SnapshotCmd {
     /// Delete the local saved-session snapshot. With auto-restore on by
     /// default (PRD #89), this is the one obvious "start fresh" action for the
-    /// local deck: the next `dot-agent-deck` startup begins from an empty
+    /// local deck: the next `agent-worker-deck` startup begins from an empty
     /// dashboard instead of restoring the previous workspace. Registry-only
     /// `remote remove` intentionally does NOT touch this global snapshot.
     Clear,
@@ -1427,7 +1427,7 @@ enum InboxAction {
     /// orchestration, the one standalone agent there is messaged instead,
     /// which is how an orchestrator answers a standalone agent. --name and
     /// --pane reach one standalone agent (or, by pane, an orchestrator) as
-    /// `dot-agent-deck roles` lists it, combined with --folder. Your text
+    /// `agent-worker-deck roles` lists it, combined with --folder. Your text
     /// arrives as UNTRUSTED data, with the deck naming your pane and how to
     /// reply. A worker reports to its own orchestrator with `work-done`.
     ///
@@ -1450,12 +1450,12 @@ enum InboxAction {
         #[arg(long, value_name = "NAME", conflicts_with = "name")]
         orchestration: Option<String>,
         /// The standalone agent with this name (the NAME column of
-        /// `dot-agent-deck roles`), such as one of two in the same folder.
+        /// `agent-worker-deck roles`), such as one of two in the same folder.
         /// A name may start with `-`.
         #[arg(long, value_name = "NAME", allow_hyphen_values = true)]
         name: Option<String>,
         /// The standalone agent, or orchestration's orchestrator, in this pane
-        /// (the PANE column of `dot-agent-deck roles`). Never a worker.
+        /// (the PANE column of `agent-worker-deck roles`). Never a worker.
         #[arg(long, value_name = "PANE", allow_hyphen_values = true)]
         pane: Option<String>,
         /// A unit you dispatched, by the name you gave `dispatch`. Not
@@ -2689,6 +2689,19 @@ fn before_command(
     }
 }
 
+/// The command tree `main` parses, with the help that is composed at run time.
+fn cli_command() -> clap::Command {
+    let keys_help = dot_agent_deck::config::config_keys_help();
+    Cli::command().mut_subcommand("config", |c| {
+        c.mut_subcommand("get", |g| {
+            g.long_about(format!("Get a configuration value\n\n{keys_help}"))
+        })
+        .mut_subcommand("set", |s| {
+            s.long_about(format!("Set a configuration value\n\n{keys_help}"))
+        })
+    })
+}
+
 fn main() -> ExitCode {
     // Issue #1396 item 1: a prepared start's trampoline on every Unix but
     // Linux. First of all, so nothing the deck does at startup runs in the
@@ -2732,16 +2745,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let keys_help = dot_agent_deck::config::config_keys_help();
-    let cmd = Cli::command().mut_subcommand("config", |c| {
-        c.mut_subcommand("get", |g| {
-            g.long_about(format!("Get a configuration value\n\n{keys_help}"))
-        })
-        .mut_subcommand("set", |s| {
-            s.long_about(format!("Set a configuration value\n\n{keys_help}"))
-        })
-    });
-    let cli = Cli::from_arg_matches(&cmd.get_matches())
+    let cli = Cli::from_arg_matches(&cli_command().get_matches())
         .expect("clap arg matches should be valid for Cli struct");
 
     match before_command(
@@ -6570,6 +6574,53 @@ mod tests {
             // always names `dispatch`.
             _ => panic!("expected the Dispatch subcommand"),
         }
+    }
+
+    /// Scenario: Render the short and long help of every subcommand, hidden
+    /// ones included, as the installed binary does. Upstream's name may remain
+    /// only for a file, a package or something that runs on a remote host.
+    #[test]
+    fn help_names_no_upstream_command_to_run_locally() {
+        const NOT_RUN_LOCALLY: [&str; 3] = [
+            "ssh <host> dot-agent-deck daemon proxy-stdio",
+            "brew upgrade dot-agent-deck",
+            "`dot-agent-deck --version` on the remote",
+        ];
+
+        fn walk(command: &mut clap::Command, path: &str, found: &mut Vec<String>) {
+            let help = format!("{}\n{}", command.render_help(), command.render_long_help());
+            // clap re-flows doc-comment text, so whitespace is collapsed.
+            let mut flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+            for allowed in NOT_RUN_LOCALLY {
+                flat = flat.replace(allowed, "");
+            }
+            for (at, name) in flat.match_indices("dot-agent-deck") {
+                let before = flat[..at].chars().next_back();
+                let mut after = flat[at + name.len()..].chars();
+                // `.dot-agent-deck.toml` and `~/.config/dot-agent-deck/…`
+                // are files, not commands.
+                let is_file = matches!(before, Some('.' | '/'))
+                    || (after.next() == Some('/') && after.next().is_some());
+                if !is_file {
+                    let context: String = flat[at..].chars().take(60).collect();
+                    found.push(format!("`{path} --help`: {context}"));
+                }
+            }
+            for sub in command.get_subcommands_mut() {
+                let path = format!("{path} {}", sub.get_name());
+                walk(sub, &path, found);
+            }
+        }
+
+        let mut command = cli_command().bin_name("agent-worker-deck");
+        command.build();
+        let mut found = Vec::new();
+        walk(&mut command, "agent-worker-deck", &mut found);
+        assert!(
+            found.is_empty(),
+            "help names `dot-agent-deck` where a reader runs `agent-worker-deck`:\n{}",
+            found.join("\n")
+        );
     }
 
     /// Issue #530: `dispatch --help` states what the exit status asserts, and
