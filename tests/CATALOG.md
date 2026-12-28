@@ -9878,6 +9878,13 @@ without depending on the config struct API.
 - **Does not assert:** letters across a daemon restart, or two TUIs attached at once.
 - **Platform coverage:** mac+linux.
 
+##### orchestration/card-names/006 — A narrow card keeps an orchestrator's letter.
+- **Layer:** L1 widget (`src/ui.rs`, `card_names_006_a_narrow_card_keeps_the_letter`).
+- **Agent:** none.
+- **Asserts:** from 34 to 60 columns the title of an `Orchestrator(B)` card still holds `(B)`, and on the narrowest the word is shortened before it.
+- **Does not assert:** cards narrower than 34 columns.
+- **Platform coverage:** all.
+
 #### orchestration/address
 
 ##### orchestration/address/001 — Send outside text by folder to the owning orchestrator alone.

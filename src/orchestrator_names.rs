@@ -133,6 +133,16 @@ impl OrchestratorLetters {
     }
 }
 
+/// A lettered title `excess` columns too long for its card, shortened inside
+/// the word so that the letter, which tells orchestrators apart, is not what
+/// the card's edge cuts off. `None` for any other name.
+pub(crate) fn shorten_keeping_letter(name: &str, excess: usize) -> Option<String> {
+    let letter = name.strip_prefix(NAME)?.strip_prefix('(')?;
+    // One column of the word goes to the `…`.
+    let kept = NAME.len().saturating_sub(excess + 1).max(1);
+    Some(format!("{}…({letter}", &NAME[..kept]))
+}
+
 /// `0` is `A`, `25` is `Z`, then `AA`, `AB`, ...
 fn letter_name(mut index: usize) -> String {
     let mut name = Vec::new();
@@ -179,6 +189,18 @@ mod tests {
 
     fn keys(keys: &[&str]) -> Vec<String> {
         keys.iter().map(|key| key.to_string()).collect()
+    }
+
+    #[test]
+    fn only_a_lettered_title_is_shortened_inside_the_word() {
+        let shorten = |name, excess| shorten_keeping_letter(name, excess);
+        assert_eq!(
+            shorten("Orchestrator(B)", 1).as_deref(),
+            Some("Orchestrat…(B)")
+        );
+        assert_eq!(shorten("Orchestrator(AB)", 40).as_deref(), Some("O…(AB)"));
+        assert_eq!(shorten("Orchestrator", 3), None);
+        assert_eq!(shorten("release-boss", 3), None);
     }
 
     #[test]

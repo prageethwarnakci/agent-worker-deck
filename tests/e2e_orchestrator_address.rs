@@ -493,6 +493,13 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
         fixture.deck.send_keys(b"\r");
         assert!(common::wait_until(WAIT, || fixture.records().len() == 2));
         let sidebar_width = usize::from(cols) * 34 / 100;
+        // At 120 columns the status badge leaves too little room for the whole
+        // name, which is cut like any other.
+        let title = if cols == 120 {
+            "· Orchestra…"
+        } else {
+            "· Orchestrator "
+        };
         fixture
             .deck
             .wait_until_grid("orchestrator card name", |grid| {
@@ -508,10 +515,10 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
                     .map(|(index, _)| index);
                 worker.is_some_and(|worker| {
                     let leader = sidebar[..worker].join("\n");
-                    leader.contains("· Orchestrator ")
+                    leader.contains(title)
                         && leader.contains("Working")
                         && leader.contains("queued")
-                        && sidebar.join("\n").matches("· Orchestrator").count() == 1
+                        && sidebar.join("\n").matches("· Orchestra").count() == 1
                 })
             });
         let grid = fixture.deck.snapshot_grid();
@@ -537,7 +544,7 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
             "expected Working status and queued inbox at {cols} columns\n{grid}"
         );
         assert!(
-            sidebar[leader].contains("· Orchestrator "),
+            sidebar[leader].contains(title),
             "the name belongs on the orchestrator card\n{grid}"
         );
         assert!(

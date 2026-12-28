@@ -15,6 +15,12 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 fn has_role_card(grid: &str, name: &str) -> bool {
+    // The orchestrator seat's card is titled `Orchestrator`, not by its role.
+    let name = if name == "orchestrator" {
+        "Orchestrator"
+    } else {
+        name
+    };
     let label = format!("· {name} ");
     grid.lines().any(|line| line.contains(&label))
 }

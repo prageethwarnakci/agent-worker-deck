@@ -399,7 +399,7 @@ fn delegate_024_real_orchestrator_acts_on_submitted_silence_notice() {
         });
     assert!(
         common::wait_until(Duration::from_secs(30), || {
-            has_role_status(&deck.snapshot_grid(), "orchestrator", "Idle")
+            has_role_status(&deck.snapshot_grid(), "Orchestrator", "Idle")
         }),
         "the orchestrator never returned to Idle after its initial delegate turn\nFinal grid:\n{}",
         deck.snapshot_grid()

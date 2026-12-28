@@ -32730,6 +32730,22 @@ fn render_session_card(
         (chip_inbox, max_title)
     };
 
+    // Issue #15: a lettered orchestrator title gives up columns inside the
+    // word, not the letter at its end.
+    if let Some(name) = display_name {
+        let used: usize = title_segments
+            .iter()
+            .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+            .sum();
+        let excess = used.saturating_sub(title_budget);
+        if excess > 0
+            && let Some(short) = crate::orchestrator_names::shorten_keeping_letter(name, excess)
+            && let Some((label, _)) = title_segments.get_mut(2)
+        {
+            *label = format!(" · {short} ");
+        }
+    }
+
     let title_spans = truncate_styled_segments(title_segments, title_budget);
     block = block.title(Line::from(title_spans)).title({
         let mut badge = vec![Span::styled(status_text, status_style)];
@@ -47958,6 +47974,21 @@ mod tests {
             drawn_card_names(&state, &mut ui),
             ["Orchestrator(B)", "release-boss"]
         );
+    }
+
+    /// Scenario: A card titled `Orchestrator(B)` on narrower and narrower
+    /// cards shortens the word and keeps the letter in its title.
+    #[spec("orchestration/card-names/006")]
+    #[test]
+    fn card_names_006_a_narrow_card_keeps_the_letter() {
+        let session = make_session(SessionStatus::Idle);
+        let mut shortened = false;
+        for width in 34..=60u16 {
+            let rows = card_rows(&session, "Orchestrator(B)", width, CardDensity::Normal);
+            assert!(rows[0].contains("(B)"), "{width} columns: {}", rows[0]);
+            shortened |= rows[0].contains("…(B)");
+        }
+        assert!(shortened, "no width in the sweep was too narrow");
     }
 
     /// A Needs Input session whose agent raised a Bash permission question
