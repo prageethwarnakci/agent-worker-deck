@@ -38,7 +38,7 @@ gh pr merge <n> --merge --match-head-commit <head-sha>
 git fetch origin && git merge-base --is-ancestor "$tag" origin/main
 ```
 
-On a conflict over something in the list below, keep ours (CLAUDE.md rule 31). After resolving, check that each item is still there, because a lost one may not turn any check red.
+On a conflict over something in the list below, keep ours (CLAUDE.md rule 31). After resolving, check that each item is still there. `cargo xtask linkage-check` fails when some of them are lost (its `fork-declined-items` rule), but losing one of the others may not turn any check red.
 
 ## What this repository changes
 

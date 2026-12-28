@@ -1,0 +1,495 @@
+//! Rule `fork-declined-items` (issue #8): what this repository removed or turned
+//! off must not come back with an upstream sync. A sync can re-add a file or a
+//! workflow job as a clean, non-conflicting change that nobody reads, so a
+//! local and CI gate has to notice it. `docs/develop/fork-sync-workflow.md`
+//! lists what this repository changes; CLAUDE.md rule 32 names the jobs that
+//! are turned off.
+//!
+//! What it checks:
+//!
+//! 1. `.mcp.json` is absent.
+//! 2. Windows jobs stay off: a job whose id contains `windows`, or whose
+//!    `runs-on` or `strategy` names Windows, carries the upstream-only gate.
+//! 3. Desktop app jobs and release bundles stay off: a job whose id starts with
+//!    `desktop`, or which runs `tauri build`, carries the same gate.
+//! 4. The other turned-off jobs keep their gate: `nix` and every job of the
+//!    docs site, stale and main-red workflows carry the upstream-only gate, and
+//!    `build-macos` stays off on pull requests.
+//! 5. The release repository (`src/repo_identity.rs`) is not upstream.
+//! 6. Every workflow file is one already known here, so that a sync cannot add
+//!    or rename one unseen. A new file is added to `KNOWN_WORKFLOWS` once it
+//!    has been checked.
+//!
+//! **Only what files show.** A workflow can also be disabled in GitHub's
+//! settings, which is how the release, release-publish, tag-release, agent
+//! review and agentic maintenance workflows are off. No file records that, so
+//! enabling one of them does not fail this check.
+//!
+//! Upstream pointers that issue #24 still tracks (Homebrew tap, bootstrap
+//! script, download URLs in scripts and docs) are deliberately not checked.
+
+use std::path::Path;
+
+use yaml_rust2::{Yaml, YamlLoader};
+
+pub const NAME: &str = "fork-declined-items";
+
+pub const SUMMARY: &str = "What this repository removed or turned off stays that way: no \
+     `.mcp.json`, Windows, desktop app, docs site, stale, main-red and `nix` jobs gated off, \
+     `build-macos` off on pull requests, a release repository that is not upstream, and no workflow \
+     file this repository does not know. Workflows \
+     disabled only in GitHub's settings are not visible to it.";
+
+const UPSTREAM_SLUG: &str = "vfarcic/dot-agent-deck";
+
+/// The `if:` condition that turns a job off here.
+const UPSTREAM_GATE: &str = "github.repository == 'vfarcic/dot-agent-deck'";
+
+/// The condition that keeps `build-macos` off on pull requests.
+const NOT_ON_PULL_REQUEST: &str = "github.event_name != 'pull_request'";
+
+const WORKFLOW_DIR: &str = ".github/workflows";
+
+/// The workflow files that have been checked here. A workflow is turned off in
+/// GitHub's settings by its file, so a new or renamed one must not pass unseen.
+const KNOWN_WORKFLOWS: &[&str] = &[
+    "aarch64-crossbuild-check.yml",
+    "agentics-maintenance.yml",
+    "ci.yml",
+    "docs-preview.yml",
+    "docs-publish.yml",
+    "docs.yml",
+    "main-red-backstop.yml",
+    "pr-review-batch.yml",
+    "pr-review.lock.yml",
+    "release-publish.yml",
+    "release.yml",
+    "rerun-unacquired.yml",
+    "stale.yml",
+    "tag-release.yml",
+];
+
+/// Workflows in which every job is turned off.
+const OFF_WORKFLOWS: &[&str] = &[
+    "docs.yml",
+    "docs-preview.yml",
+    "docs-publish.yml",
+    "stale.yml",
+    "main-red-backstop.yml",
+];
+
+/// Single turned-off jobs that no id or content pattern below recognises.
+const OFF_JOBS: &[(&str, &str)] = &[("ci.yml", "nix")];
+
+const POINTER: &str = "this repository removed or turned it off (CLAUDE.md rule 32, \
+     docs/develop/fork-sync-workflow.md)";
+
+/// Run the rule over the checkout at `root`. An empty vector is a pass. An
+/// absent input is not a failure, so synthetic fixture repositories pass.
+pub fn run(root: &Path) -> Vec<String> {
+    let mut failures = Vec::new();
+    check_mcp_json(root, &mut failures);
+    check_workflows(root, &mut failures);
+    check_release_repository(root, &mut failures);
+    failures
+}
+
+fn check_mcp_json(root: &Path, failures: &mut Vec<String>) {
+    // `symlink_metadata`, so a dangling link counts as well.
+    if root.join(".mcp.json").symlink_metadata().is_ok() {
+        failures.push(format!(".mcp.json exists: {POINTER}"));
+    }
+}
+
+fn check_workflows(root: &Path, failures: &mut Vec<String>) {
+    let dir = root.join(WORKFLOW_DIR);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            failures.push(format!("cannot read {WORKFLOW_DIR}: {e}"));
+            return;
+        }
+    };
+    let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    files.sort();
+    for path in files {
+        let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !(file.ends_with(".yml") || file.ends_with(".yaml")) {
+            continue;
+        }
+        if !KNOWN_WORKFLOWS.contains(&file) {
+            failures.push(format!(
+                "{WORKFLOW_DIR}/{file}: unknown workflow file; check whether it must be turned \
+                 off here (CLAUDE.md rule 32), then add it to `KNOWN_WORKFLOWS` in \
+                 xtask/linkage-check/src/fork_declined_items.rs"
+            ));
+        }
+        let docs = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| YamlLoader::load_from_str(&text).map_err(|e| e.to_string()));
+        match docs {
+            Ok(docs) => {
+                for doc in &docs {
+                    check_jobs(file, doc, failures);
+                }
+            }
+            Err(e) => failures.push(format!("cannot read {WORKFLOW_DIR}/{file}: {e}")),
+        }
+    }
+}
+
+fn check_jobs(file: &str, doc: &Yaml, failures: &mut Vec<String>) {
+    let Some(jobs) = doc["jobs"].as_hash() else {
+        return;
+    };
+    for (id, job) in jobs {
+        let Some(id) = id.as_str() else { continue };
+        let condition = job["if"].as_str().unwrap_or_default();
+
+        let kind = if is_windows_job(id, job) {
+            Some("Windows job")
+        } else if is_desktop_job(id, job) {
+            Some("desktop app job")
+        } else if OFF_WORKFLOWS.contains(&file) || OFF_JOBS.contains(&(file, id)) {
+            Some("turned-off job")
+        } else {
+            None
+        };
+        if let Some(kind) = kind
+            && !requires(condition, UPSTREAM_GATE)
+        {
+            // Gating a matrix job would also turn off the other systems.
+            let remedy = if any_string(&job["strategy"], &names_windows) {
+                ", or, if the job also builds other systems, remove the Windows leg from its \
+                 matrix instead"
+            } else {
+                ""
+            };
+            failures.push(format!(
+                "{WORKFLOW_DIR}/{file}: {kind} `{id}` is turned on; its `if:` must require \
+                 `{UPSTREAM_GATE}`{remedy}: {POINTER}"
+            ));
+        }
+
+        if file == "ci.yml" && id == "build-macos" && !requires(condition, NOT_ON_PULL_REQUEST) {
+            failures.push(format!(
+                "{WORKFLOW_DIR}/{file}: `{id}` is turned on for pull requests; its `if:` must \
+                 require `{NOT_ON_PULL_REQUEST}`: {POINTER}"
+            ));
+        }
+    }
+}
+
+fn is_windows_job(id: &str, job: &Yaml) -> bool {
+    names_windows(id)
+        || any_string(&job["runs-on"], &names_windows)
+        || any_string(&job["strategy"], &names_windows)
+}
+
+fn names_windows(s: &str) -> bool {
+    s.to_ascii_lowercase().contains("windows")
+}
+
+fn is_desktop_job(id: &str, job: &Yaml) -> bool {
+    id.starts_with("desktop")
+        || job["steps"].as_vec().is_some_and(|steps| {
+            steps
+                .iter()
+                .filter_map(|step| step["run"].as_str())
+                .flat_map(str::lines)
+                .any(|line| !line.trim_start().starts_with('#') && line.contains("tauri build"))
+        })
+}
+
+fn any_string(node: &Yaml, pred: &dyn Fn(&str) -> bool) -> bool {
+    match node {
+        Yaml::String(s) => pred(s),
+        Yaml::Array(items) => items.iter().any(|item| any_string(item, pred)),
+        Yaml::Hash(map) => map.values().any(|value| any_string(value, pred)),
+        _ => false,
+    }
+}
+
+/// Whether the `if:` expression can only be true when `wanted` is: `wanted` is
+/// one of its top-level `&&` terms, and no top-level `||` gets around it.
+///
+/// GitHub reads a value with any text outside a single `${{ }}`, a trailing
+/// newline included, as a non-empty string, which is always true. So a value
+/// holding `${{` counts only when it is exactly one wrapper.
+fn requires(condition: &str, wanted: &str) -> bool {
+    let expr = if condition.contains("${{") {
+        match condition
+            .strip_prefix("${{")
+            .and_then(|rest| rest.strip_suffix("}}"))
+        {
+            Some(inner) if !inner.contains("${{") && !inner.contains("}}") => inner,
+            _ => return false,
+        }
+    } else {
+        condition
+    };
+
+    let mut terms = Vec::new();
+    let (mut depth, mut quoted, mut start) = (0i32, false, 0);
+    let mut chars = expr.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let doubled = chars.peek().is_some_and(|&(_, next)| next == c);
+        match c {
+            '\'' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '|' if depth == 0 && doubled => return false,
+            '&' if depth == 0 && doubled => {
+                terms.push(&expr[start..at]);
+                chars.next();
+                start = at + 2;
+            }
+            _ => {}
+        }
+    }
+    terms.push(&expr[start..]);
+    terms
+        .iter()
+        .any(|term| term.split_whitespace().collect::<Vec<_>>().join(" ") == wanted)
+}
+
+fn check_release_repository(root: &Path, failures: &mut Vec<String>) {
+    const SEAM: &str = "src/repo_identity.rs";
+    let text = match std::fs::read_to_string(root.join(SEAM)) {
+        Ok(text) => text,
+        // `src/version.rs` reads the seam, so where it exists the seam must
+        // too: a moved seam would otherwise silence this check.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && !root.join("src/version.rs").is_file() =>
+        {
+            return;
+        }
+        Err(e) => {
+            failures.push(format!(
+                "cannot read {SEAM}, so the release repository is unchecked: {e}"
+            ));
+            return;
+        }
+    };
+    let slugs: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("derive_repo_identity!(\""))
+        .filter_map(|rest| rest.split_once('"'))
+        .map(|(slug, _)| slug)
+        .collect();
+    match slugs.as_slice() {
+        [slug] if slug.eq_ignore_ascii_case(UPSTREAM_SLUG) => failures.push(format!(
+            "{SEAM} points the release repository at upstream ({slug}): {POINTER}"
+        )),
+        [_] => {}
+        _ => failures.push(format!(
+            "{SEAM}: expected one `derive_repo_identity!(\"<owner>/<repo>\")` line, found {}, so \
+             the release repository is unchecked",
+            slugs.len()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (rel, contents) in files {
+            let path = tmp.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        tmp
+    }
+
+    fn failures_for(rel: &str, contents: &str) -> Vec<String> {
+        run(tree(&[(rel, contents)]).path())
+    }
+
+    /// One workflow holding one job, `body` being its indented keys.
+    fn job(file: &str, id: &str, body: &str) -> Vec<String> {
+        failures_for(
+            &format!("{WORKFLOW_DIR}/{file}"),
+            &format!("jobs:\n  {id}:\n{body}"),
+        )
+    }
+
+    fn gated() -> String {
+        format!("    if: {UPSTREAM_GATE} && needs.changes.outputs.linux_jobs != 'false'\n")
+    }
+
+    fn assert_one_failure(failures: &[String], needle: &str) {
+        assert_eq!(failures.len(), 1, "got {failures:?}");
+        assert!(failures[0].contains(needle), "got {failures:?}");
+    }
+
+    #[test]
+    fn this_checkout_passes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert_eq!(run(&root), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_empty_tree_passes() {
+        assert_eq!(run(tree(&[]).path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn mcp_json_fails() {
+        assert_one_failure(&failures_for(".mcp.json", "{}\n"), ".mcp.json exists");
+        assert!(failures_for("docs/.mcp.json.md", "text\n").is_empty());
+    }
+
+    #[test]
+    fn a_windows_job_must_be_gated() {
+        for (id, body) in [
+            ("build-windows", "    runs-on: ubuntu-latest\n"),
+            ("portable", "    runs-on: windows-latest\n"),
+            ("labelled", "    runs-on: [self-hosted, Windows]\n"),
+            (
+                "matrixed",
+                "    strategy:\n      matrix:\n        include:\n          - os: windows-11-arm\n    runs-on: ${{ matrix.os }}\n",
+            ),
+        ] {
+            assert_one_failure(&job("ci.yml", id, body), "Windows job");
+            let body = format!("{}{body}", gated());
+            assert_eq!(job("ci.yml", id, &body), Vec::<String>::new(), "{id}");
+        }
+        assert!(job("ci.yml", "test", "    runs-on: ubuntu-latest\n").is_empty());
+    }
+
+    #[test]
+    fn a_desktop_job_or_bundle_must_be_gated() {
+        for (file, id, body) in [
+            ("ci.yml", "desktop-web", "    runs-on: ubuntu-latest\n"),
+            (
+                "release.yml",
+                "bundle",
+                "    steps:\n      - run: |\n          pnpm tauri build\n",
+            ),
+        ] {
+            assert_one_failure(&job(file, id, body), "desktop app job");
+            let body = format!("{}{body}", gated());
+            assert_eq!(job(file, id, &body), Vec::<String>::new(), "{id}");
+        }
+        let comment = "    steps:\n      - run: |\n          # unlike tauri build\n          ls\n";
+        assert!(job("ci.yml", "test", comment).is_empty());
+    }
+
+    #[test]
+    fn a_turned_off_job_must_stay_gated() {
+        let body = "    runs-on: ubuntu-latest\n";
+        let off = OFF_WORKFLOWS
+            .iter()
+            .map(|file| (*file, "any"))
+            .chain(OFF_JOBS.iter().copied());
+        for (file, id) in off {
+            assert_one_failure(&job(file, id, body), "turned-off job");
+            let body = format!("{}{body}", gated());
+            assert_eq!(job(file, id, &body), Vec::<String>::new(), "{file}");
+        }
+        assert!(job("release.yml", "nix", body).is_empty());
+    }
+
+    #[test]
+    fn build_macos_stays_off_pull_requests() {
+        let on = "    if: github.event_name != 'workflow_dispatch'\n";
+        assert_one_failure(&job("ci.yml", "build-macos", on), "on for pull requests");
+        let off = format!("    if: {NOT_ON_PULL_REQUEST} && inputs.build_macos\n");
+        assert!(job("ci.yml", "build-macos", &off).is_empty());
+    }
+
+    #[test]
+    fn a_gate_counts_only_as_a_required_term() {
+        for condition in [
+            UPSTREAM_GATE.to_string(),
+            format!("${{{{ {UPSTREAM_GATE} && !inputs.skip }}}}"),
+            format!("always() && (a || b)\n  && {UPSTREAM_GATE}"),
+        ] {
+            assert!(requires(&condition, UPSTREAM_GATE), "{condition}");
+        }
+        for condition in [
+            String::new(),
+            "github.repository != 'vfarcic/dot-agent-deck'".to_string(),
+            format!("{UPSTREAM_GATE} || always()"),
+            format!("a && {UPSTREAM_GATE} || b"),
+            format!("a || ({UPSTREAM_GATE})"),
+            format!("!({UPSTREAM_GATE})"),
+            format!("contains('&& {UPSTREAM_GATE} &&', x)"),
+            // Always true to GitHub: text outside a single `${{ }}`.
+            format!("${{{{ {UPSTREAM_GATE} }}}}\n"),
+            format!("${{{{ inputs.x }}}} && {UPSTREAM_GATE}"),
+            format!("{UPSTREAM_GATE} && ${{{{ inputs.x }}}}"),
+            format!("${{{{ inputs.x }}}} && {UPSTREAM_GATE} && ${{{{ inputs.y }}}}"),
+            format!("${{{{ inputs.x }}}} && {UPSTREAM_GATE} }}}}"),
+        ] {
+            assert!(!requires(&condition, UPSTREAM_GATE), "{condition}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_workflow_file_fails() {
+        let body = format!("{}    runs-on: ubuntu-latest\n", gated());
+        for file in ["nightly.yml", "release-v2.yaml"] {
+            assert_one_failure(&job(file, "any", &body), "unknown workflow file");
+        }
+        for file in KNOWN_WORKFLOWS {
+            assert_eq!(job(file, "any", &body), Vec::<String>::new(), "{file}");
+        }
+        assert!(failures_for(".github/workflows/notes.md", "text\n").is_empty());
+    }
+
+    #[test]
+    fn a_windows_matrix_entry_also_offers_removing_the_leg() {
+        let matrixed = "    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    runs-on: ${{ matrix.os }}\n";
+        assert_one_failure(
+            &job("release.yml", "build", matrixed),
+            "remove the Windows leg",
+        );
+        let plain = job("ci.yml", "portable", "    runs-on: windows-latest\n");
+        assert!(
+            !plain[0].contains("remove the Windows leg"),
+            "got {plain:?}"
+        );
+    }
+
+    #[test]
+    fn an_unparsable_workflow_fails() {
+        assert_one_failure(
+            &failures_for(".github/workflows/ci.yml", "jobs: [\n"),
+            "cannot read",
+        );
+    }
+
+    #[test]
+    fn the_release_repository_must_not_be_upstream() {
+        let seam = |slug: &str| {
+            failures_for(
+                "src/repo_identity.rs",
+                &format!("derive_repo_identity!(\"{slug}\");\n"),
+            )
+        };
+        assert!(seam("owner/agent-worker-deck").is_empty());
+        assert_one_failure(&seam(UPSTREAM_SLUG), "at upstream");
+        assert_one_failure(&seam("VFarcic/Dot-Agent-Deck"), "at upstream");
+    }
+
+    #[test]
+    fn a_moved_or_reshaped_release_seam_fails() {
+        assert_one_failure(
+            &failures_for("src/version.rs", "\n"),
+            "release repository is unchecked",
+        );
+        assert_one_failure(
+            &failures_for("src/repo_identity.rs", "pub const SLUG: &str = \"a/b\";\n"),
+            "found 0",
+        );
+    }
+}
