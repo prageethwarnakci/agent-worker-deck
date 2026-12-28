@@ -757,7 +757,9 @@ fn assert_drifted_snapshot_left_unrestored(deck: &TuiDeck, sentinel: &Path) {
     // the restore pass is over, and a card it restored is on screen.
     let drawn = common::wait_until(common::load_scaled(Duration::from_secs(15)), || {
         let grid = deck.snapshot_grid();
-        grid.contains("No active agents") || grid.contains("orchestrator")
+        grid.contains("No active agents")
+            || grid.contains("orchestrator")
+            || grid.contains("· Orchestrator")
     });
     assert!(
         drawn,

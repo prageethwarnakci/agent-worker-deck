@@ -50,6 +50,14 @@ use common::TuiDeck;
 use dot_agent_deck::daemon_protocol::TabMembership;
 use spec::spec;
 
+/// Whether the orchestrator's card carries `status` on its title line. The card
+/// is titled `Orchestrator`, not by the role, and may be cut short when its
+/// status badges leave little room.
+fn orchestrator_card_shows(grid: &str, status: &str) -> bool {
+    grid.lines()
+        .any(|line| line.contains("· Orch") && line.contains(status))
+}
+
 /// Scenario: Open a real deck whose orchestrator command reports waiting, running and waiting from inside its own pane, then forge running and SessionStart from outside that pane with its public identity and no token. Its visible card must keep the legitimate status and identity after each forgery, and its own later finished event must still drive the card to Idle.
 #[spec("orchestration/provenance/003")]
 #[test]
@@ -83,7 +91,7 @@ fn provenance_003_outside_status_events_cannot_drive_a_spawned_panes_card() {
         Duration::from_secs(20),
     );
     deck.wait_until_grid("own status renders Thinking", |grid| {
-        grid.contains("orchestrator") && grid.contains("Thinking")
+        orchestrator_card_shows(grid, "Thinking")
     });
     std::fs::write(deck.workdir().join("status-waiting"), b"go").expect("release own waiting");
     let own_waiting = sub.wait_for(
@@ -95,7 +103,7 @@ fn provenance_003_outside_status_events_cannot_drive_a_spawned_panes_card() {
         Duration::from_secs(20),
     );
     deck.wait_until_grid("own status renders Needs Input", |grid| {
-        grid.contains("orchestrator") && grid.contains("Needs Input")
+        orchestrator_card_shows(grid, "Needs Input")
     });
 
     let forged = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
@@ -125,7 +133,7 @@ fn provenance_003_outside_status_events_cannot_drive_a_spawned_panes_card() {
     if forgery_landed {
         deck.wait_until_grid(
             "outside running erroneously drove the visible card",
-            |grid| grid.contains("orchestrator") && grid.contains("Thinking"),
+            |grid| orchestrator_card_shows(grid, "Thinking"),
         );
     }
     assert!(
@@ -170,7 +178,7 @@ fn provenance_003_outside_status_events_cannot_drive_a_spawned_panes_card() {
     );
     std::fs::write(deck.workdir().join("status-finished"), b"go").expect("release own finished");
     deck.wait_until_grid("own later status still drives the card", |grid| {
-        grid.contains("orchestrator") && grid.contains("Idle") && !grid.contains("Needs Input")
+        orchestrator_card_shows(grid, "Idle") && !grid.contains("Needs Input")
     });
 }
 
