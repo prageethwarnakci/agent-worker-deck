@@ -1112,6 +1112,20 @@ fn probe_047_submit_and_clear_recover_suspension_but_do_not_grant_empty() {
             "ordinary notice never reached its line: {:?}",
             f.input()
         );
+        // The deck writes `after-line.reached` once its write to the pane has
+        // returned, but the composer puts those bytes in its capture only when
+        // it next reads the pane. Take `first` once the capture holds the whole
+        // line, not as soon as the marker exists.
+        assert!(
+            common::wait_until(inbox::wait_budget(), || {
+                let bytes = f.input();
+                let capture = String::from_utf8_lossy(&bytes);
+                let typed = capture.rsplit('\r').next().unwrap_or_default();
+                inbox::is_ring_line(typed.trim_start_matches(char::is_control), &original)
+            }),
+            "the capture never held the whole line for {original}: {:?}",
+            f.input()
+        );
         let first = f.input();
         assert!(
             !first.ends_with(b"\r"),
