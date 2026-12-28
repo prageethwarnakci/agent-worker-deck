@@ -14,15 +14,19 @@
 //! on no longer lists it ([`OrchestratorLetters::reconcile`]). After a daemon
 //! restart that second test says nothing, so those letters stay, up to
 //! [`STORE_CAP`] of them.
+//!
+//! The letters are asked for while drawing, so a TUI waits only [`LOCK_WAIT`]
+//! for another to let go of the file and then carries on from memory.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::platform::trusted_dir::TrustedDir;
-use crate::project_trust::{lock_named, read_bounded, write_replacing};
+use crate::project_trust::{lock_named_within, read_bounded, write_replacing};
 
 const NAME: &str = "Orchestrator";
 
@@ -34,6 +38,13 @@ const STORE_LOCK: &str = "letters.lock";
 
 /// The most orchestrations the file remembers, beyond the open ones.
 const STORE_CAP: usize = 64;
+
+/// The longest a TUI waits for the file while another holds it.
+const LOCK_WAIT: Duration = Duration::from_millis(200);
+
+/// The longest daemon process id that is kept. The daemon names it, and a
+/// longer one could grow the file past what is read back.
+const DAEMON_ID_MAX: usize = 128;
 
 /// The start of the key of an orchestrator with no instance id, followed by its
 /// pane id. The daemon refuses an instance id holding a control character, so
@@ -81,6 +92,9 @@ pub(crate) struct OrchestratorLetters {
     state_dir: Option<PathBuf>,
     /// A held orchestrator was seen on another daemon process than saved.
     restamp: bool,
+    /// Teams closed here whose line may still be on file.
+    released: HashSet<String>,
+    lock_wait: Duration,
 }
 
 /// The letters' folder, locked against other TUIs while this is held.
@@ -90,10 +104,10 @@ struct Store {
 }
 
 impl Store {
-    fn open(state_dir: &Path) -> io::Result<Self> {
+    fn open(state_dir: &Path, wait: Duration) -> io::Result<Self> {
         crate::platform::fsperm::create_owner_only_dir(state_dir)?;
         let dir = TrustedDir::anchor(state_dir)?.child(STORE_DIR, true)?;
-        let lock = lock_named(&dir, STORE_LOCK)?;
+        let lock = lock_named_within(&dir, STORE_LOCK, wait)?;
         Ok(Self { dir, _lock: lock })
     }
 
@@ -107,13 +121,12 @@ impl Store {
         }
     }
 
-    fn write(&self, entries: &[Entry]) {
+    /// Whether the file now holds `entries`.
+    fn write(&self, entries: &[Entry]) -> bool {
         let written = serde_json::to_string(entries)
             .map_err(io::Error::other)
             .and_then(|text| write_replacing(&self.dir, STORE_FILE, &text));
-        if let Err(error) = written {
-            warn(&error);
-        }
+        written.inspect_err(warn).is_ok()
     }
 }
 
@@ -128,6 +141,7 @@ impl OrchestratorLetters {
     pub(crate) fn persisted_at(state_dir: PathBuf) -> Self {
         Self {
             state_dir: Some(state_dir),
+            lock_wait: LOCK_WAIT,
             ..Self::default()
         }
     }
@@ -138,13 +152,16 @@ impl OrchestratorLetters {
     }
 
     fn store(&self) -> Option<Store> {
-        Store::open(self.state_dir.as_deref()?)
+        Store::open(self.state_dir.as_deref()?, self.lock_wait)
             .inspect_err(warn)
             .ok()
     }
 
     /// The orchestration `id` is open on the daemon process `daemon`.
     pub(crate) fn seen_on(&mut self, id: &str, daemon: &str) {
+        if daemon.len() > DAEMON_ID_MAX {
+            return;
+        }
         if self.daemons.get(id).map(String::as_str) != Some(daemon) {
             self.daemons.insert(id.to_string(), daemon.to_string());
             self.restamp |= self.held.contains_key(id);
@@ -180,8 +197,12 @@ impl OrchestratorLetters {
     /// read until after it is written, and what it says wins over memory, so
     /// TUIs sharing it agree.
     fn assign(&mut self, open: &[&str]) {
+        self.released.retain(|id| !open.contains(&id.as_str()));
         let store = self.store();
-        let stored = store.as_ref().and_then(Store::read);
+        let mut stored = store.as_ref().and_then(Store::read);
+        if let Some(entries) = &mut stored {
+            entries.retain(|entry| !self.released.contains(&entry.id));
+        }
         let mut changed = std::mem::take(&mut self.restamp);
         if let Some(entries) = &stored {
             // What is neither open here nor on file was released elsewhere.
@@ -245,7 +266,9 @@ impl OrchestratorLetters {
                         })
                     }),
             );
-            store.write(&entries);
+            if store.write(&entries) {
+                self.released.clear();
+            }
         }
     }
 
@@ -253,6 +276,7 @@ impl OrchestratorLetters {
     pub(crate) fn release(&mut self, id: &str) {
         self.held.remove(id);
         self.daemons.remove(id);
+        self.released.insert(id.to_string());
         let Some(store) = self.store() else {
             return;
         };
@@ -260,17 +284,18 @@ impl OrchestratorLetters {
             return;
         };
         let before = entries.len();
-        entries.retain(|entry| entry.id != id);
-        if entries.len() != before {
-            store.write(&entries);
+        entries.retain(|entry| !self.released.contains(&entry.id));
+        if entries.len() == before || store.write(&entries) {
+            self.released.clear();
         }
     }
 
     /// Release the letters of teams closed while no TUI was watching. `list`
-    /// answers the daemon process now running and the orchestrations it has,
-    /// and is asked with the file locked, so a team saved by another TUI
-    /// started before the listing. A team last seen on another daemon process
-    /// stays: it may yet be restored.
+    /// answers the daemon process now running and the orchestrations it has.
+    /// It is asked with the file unlocked, since the daemon may be slow, and
+    /// only a line that was on file before the question is removed, so a team
+    /// another TUI saves meanwhile stays. A team last seen on another daemon
+    /// process stays too: it may yet be restored.
     pub(crate) fn reconcile(&mut self, list: impl FnOnce() -> Option<(String, HashSet<String>)>) {
         let Some(state_dir) = &self.state_dir else {
             return;
@@ -278,22 +303,33 @@ impl OrchestratorLetters {
         if !state_dir.join(STORE_DIR).join(STORE_FILE).exists() {
             return;
         }
+        // The lock is let go of at the end of this statement.
+        let Some(before_listing) = self.store().and_then(|store| store.read()) else {
+            return;
+        };
+        if before_listing.iter().all(|entry| entry.daemon.is_none()) {
+            return;
+        }
+        let Some((daemon, live)) = list() else {
+            return;
+        };
+        let gone: Vec<Entry> = before_listing
+            .into_iter()
+            .filter(|entry| {
+                entry.daemon.as_deref() == Some(daemon.as_str()) && !live.contains(&entry.id)
+            })
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
         let Some(store) = self.store() else {
             return;
         };
         let Some(mut entries) = store.read() else {
             return;
         };
-        if entries.iter().all(|entry| entry.daemon.is_none()) {
-            return;
-        }
-        let Some((daemon, live)) = list() else {
-            return;
-        };
         let before = entries.len();
-        entries.retain(|entry| {
-            entry.daemon.as_deref() != Some(daemon.as_str()) || live.contains(&entry.id)
-        });
+        entries.retain(|entry| !gone.contains(entry));
         if entries.len() != before {
             store.write(&entries);
         }
@@ -301,10 +337,11 @@ impl OrchestratorLetters {
 }
 
 /// The letter of a lettered title, in its brackets: `(B)`. `None` for any other
-/// name.
+/// name, one that only starts like a lettered title included.
 pub(crate) fn letter_mark(name: &str) -> Option<&str> {
-    name.strip_prefix(NAME)
-        .filter(|letter| letter.starts_with('('))
+    let mark = name.strip_prefix(NAME)?;
+    let letters = mark.strip_prefix('(')?.strip_suffix(')')?;
+    (!letters.is_empty() && letters.bytes().all(|byte| byte.is_ascii_uppercase())).then_some(mark)
 }
 
 /// The longest form of a lettered title that fits `columns`: whole, or
@@ -384,6 +421,25 @@ mod tests {
         assert_eq!(fit_lettered("Orchestrator(B)", 4), None);
         assert_eq!(fit_lettered("Orchestrator", 3), None);
         assert_eq!(fit_lettered("release-boss", 3), None);
+    }
+
+    #[test]
+    fn a_name_that_only_starts_like_a_lettered_title_is_left_whole() {
+        let long = format!("Orchestrator({}", "x".repeat(100));
+        let closed = format!("{long})");
+        for name in [
+            long.as_str(),
+            closed.as_str(),
+            "Orchestrator(east) backend migration",
+            "Orchestrator()",
+            "Orchestrator(b)",
+            "Orchestrator(B) two",
+            "Orchestrator(B",
+        ] {
+            assert_eq!(letter_mark(name), None, "{name}");
+            assert_eq!(fit_lettered(name, 20), None, "{name}");
+        }
+        assert_eq!(letter_mark("Orchestrator(AB)"), Some("(AB)"));
     }
 
     #[test]
@@ -511,6 +567,39 @@ mod tests {
     }
 
     #[test]
+    fn a_team_saved_while_the_daemon_is_asked_stays() {
+        let dir = state();
+        let mut first = at(&dir);
+        first.seen_on("x", "one");
+        first.seen_on("y", "one");
+        first.names(&keys(&["x", "y"]));
+
+        at(&dir).reconcile(|| {
+            let mut other = at(&dir);
+            other.seen_on("y", "one");
+            other.seen_on("z", "one");
+            other.names(&keys(&["y", "z"]));
+            assert_eq!(on_file(&dir).len(), 3, "the file is not held");
+            listing("one", &["y"])
+        });
+        assert_eq!(on_file(&dir), [("y".to_string(), 1), ("z".to_string(), 2)]);
+    }
+
+    #[test]
+    fn an_overlong_daemon_process_id_is_not_kept() {
+        let dir = state();
+        let mut letters = at(&dir);
+        let longest = "d".repeat(DAEMON_ID_MAX);
+        letters.seen_on("x", &longest);
+        letters.seen_on("y", &"d".repeat(DAEMON_ID_MAX + 1));
+        letters.names(&keys(&["x", "y"]));
+        let text = std::fs::read_to_string(file(&dir)).unwrap();
+        let entries: Vec<Entry> = serde_json::from_str(&text).unwrap();
+        let daemons: Vec<Option<String>> = entries.into_iter().map(|entry| entry.daemon).collect();
+        assert_eq!(daemons, [Some(longest), None]);
+    }
+
+    #[test]
     fn a_damaged_file_is_replaced() {
         let dir = state();
         let mut first = at(&dir);
@@ -568,15 +657,19 @@ mod tests {
         assert!(!pending.exists(), "no temporary file is left");
     }
 
+    fn hold(state: &tempfile::TempDir) -> Store {
+        Store::open(state.path(), LOCK_WAIT).unwrap()
+    }
+
     #[test]
     fn a_tui_waits_for_the_one_holding_the_file() {
         let dir = state();
-        let held = Store::open(dir.path()).unwrap();
-        let path = dir.path().to_path_buf();
-        let waiting = std::thread::spawn(move || {
-            OrchestratorLetters::persisted_at(path).names(&keys(&["x", "y"]))
-        });
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let held = hold(&dir);
+        let mut letters = at(&dir);
+        // Far longer than the holder keeps it, however loaded the machine.
+        letters.lock_wait = Duration::from_secs(60);
+        let waiting = std::thread::spawn(move || letters.names(&keys(&["x", "y"])));
+        std::thread::sleep(Duration::from_millis(300));
         assert!(!waiting.is_finished(), "read while another TUI held it");
         held.write(&[Entry {
             id: "x".into(),
@@ -588,5 +681,36 @@ mod tests {
             waiting.join().unwrap(),
             ["Orchestrator(B)", "Orchestrator(A)"]
         );
+    }
+
+    /// The other TUI never lets go: each call still returns, and works from
+    /// memory. A team closed meanwhile leaves the file at the next write.
+    #[test]
+    fn a_tui_does_not_wait_for_good_on_a_held_file() {
+        let dir = state();
+        let mut letters = at(&dir);
+        letters.seen_on("x", "one");
+        letters.names(&keys(&["x"]));
+        let held = hold(&dir);
+
+        let (done, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let titles = letters.names(&keys(&["x", "y"]));
+            letters.release("x");
+            letters.reconcile(|| listing("one", &[]));
+            done.send((titles, letters)).unwrap();
+        });
+        let (titles, mut letters) = returned
+            .recv_timeout(Duration::from_secs(60))
+            .expect("returned while the file was held");
+        assert_eq!(titles, ["Orchestrator(A)", "Orchestrator(B)"]);
+        assert_eq!(on_file(&dir), [("x".to_string(), 0)], "nothing written");
+        drop(held);
+
+        assert_eq!(
+            letters.names(&keys(&["y", "z"])),
+            ["Orchestrator(B)", "Orchestrator(A)"]
+        );
+        assert_eq!(on_file(&dir), [("y".to_string(), 1), ("z".to_string(), 0)]);
     }
 }

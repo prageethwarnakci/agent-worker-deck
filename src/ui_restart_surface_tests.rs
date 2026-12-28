@@ -167,3 +167,56 @@ fn handshake_014_a_restart_reusing_an_orchestrations_pane_ids_gets_its_own_tab()
         );
     }
 }
+
+/// Scenario: surface a team, restart the daemon, and surface it again on the
+/// same pane id with its role renamed. The restart cleanup forgets the old
+/// pane's role name, and the one the new surface brought is what stays.
+// The restart fixture is a Unix-socket daemon.
+#[cfg(unix)]
+#[test]
+fn a_surface_after_a_restart_keeps_the_role_name_it_brought() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let daemon = runtime.block_on(async { RestartingDaemon::spawn("a") });
+    let controller = Arc::new(
+        EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
+            .with_protocol_gate(),
+    );
+    let pc: Arc<dyn PaneController> = controller.clone();
+    let mut tabs = TabManager::new(pc.clone());
+    let cwd = tempfile::tempdir().unwrap();
+    let surface = |role: &str| crate::event::OrchestrationSurface {
+        name: "team".into(),
+        cwd: cwd.path().to_string_lossy().into_owned(),
+        display_title: None,
+        orchestration_id: Some("run-1".into()),
+        roles: vec![crate::event::OrchestrationSurfaceRole {
+            pane_id: "pane-1".into(),
+            role_index: 0,
+            role_name: role.into(),
+            is_start_role: true,
+            on_demand_instance: false,
+        }],
+        context_path: None,
+    };
+    let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+    let mut ui = UiState::default();
+    {
+        let mut st = state.blocking_write();
+        st.learn_stream_incarnation(named("a"));
+        st.queue_orchestration_surface(surface("lead"));
+    }
+    process_pending_orchestration_surfaces(&state, &pc, &mut tabs, &mut ui);
+    assert!(tabs.tab_index_for_pane("pane-1").is_some());
+
+    daemon.restart_as("b");
+    {
+        let mut st = state.blocking_write();
+        st.learn_stream_incarnation(named("b"));
+        st.queue_orchestration_surface(surface("boss"));
+    }
+    process_pending_orchestration_surfaces(&state, &pc, &mut tabs, &mut ui);
+    assert_eq!(
+        ui.daemon_role_names.get("pane-1").map(String::as_str),
+        Some("boss")
+    );
+}

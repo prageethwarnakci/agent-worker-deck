@@ -9902,7 +9902,7 @@ without depending on the config struct API.
 ##### orchestration/card-names/009 — A closed team releases its letter.
 - **Layer:** Fast (`src/ui.rs`, `TabManager` with a mock pane controller).
 - **Agent:** none.
-- **Asserts:** closing a tab from the TUI releases its letter; panes stopped by another client release it only when the last one takes the tab with it.
+- **Asserts:** closing a tab from the TUI releases its letter and forgets its panes' recorded role names; panes stopped by another client release it only when the last one takes the tab with it.
 - **Does not assert:** a team closed while no TUI is attached (`orchestration/card-names/005`).
 - **Platform coverage:** all.
 

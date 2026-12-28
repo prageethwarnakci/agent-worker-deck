@@ -6090,6 +6090,7 @@ fn process_restart_drops(
         ui.forget_held_pane_match(pane_id);
         ui.pane_declared_agent.remove(pane_id);
         ui.pane_display_names.remove(pane_id);
+        ui.daemon_role_names.remove(pane_id);
         ui.pane_names.remove(pane_id);
     }
     if ui.mode == UiMode::PaneInput && (left_active_tab || left_focused_pane) {
@@ -6246,10 +6247,6 @@ fn surface_one_orchestration(
     learned_from: &crate::daemon_client::Incarnation,
     ui: &mut UiState,
 ) {
-    for role in &surface.roles {
-        ui.daemon_role_names
-            .insert(role.pane_id.clone(), role.role_name.clone());
-    }
     // Idempotency: skip if an existing tab already owns every one of this
     // surface's role panes (a duplicate broadcast, or reconnect-hydration that
     // beat us to it). Matching on the globally-unique role pane ids is more
@@ -6265,6 +6262,11 @@ fn surface_one_orchestration(
     // Issue #1913: a slot a deck restart left under one of these pane ids is
     // not this role's, and goes before the ownership check below.
     retire_slots_a_restart_left(state, embedded, tab_manager, ui, &surface, learned_from);
+    // After the cleanup above, which forgets the names a reused pane id held.
+    for role in &surface.roles {
+        ui.daemon_role_names
+            .insert(role.pane_id.clone(), role.role_name.clone());
+    }
     let owned = |tab_manager: &TabManager, role: &crate::event::OrchestrationSurfaceRole| {
         tab_manager.tab_index_for_pane(&role.pane_id).is_some()
     };
@@ -13752,6 +13754,7 @@ fn close_tab_by_index(
             drop(st);
             for id in &outcome.closed {
                 ui.pane_metadata.remove(id);
+                ui.daemon_role_names.remove(id);
                 ui.pane_declared_agent.remove(id);
             }
             ui.forget_closed_orchestration_tabs(tab_manager);
@@ -48209,10 +48212,15 @@ mod tests {
         let mut ui = default_ui();
         ui.orchestrator_letters.names(&ids);
         let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let first_panes = tab_manager.orchestration_tab_panes()[0].panes.clone();
+        for pane in &first_panes {
+            ui.daemon_role_names.insert(pane.clone(), "lead".into());
+        }
 
         close_tab_by_index(first, &mut ui, &state, &mut tab_manager, false);
         assert!(!ui.orchestrator_letters.holds(&ids[0]));
         assert!(ui.orchestrator_letters.holds(&ids[1]));
+        assert!(ui.daemon_role_names.is_empty(), "gone with the panes");
 
         for (index, pane_id) in second_panes.iter().enumerate() {
             assert!(
@@ -59886,6 +59894,7 @@ mod tests {
             ui.display_names.insert("s-solo".into(), "solo".into());
             ui.display_names.insert("s-far".into(), "far-away".into());
             ui.pane_display_names.insert(solo.clone(), "solo".into());
+            ui.daemon_role_names.insert(solo.clone(), "solo".into());
             // Remembered by the Dashboard while the unit's tab is active.
             assert!(matches!(
                 tab_manager.active_tab(),
@@ -60016,6 +60025,10 @@ mod tests {
             assert!(
                 !ui.pane_display_names.contains_key(&solo),
                 "the new agent on the pane would take the old one's name"
+            );
+            assert!(
+                !ui.daemon_role_names.contains_key(&solo),
+                "the new agent on the pane would be known by the old one's role"
             );
             assert!(
                 matches!(
