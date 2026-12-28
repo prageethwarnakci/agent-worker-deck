@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::cmp::Ordering;
 
 use thiserror::Error;
 
@@ -48,6 +49,29 @@ pub struct PaneInfo {
     pub title: String,
     pub is_focused: bool,
     pub command: Option<String>,
+}
+
+/// The order panes are listed and saved in: a pane whose id is a number comes
+/// first, by that number, then every other pane, by id.
+///
+/// The deck numbers the panes it starts itself (`2`, `10`). A pane it attaches
+/// to again after a reattach keeps the id the daemon holds for it, which can be
+/// a name (`desktop-aa-1`, `sched-orch-7-r0`). Names get a fixed order here so
+/// that the pane a restore focuses first, the order the panes are laid out in
+/// and the order a saved session lists its panes in do not depend on the
+/// iteration order of the map the ids were collected from. Two ids that read
+/// as the same number (`5` and `05`) are ordered by their text, so two
+/// different ids never compare equal.
+///
+/// `EmbeddedPaneController::pane_ids`, its `list_panes` and
+/// `SavedSession::snapshot` all sort with this one comparator.
+pub fn cmp_pane_ids(a: &str, b: &str) -> Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x.cmp(&y).then_with(|| a.cmp(b)),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
 }
 
 /// PRD #92 F4: per-pane result of a multi-pane close operation (a tab

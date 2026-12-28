@@ -2544,6 +2544,10 @@ impl SavedSession {
     /// every pane. `retain` here only prunes panes the user externally closed
     /// before exit; running it after teardown would also drop the tabs' panes
     /// and lose their metadata, breaking auto-restore of those tabs (PRD #69).
+    ///
+    /// The panes are listed in [`crate::pane::cmp_pane_ids`] order, whatever
+    /// order `pane_metadata` iterates in: the numbered ones first, by number,
+    /// then the others, by id.
     pub fn snapshot(
         pane_metadata: &mut HashMap<String, SavedPane>,
         pane_display_names: &HashMap<String, String>,
@@ -2556,7 +2560,7 @@ impl SavedSession {
             }
         }
         let mut ids: Vec<&String> = pane_metadata.keys().collect();
-        ids.sort_by_key(|id| id.parse::<u64>().unwrap_or(0));
+        ids.sort_by(|a, b| crate::pane::cmp_pane_ids(a, b));
         Self {
             panes: ids
                 .into_iter()

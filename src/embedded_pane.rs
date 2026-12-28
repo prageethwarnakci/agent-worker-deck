@@ -17,7 +17,8 @@ use crate::event::AgentType;
 use crate::focus_report::FocusReporter;
 use crate::hyperlink::{HyperlinkMap, Osc8Filter, Osc8Segment};
 use crate::pane::{
-    AgentSpawnOptions, BoundPane, PaneController, PaneDirection, PaneError, PaneInfo, RenameOutcome,
+    AgentSpawnOptions, BoundPane, PaneController, PaneDirection, PaneError, PaneInfo,
+    RenameOutcome, cmp_pane_ids,
 };
 use crate::terminal_modes::{
     ModeDirective, MouseEncoding, MouseModes, MouseProtocol, PrivateModeScanner,
@@ -1834,11 +1835,13 @@ impl EmbeddedPaneController {
         panes.get(pane_id).map(|p| Arc::clone(&p.hyperlinks))
     }
 
-    /// Return all pane IDs in insertion order (by numeric ID).
+    /// Return all pane IDs: the ones that are numbers first, by number, then
+    /// the rest, by name ([`cmp_pane_ids`]). The order is the same whatever
+    /// order the panes were added in.
     pub fn pane_ids(&self) -> Vec<String> {
         let panes = self.panes.lock().unwrap();
         let mut ids: Vec<String> = panes.keys().cloned().collect();
-        ids.sort_by_key(|id| id.parse::<u64>().unwrap_or(0));
+        ids.sort_by(|a, b| cmp_pane_ids(a, b));
         ids
     }
 
@@ -5774,22 +5777,17 @@ impl PaneController for EmbeddedPaneController {
     }
     fn list_panes(&self) -> Result<Vec<PaneInfo>, PaneError> {
         let panes = self.panes.lock().unwrap();
-        let mut list: Vec<(u64, PaneInfo)> = panes
+        let mut list: Vec<PaneInfo> = panes
             .iter()
-            .map(|(id, p)| {
-                (
-                    id.parse::<u64>().unwrap_or(0),
-                    PaneInfo {
-                        pane_id: id.clone(),
-                        title: p.name.clone(),
-                        is_focused: p.is_focused,
-                        command: p.command.clone(),
-                    },
-                )
+            .map(|(id, p)| PaneInfo {
+                pane_id: id.clone(),
+                title: p.name.clone(),
+                is_focused: p.is_focused,
+                command: p.command.clone(),
             })
             .collect();
-        list.sort_by_key(|(num, _)| *num);
-        Ok(list.into_iter().map(|(_, info)| info).collect())
+        list.sort_by(|a, b| cmp_pane_ids(&a.pane_id, &b.pane_id));
+        Ok(list)
     }
 
     fn resize_pane(
