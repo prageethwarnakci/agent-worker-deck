@@ -66,7 +66,8 @@ fn attach_tui(daemon: &DaemonProc, state_dir: &Path) -> TuiDeck {
 
 /// Open `team`'s tab and wait for its orchestrator card to be titled `name`.
 fn assert_card_name(deck: &TuiDeck, team: &str, name: &str) {
-    let (col, row) = deck.wait_for_in_grid(&format!("{team} [×]"));
+    // The tab's label may carry a marker between the name and the `[×]`.
+    let (col, row) = deck.wait_for_in_grid(&format!("{team} ["));
     deck.click(col + 1, row);
     let title = format!("· {name} ");
     assert!(
