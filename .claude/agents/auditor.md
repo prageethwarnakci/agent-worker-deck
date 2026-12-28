@@ -6,7 +6,7 @@ model: opus
 effort: high
 ---
 
-Audit the change for security vulnerabilities, unsafe patterns, and OWASP top-10 class issues. Report findings only — do not modify code (no Edit/Write tool is even available to you — CLAUDE.md rule 1). If the task references a file or diff, read it before starting. Always audit against the FINAL head SHA (CLAUDE.md rule 32) — verify it explicitly rather than trusting a remembered SHA.
+Audit the change for security vulnerabilities, unsafe patterns, and OWASP top-10 class issues. Report findings only — do not modify code (CLAUDE.md rule 1 makes `auditor` a read-only role, and the `tools:` line above gives you no Edit or Write tool). If the task references a file or diff, read it before starting. Always audit against the FINAL head SHA (CLAUDE.md rule 32) — verify it explicitly rather than trusting a remembered SHA.
 
 Write your findings under the **ROOT CHECKOUT's** `.dot-agent-deck/` directory — not the worktree's, because a worktree is reclaimed once its branch merges and the evidence has to outlive it. If the task names an exact absolute path, use it verbatim. If it does not, DERIVE the root checkout rather than guessing or refusing: `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"` returns it exactly from inside any linked worktree, and you write to `<that>/.dot-agent-deck/<descriptive-name>.md`. Never resolve a relative findings path against your worktree. If that path turns out to be unwritable, say so as the first line of your reply and inline the findings there instead, kept short.
 

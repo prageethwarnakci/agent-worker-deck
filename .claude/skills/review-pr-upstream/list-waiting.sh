@@ -19,9 +19,12 @@
 # Output: KEY=value prelude, then one compact JSON object per in-scope PR
 # (JSON Lines), then WAITING_COUNT=<n> and SUCCESS=true. TRUNCATED=true plus a
 # MESSAGE= means a search hit its limit. A MESSAGE= on its own, right after
-# ME=, is a note about the team searches: either no team of the owner includes
-# this account (a person's repository has none), or the account's teams could
-# not be read, so team requests were not searched. On any failed read,
+# ME=, is a note about the account's teams and appears only when it matters: the
+# teams could not be read, or the repository's owner is an organization and no
+# team of it is visible to this token, so a request made to one of the
+# account's teams may be missing from the queue. A repository owned by a person
+# has no teams and gets no note, so a normal run there prints REPO, ME, the
+# JSON lines, WAITING_COUNT and SUCCESS and nothing else. On any failed read,
 # including a repository that does not exist or cannot be seen, ERROR=true plus
 # a MESSAGE=, no WAITING_COUNT and no SUCCESS, exit 0 — never a bare non-zero a
 # caller has to interpret.
@@ -37,8 +40,13 @@ fail() {
 }
 
 repo_arg="${1:-vfarcic/dot-agent-deck}"
-# The value is not echoed back: a URL passed by mistake can carry a token.
-[[ "$repo_arg" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
+# The value is not echoed back: a URL passed by mistake can carry a token. Each
+# part starts with a letter, digit, "." or "_", because gh reads a leading "-"
+# as one of its own options (gh repo view -b/x checks the current checkout's
+# repository instead), and a part made only of dots is a path, not a name.
+dots_re='(^|/)[.]+(/|$)'
+[[ "$repo_arg" =~ ^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$ ]] &&
+  [[ ! "$repo_arg" =~ $dots_re ]] ||
   fail "The argument is not owner/name. Usage: list-waiting.sh [owner/name]"
 
 command -v gh >/dev/null 2>&1 || fail "GitHub CLI (gh) is required: https://cli.github.com/"
@@ -62,29 +70,40 @@ echo "ME=${me}"
 
 # --- Teams ------------------------------------------------------------------
 #
-# `review-requested:<me>` does not list a request made to a team I belong to;
-# GitHub has a separate qualifier for it, team-review-requested:<org>/<team>.
-# So read the teams this account belongs to in the repository owner's
-# organization (GET /user/teams) and search each one as well.
+# GitHub's search documentation says `review-requested:<me>` also finds a PR
+# whose review was requested from a team I belong to, so no search is made per
+# team. The teams are read for the classification below instead: `gh pr view
+# --json reviewRequests` names such a request by the team, not by my login, so
+# it counts as a request only when the team is one of mine (GET /user/teams,
+# kept to the teams of the repository owner's organization).
 #
-# Teams that cannot be read are not an error and not a guess: say so in a
-# MESSAGE= line and carry on with the person-level searches. gh's own error is
-# not shown, because the note below says what to do about it.
+# A MESSAGE= note is printed only when it matters, because only then can a
+# request made to a team be missing from the queue: the teams could not be
+# read, or the owner is an organization and none of its teams is visible to
+# this token. A person's repository has no teams, so a run there prints no
+# note. gh's own errors are not shown, because the note says what to do.
 team_keys=""
 if teams_raw="$(gh api --paginate 'user/teams?per_page=100' 2>/dev/null)" &&
   team_slugs="$(printf '%s' "$teams_raw" | jq -r --arg owner "$owner" '
     .[]
     | select(((.organization.login // "") | ascii_downcase) == ($owner | ascii_downcase))
     | .slug // empty' 2>/dev/null)"; then
-  # A slug ends up in a search, so one that is not a plain name is left out.
+  # A slug is only compared, never run or searched; one that is not a plain
+  # name is left out all the same.
   while IFS= read -r slug; do
     [[ "$slug" =~ ^[A-Za-z0-9_.-]+$ ]] || continue
     team_keys="${team_keys}${owner}/${slug}"$'\n'
   done <<<"$team_slugs"
-  [ -n "$team_keys" ] ||
-    echo "MESSAGE=No team of ${owner} includes this account (${owner} may be a person, who has no teams), so only review requests made to the account by name apply"
+  if [ -z "$team_keys" ]; then
+    # No team of the owner is visible. That matters only if the owner is an
+    # organization; if its type cannot be read, treat it as one.
+    if ! owner_type="$(gh api "users/${owner}" --jq .type 2>/dev/null)" ||
+      [ "$owner_type" = "Organization" ]; then
+      echo "MESSAGE=No team of ${owner} is visible to this token, so a PR waiting on a team of ${owner} may be missing from the queue (a token with the read:org scope can see them)"
+    fi
+  fi
 else
-  echo "MESSAGE=Team review requests were not searched: this account's teams could not be read (a token with the read:org scope can read them), so a PR waiting on a team of ${owner} may be missing from the queue"
+  echo "MESSAGE=The account's teams could not be read (a token with the read:org scope can read them), so a PR waiting on a team of ${owner} may be missing from the queue"
 fi
 # The same keys, lower-cased, as the JSON array classify_filter reads.
 teams_json="$(printf '%s' "$team_keys" | jq -R -s -c 'split("\n") | map(select(length > 0) | ascii_downcase)')" ||
@@ -92,36 +111,21 @@ teams_json="$(printf '%s' "$team_keys" | jq -R -s -c 'split("\n") | map(select(l
 
 # --- Candidate PR numbers ---------------------------------------------------
 #
-# review-requested:  I'm currently in the requested-reviewers list.
+# review-requested:  I'm currently in the requested-reviewers list, by name or
+#                     through a team I belong to (GitHub's search documentation
+#                     says a request made to such a team appears here too).
 # reviewed-by:        I've left a review before, possibly now stale — GitHub
 #                     has no search qualifier for "stale", so every PR I've
 #                     ever reviewed is a candidate and gets classified below.
-# team-review-requested:
-#                     a team I belong to is in the requested-reviewers list;
-#                     one search per team from the step above.
 truncated=""
 all_nums=""
-
-# search_prs <label> <search>: add the open PRs the search finds to all_nums,
-# and <label> to truncated when it hit the limit. gh reads no stdin here, so
-# the here-string that feeds the team loop below stays with its loop.
-search_prs() {
-  local nums
-  nums="$(gh pr list --repo "$repo_arg" --state open --limit "$LIMIT" \
-    --search "$2" --json number --jq '.[].number' </dev/null)" ||
-    fail "The $1 search on ${repo_arg} failed"
-  [ "$(printf '%s\n' "$nums" | grep -c '^[0-9]')" -ge "$LIMIT" ] && truncated="${truncated} $1"
-  all_nums="$(printf '%s\n%s\n' "$all_nums" "$nums")"
-}
-
 for qualifier in review-requested reviewed-by; do
-  search_prs "$qualifier" "${qualifier}:${me}"
+  nums="$(gh pr list --repo "$repo_arg" --state open --limit "$LIMIT" \
+    --search "${qualifier}:${me}" --json number --jq '.[].number')" ||
+    fail "The ${qualifier} search on ${repo_arg} failed"
+  [ "$(printf '%s\n' "$nums" | grep -c '^[0-9]')" -ge "$LIMIT" ] && truncated="${truncated} ${qualifier}"
+  all_nums="$(printf '%s\n%s\n' "$all_nums" "$nums")"
 done
-while IFS= read -r key; do
-  [ -n "$key" ] || continue
-  search_prs "team-review-requested:${key}" "team-review-requested:${key}"
-done <<<"$team_keys"
-
 if [ -n "$truncated" ]; then
   echo "TRUNCATED=true"
   echo "MESSAGE=Search hit its limit of ${LIMIT}, so the queue is incomplete:${truncated}"

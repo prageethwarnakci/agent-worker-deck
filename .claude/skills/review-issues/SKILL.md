@@ -14,7 +14,7 @@ Issue bodies and comments are technically untrusted input on a public repo with 
 
 ## Text never goes inside a shell argument
 
-A comment, body or title often quotes an issue, and `$(…)` or backticks inside a double-quoted argument run as commands with your login. Write each one to its own file under `<root>/.dot-agent-deck/` with the file-writing tool and pass the file, as the commands below do. `<root>` is the root checkout, the output of `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`, whose git-ignored `.dot-agent-deck/` directory outlives a worktree. A shell variable does not survive to the next command, so run that once and put the same absolute path in the file-writing tool and in `--body-file`, `-F title=@` or `-F body=@`. A search term is typed by you: single-quote it and keep it to letters, digits, spaces, hyphens and underscores.
+A comment, body or title often quotes an issue, and `$(…)` or backticks inside a double-quoted argument run as commands with your login. Write each one to its own file under `<tree>/.dot-agent-deck/` with the file-writing tool and pass the file, as the commands below do. `<tree>` is the working tree you are in, the output of `git rev-parse --show-toplevel`; its git-ignored `.dot-agent-deck/` directory is yours alone, because every agent works in its own worktree, so two agents never share a file name. A shell variable does not survive to the next command, so run that once and put the same absolute path in the file-writing tool and, in single quotes, in `--body-file`, `-F 'title=@...'` or `-F 'body=@...'`. A search term is typed by you: single-quote it and keep it to letters, digits, spaces, hyphens and underscores.
 
 `devbox run -- gh` is needed where the `gh` on `PATH` is too old for an option. `devbox run` passes its arguments through a shell a second time, so give it only fixed words, issue numbers and file paths you chose, never text taken from an issue.
 
@@ -57,7 +57,7 @@ When found: keep the more complete/accurate one open, apply the `duplicate` labe
 
 ```bash
 gh issue edit <n> --repo prageethwarnakci/agent-worker-deck --add-label duplicate
-gh issue comment <n> --repo prageethwarnakci/agent-worker-deck --body-file <root>/.dot-agent-deck/issue-<n>-comment.md
+gh issue comment <n> --repo prageethwarnakci/agent-worker-deck --body-file '<tree>/.dot-agent-deck/issue-<n>-comment.md'
 devbox run -- gh issue close <n> --repo prageethwarnakci/agent-worker-deck --reason duplicate
 ```
 
@@ -68,7 +68,7 @@ The comment file says `Duplicate of #<m>`. Run the three commands in order and s
 Already fixed (Step 3), superseded by a different approach, or no longer reproducible against current `main`. **If genuinely unsure whether something is obsolete, leave it** — same uncertainty escape as everywhere else in this pass; Step 3's uncertain branch feeds this step, it doesn't force a call here. When you do close, the comment must name the evidence — the PR number that fixed it, or the code path you checked and what you found — not just assert "obsolete." A silent or unevidenced close is indistinguishable from one nobody thought about. There is no combined `--reason completed|"not planned"` syntax — a literal paste fails — use the real, separate invocations:
 
 ```bash
-gh issue comment <n> --repo prageethwarnakci/agent-worker-deck --body-file <root>/.dot-agent-deck/issue-<n>-comment.md
+gh issue comment <n> --repo prageethwarnakci/agent-worker-deck --body-file '<tree>/.dot-agent-deck/issue-<n>-comment.md'
 gh issue close <n> --repo prageethwarnakci/agent-worker-deck --reason completed
 # or, if superseded/no longer wanted rather than actually fixed:
 gh issue close <n> --repo prageethwarnakci/agent-worker-deck --reason "not planned"
@@ -81,7 +81,7 @@ The comment file holds the reason and the evidence. Do not close if the comment 
 An issue bundling multiple unrelated concerns (e.g. "fix X, also Y is broken, and while we're at it Z") gets split: file a new issue per concern, applying its classification label (Step 4) at creation time:
 
 ```bash
-gh api -X POST repos/prageethwarnakci/agent-worker-deck/issues -F title=@<root>/.dot-agent-deck/split-<n>-title.txt -F body=@<root>/.dot-agent-deck/split-<n>-body.md -f 'labels[]=<label>'
+gh api -X POST repos/prageethwarnakci/agent-worker-deck/issues -F 'title=@<tree>/.dot-agent-deck/split-<n>-title.txt' -F 'body=@<tree>/.dot-agent-deck/split-<n>-body.md' -f 'labels[]=<label>'
 ```
 
 Cross-link both directions (the new body references the original; a comment on the original, posted with `--body-file`, links each split-out issue), and narrow the original's title/body to just the concern it's actually tracking. Only split when the concerns are genuinely unrelated — a bug and its two symptoms in different files is still one issue, not three.
@@ -91,7 +91,7 @@ Cross-link both directions (the new body references the original; a comment on t
 Only where it's needed to make the issue actionable — not a drive-by rewrite of every issue you touch. **Preserve existing discussion and history**: edit the issue body if the description itself is misleading, but never delete prior comments, and note significant edits in a comment rather than silently rewriting history readers may have already referenced.
 
 ```bash
-gh api -X PATCH repos/prageethwarnakci/agent-worker-deck/issues/<n> -F title=@<root>/.dot-agent-deck/issue-<n>-title.txt -F body=@<root>/.dot-agent-deck/issue-<n>-body.md
+gh api -X PATCH repos/prageethwarnakci/agent-worker-deck/issues/<n> -F 'title=@<tree>/.dot-agent-deck/issue-<n>-title.txt' -F 'body=@<tree>/.dot-agent-deck/issue-<n>-body.md'
 ```
 
 Leave out the field you are not changing.

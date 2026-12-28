@@ -43,7 +43,7 @@ The repository is always `vfarcic/dot-agent-deck`, written out in every command;
 bash .claude/skills/review-pr-upstream/list-waiting.sh vfarcic/dot-agent-deck
 ```
 
-Read-only, creates nothing. Emits `REPO=`, `ME=`, then one JSON object per line for every in-scope PR — `number, title, url, isDraft, author, reason, headRefOid, myLastReviewState, myLastReviewAt, myLastReviewCommit, unresolvedThreads` — then `WAITING_COUNT=<n>` and `SUCCESS=true`. It searches for requests made to me by name and, for each team of the repository owner's organization that I belong to, for requests made to that team. A `MESSAGE=` line on its own, right after `ME=`, is a note about that team search: `No team of <owner> includes this account` changes nothing for the queue (a person's repository has no teams), while `Team review requests were not searched` means a PR waiting on one of my teams may be missing. `TRUNCATED=true` + `MESSAGE=` means a search hit its limit and the queue is incomplete. `ERROR=true` + `MESSAGE=` means a read failed, a repository that does not exist or that this account cannot see included: report it verbatim and stop, and treat anything printed before it as incomplete, never as an empty queue.
+Read-only, creates nothing. Emits `REPO=`, `ME=`, then one JSON object per line for every in-scope PR — `number, title, url, isDraft, author, reason, headRefOid, myLastReviewState, myLastReviewAt, myLastReviewCommit, unresolvedThreads` — then `WAITING_COUNT=<n>` and `SUCCESS=true`. A review requested from one of my teams in the repository owner's organization counts as a request to me, and the script reads my teams to recognise it. A `MESSAGE=` line on its own, right after `ME=`, appears only when that read left a gap: `The account's teams could not be read`, or `No team of <owner> is visible to this token` (the owner is an organization and none of my teams in it can be seen). Either means a PR waiting on one of my teams may be missing from the queue. A repository owned by a person prints no such line. `TRUNCATED=true` + `MESSAGE=` means a search hit its limit and the queue is incomplete. `ERROR=true` + `MESSAGE=` means a read failed, a repository that does not exist or that this account cannot see included: report it verbatim and stop, and treat anything printed before it as incomplete, never as an empty queue.
 
 `WAITING_COUNT=0` with `SUCCESS=true` means the run is done: report the empty queue (see the report template) and stop. Nothing else in this skill runs.
 
@@ -87,7 +87,7 @@ Take stacked PRs in dependency order: a PR based on another's branch is decided 
    - Something is still wrong, missing, or unaddressed → **request changes** for anything blocking, or **comment** for a non-blocking question, citing concrete `file:line`.
    - Genuinely ambiguous — can't tell if feedback was addressed, conflicting signals, needs domain knowledge the diff doesn't carry — **no action**. This PR goes in the report's "still waiting" bucket with the exact reason. Declining to guess is the correct action here; it is not a failure to act.
 3. **Threads:** propose resolving only a thread **I opened** (the author of its first comment is `<me>`) whose point is now addressed, with a reply if one adds value. Another reviewer's thread is never resolved by this skill, and neither is a thread whose point is still open.
-4. **Write each text to its own file** with the file-writing tool: `<root>/.dot-agent-deck/upstream-<n>-review.md` for the review, `<root>/.dot-agent-deck/upstream-<n>-reply-<comment_id>.md` for a reply. `<root>` is the root checkout, the output of `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`, whose git-ignored `.dot-agent-deck/` directory outlives a worktree. A shell variable does not survive to the next command, so run that once and put the same absolute path in the file-writing tool and after the `@` in the Step 5 commands. Never put review or reply text in a shell argument: it quotes the PR, and `$(…)` or backticks would run as commands.
+4. **Write each text to its own file** with the file-writing tool: `<tree>/.dot-agent-deck/upstream-<n>-review.md` for the review, `<tree>/.dot-agent-deck/upstream-<n>-reply-<comment_id>.md` for a reply. `<tree>` is the working tree you are in, the output of `git rev-parse --show-toplevel`; its git-ignored `.dot-agent-deck/` directory is yours alone, because every agent works in its own worktree, so two agents never share a file name. A shell variable does not survive to the next command, so run that once and put the same absolute path in the file-writing tool and, in single quotes, after the `@` in the Step 5 commands. Never put review or reply text in a shell argument: it quotes the PR, and `$(…)` or backticks would run as commands.
 
 ## Step 4 — Show the user and wait
 
@@ -104,25 +104,32 @@ gh pr view <n> --repo vfarcic/dot-agent-deck --json headRefOid --jq .headRefOid
 If it is not the recorded commit, or the read fails, post nothing for that PR; review the new commit and show it again. Otherwise post the review bound to the commit that was read, with `event` `APPROVE`, `REQUEST_CHANGES` or `COMMENT`:
 
 ```bash
-gh api -X POST repos/vfarcic/dot-agent-deck/pulls/<n>/reviews -f commit_id=<headRefOid> -f event=<event> -F body=@<root>/.dot-agent-deck/upstream-<n>-review.md
+gh api -X POST repos/vfarcic/dot-agent-deck/pulls/<n>/reviews -f commit_id=<headRefOid> -f event=<event> -F 'body=@<tree>/.dot-agent-deck/upstream-<n>-review.md'
 ```
 
-Read the head once more afterwards and tell the user if it moved. If it moved and the review you posted was an `APPROVE`, say so plainly: a push seconds before the post can leave an approval standing on a commit that is no longer the head. Offer to dismiss it. Write the message, naming the commit the approval was posted on and the new head, to `<root>/.dot-agent-deck/upstream-<n>-dismissal.md`, show it, and run the dismissal only after the user says yes, like every other post in this skill. `<review_id>` is the `id` in the review the post printed:
+Read the head once more afterwards and tell the user if it moved. If it moved and the review you posted was an `APPROVE`, say so plainly: a push seconds before the post can leave an approval standing on a commit that is no longer the head. `<review_id>` is the `id` in the review the post printed; if you did not keep it, say so and stop, and do not pick a review from a list. Before offering either the dismissal or the comment below, read back, read-only, the state of that review and of the pull request:
 
 ```bash
-gh api -X PUT repos/vfarcic/dot-agent-deck/pulls/<n>/reviews/<review_id>/dismissals -F message=@<root>/.dot-agent-deck/upstream-<n>-dismissal.md -f event=DISMISS
+gh api repos/vfarcic/dot-agent-deck/pulls/<n>/reviews/<review_id> --jq .state
+gh pr view <n> --repo vfarcic/dot-agent-deck --json state --jq .state
 ```
 
-If GitHub refuses it (an account without the right to dismiss reviews on that branch cannot), tell the user and offer a comment on the pull request instead. Write it to `<root>/.dot-agent-deck/upstream-<n>-comment.md`, show it, and post it only after a yes:
+They must print `APPROVED` and `OPEN`. When either prints anything else, say what you found and offer nothing: the approval may already be dismissed, or the pull request closed or merged. Otherwise offer to dismiss it. Write the message, naming the commit the approval was posted on and the new head, to `<tree>/.dot-agent-deck/upstream-<n>-dismissal.md`, show it, and run the dismissal only after the user says yes, like every other post in this skill:
 
 ```bash
-gh api -X POST repos/vfarcic/dot-agent-deck/issues/<n>/comments -F body=@<root>/.dot-agent-deck/upstream-<n>-comment.md
+gh api -X PUT repos/vfarcic/dot-agent-deck/pulls/<n>/reviews/<review_id>/dismissals -F 'message=@<tree>/.dot-agent-deck/upstream-<n>-dismissal.md' -f event=DISMISS
+```
+
+If GitHub refuses it (an account without the right to dismiss reviews on that branch cannot), tell the user, read the same two states back, and only if they still print `APPROVED` and `OPEN` offer a comment on the pull request instead. Write it to `<tree>/.dot-agent-deck/upstream-<n>-comment.md`, show it, and post it only after a yes:
+
+```bash
+gh api -X POST repos/vfarcic/dot-agent-deck/issues/<n>/comments -F 'body=@<tree>/.dot-agent-deck/upstream-<n>-comment.md'
 ```
 
 Say what happened on that PR's `Approved:` line in the final report. Then the approved replies and resolutions:
 
 ```bash
-gh api repos/vfarcic/dot-agent-deck/pulls/<n>/comments/<comment_id>/replies -F body=@<root>/.dot-agent-deck/upstream-<n>-reply-<comment_id>.md
+gh api repos/vfarcic/dot-agent-deck/pulls/<n>/comments/<comment_id>/replies -F 'body=@<tree>/.dot-agent-deck/upstream-<n>-reply-<comment_id>.md'
 gh api graphql -f query='mutation($id:ID!) { resolveReviewThread(input:{threadId:$id}) { thread { id } } }' -f id=<thread-id>
 ```
 
@@ -149,4 +156,4 @@ Still waiting: #e — <exact reason it wasn't actioned, including "not approved 
 Confirmed: no other open PR in vfarcic/dot-agent-deck is currently waiting on @<me>'s review.
 ```
 
-The closing "confirmed" line is only true if Step 1 ended with `SUCCESS=true`, no `TRUNCATED=true` and no `Team review requests were not searched` note. Otherwise say the queue was not exhaustive instead of asserting completeness.
+The closing "confirmed" line is only true if Step 1 ended with `SUCCESS=true`, no `TRUNCATED=true` and no `MESSAGE=` note about my teams (`The account's teams could not be read` or `No team of <owner> is visible to this token`). Otherwise say the queue was not exhaustive instead of asserting completeness.
