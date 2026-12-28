@@ -43,7 +43,7 @@ On a conflict over something in the list below, keep ours (CLAUDE.md rule 31). A
 ## What this repository changes
 
 - Linux and macOS only.
-- The project rules (`CLAUDE.md`) and the deck's orchestrations (`.dot-agent-deck.toml`): tests run in CI, a delegated reviewer and auditor gate each merge, experimental surfaces are on, and `mixed` uses the `claude-*-devbox` wrapper commands.
+- The project rules (`CLAUDE.md`) and the deck's orchestrations (`.dot-agent-deck.toml`): tests run in CI, a delegated reviewer and auditor gate each merge, experimental surfaces are on, and `mixed` uses the `claude-*-devbox` wrapper commands. Each team also has a `documenter` role, which upstream's teams do not.
 - `devbox.json`: those wrapper scripts, and `agent-*` and `oc-release` scripts that pass their arguments on, pin no model on OpenCode and run it with `--standalone`.
 - `tests/dogfood_config.rs`: accepts `--effort <level>` after a devbox script name, and recognises the wrapper scripts.
 
