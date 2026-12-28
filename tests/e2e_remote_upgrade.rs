@@ -405,8 +405,10 @@ fn remote_connect_001_upgrade_choices_connect_without_second_question() {
                     && if mode == "live-keep" {
                         grid.contains("Dashboard")
                             && grid.contains("upgrade-team [×]")
-                            && grid.contains("lead")
-                            && grid.contains("coder")
+                            // Role cards, not pane boxes: the start role's
+                            // is titled `Orchestrator` rather than `lead`.
+                            && grid.contains("· Orchestrator ")
+                            && grid.contains("· coder ")
                     } else {
                         grid.contains("No active agents")
                     }

@@ -561,21 +561,29 @@ fn client_of(daemon: &common::DaemonProc) -> TuiDeck {
         .launch_with_fixture("minimal")
 }
 
-/// Select the orchestration tab labelled `label` and wait until its role
-/// panes are titled `orchestrator` and `coder`, with no pane titled by the
-/// schedule's `sched-…` pane id.
+/// Select the orchestration tab labelled `label`, then focus each role through
+/// its card and wait until its pane is titled by the role, with nothing titled
+/// by the schedule's `sched-…` pane id.
+///
+/// Only the focused role's pane is drawn, and which one a reattach focuses is
+/// not fixed for `sched-…` pane ids, so each role is focused here. The start
+/// role's card is titled `Orchestrator`; its pane keeps the role name.
 fn assert_role_titles(deck: &TuiDeck, label: &str, when: &str) {
     let (col, row) = deck.wait_for_in_grid(label);
     deck.click(col + 1, row);
-    deck.wait_until_grid(
-        &format!("{when}: the scheduled orchestration's panes titled by role"),
-        |grid| grid.contains("orchestrator") && grid.contains("coder"),
-    );
-    let grid = deck.snapshot_grid();
-    assert!(
-        !grid.contains("sched-"),
-        "{when}: no pane may be titled by its `sched-…` pane id.\nGrid:\n{grid}"
-    );
+    for (card, role) in [("· Orchestrator ", "orchestrator"), ("· coder ", "coder")] {
+        let (col, row) = deck.wait_for_in_grid(card);
+        deck.click(col, row);
+        deck.wait_until_grid(
+            &format!("{when}: the scheduled orchestration's {role} pane titled by role"),
+            |grid| common::role_pane_left_edge(grid, role).is_some(),
+        );
+        let grid = deck.snapshot_grid();
+        assert!(
+            !grid.contains("sched-"),
+            "{when}: nothing may be titled by its `sched-…` pane id.\nGrid:\n{grid}"
+        );
+    }
 }
 
 /// Scenario: Start a daemon with one enabled schedule, `nightly-team`, whose
