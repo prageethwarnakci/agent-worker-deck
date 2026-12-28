@@ -5453,7 +5453,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### dashboard/observing/005 — A card with no agent is not observing.
 - **Layer:** Fast (`src/ui.rs`, `TestBackend`).
 - **Agent:** none.
-- **Asserts:** a quit agent's card reads No agent, counts idle, takes no border and rings the idle bell; after `/clear` it reads Observing.
+- **Asserts:** a quit agent's card reads No agent, is not counted, takes no border and rings the idle bell; after `/clear` it reads Observing.
 - **Does not assert:** a role whose declared agent was quit inside a live pane.
 - **Platform coverage:** all.
 

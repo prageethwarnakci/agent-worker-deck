@@ -64118,7 +64118,7 @@ mod tests {
         state
     }
 
-    /// Scenario: An agent that handed out work is quit: its card reads No agent, is counted idle, takes no observing border or tab tint and rings the idle bell. Ended by `/clear` instead, the card still reads Observing.
+    /// Scenario: An agent that handed out work is quit: its card reads No agent, is not counted observing, takes no observing border or tab tint and rings the idle bell. Ended by `/clear` instead, the card still reads Observing.
     #[spec("dashboard/observing/005")]
     #[test]
     fn observing_005_a_card_with_no_agent_is_not_observing() {
@@ -64153,10 +64153,8 @@ mod tests {
             assert_eq!(card.contains("Observing"), cleared, "{card}");
             assert_eq!(card.contains("No agent"), !cleared, "{card}");
             let stats = deck_stats(&ui, &state);
-            assert_eq!(
-                (stats.observing, stats.idle),
-                (usize::from(cleared), usize::from(!cleared))
-            );
+            // A card with no agent is counted nowhere in the stats bar.
+            assert_eq!((stats.observing, stats.idle), (usize::from(cleared), 0));
             assert_eq!(build_pane_observing(&ui, &state).contains("p1"), cleared);
             let last = HashMap::from([(sid.clone(), SessionStatus::Working)]);
             let mut settling = HashMap::new();
