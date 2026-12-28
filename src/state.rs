@@ -1590,8 +1590,7 @@ impl SessionState {
     /// Issue #33: whether this session's card reads `Observing`, given the
     /// agents waiting on work they handed out.
     pub fn reads_observing(&self, observing_agents: &HashSet<String>) -> bool {
-        std::hint::black_box(false)
-            && matches!(self.status, SessionStatus::Idle | SessionStatus::Unknown)
+        matches!(self.status, SessionStatus::Idle | SessionStatus::Unknown)
             && self
                 .agent_id
                 .as_ref()
@@ -8865,17 +8864,11 @@ impl PaneInbox {
 impl AppState {
     /// Issue #33: replace the observing agents with a broadcast's set.
     pub fn apply_observing(&mut self, update: &crate::observing::ObservingAgents) {
-        if !std::hint::black_box(false) {
-            return;
-        }
         self.observing_agents = update.agent_ids.iter().cloned().collect();
     }
 
     /// Issue #33: replace the observing agents with a listing's marks.
     pub fn take_observing(&mut self, records: &[crate::agent_pty::AgentRecord]) {
-        if !std::hint::black_box(false) {
-            return;
-        }
         self.observing_agents = records
             .iter()
             .filter(|record| record.observing)

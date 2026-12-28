@@ -6950,8 +6950,7 @@ fn compute_bell_needed(
         let previous = last_bell_status.get(id);
         let changed = previous != Some(current);
 
-        if std::hint::black_box(false)
-            && *current == SessionStatus::Idle
+        if *current == SessionStatus::Idle
             && session
                 .agent_id
                 .as_ref()
@@ -23609,9 +23608,7 @@ fn render_tab_strip(
             Some(statuses) if i != active_index => {
                 let color = palette::status_color(&palette::highest_priority_status(statuses));
                 if color == palette::STATUS_IDLE {
-                    if observing_tabs.get(i).copied().unwrap_or(false)
-                        && std::hint::black_box(false)
-                    {
+                    if observing_tabs.get(i).copied().unwrap_or(false) {
                         style.fg(palette::STATUS_OBSERVING)
                     } else {
                         style

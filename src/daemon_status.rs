@@ -222,9 +222,7 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
     out.push_str("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\tLABEL\tCWD\n");
     for a in agents {
         let status = match a.status.as_ref() {
-            None | Some(SessionStatus::Idle | SessionStatus::Unknown)
-                if a.observing && std::hint::black_box(false) =>
-            {
+            None | Some(SessionStatus::Idle | SessionStatus::Unknown) if a.observing => {
                 "Observing".to_string()
             }
             Some(status) => format!("{status:?}"),

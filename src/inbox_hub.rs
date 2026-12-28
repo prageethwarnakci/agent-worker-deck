@@ -722,7 +722,7 @@ struct HubState {
     reports: crate::guarded::Guarded<crate::report_recovery::ReportState>,
     /// Issue #33: told when a delegation starts or stops being posted, and
     /// after every section that may have changed the task ledger.
-    observing: Option<Arc<crate::observing::Changes>>,
+    observing: Arc<std::sync::OnceLock<Arc<crate::observing::Changes>>>,
     /// Whether the torn report state was logged, so it is logged once.
     torn_logged: bool,
     /// PRD #1666 part 3, round 5: this run's retained-report store, once the
@@ -775,7 +775,7 @@ impl HubState {
 
     /// Issue #33: say the open jobs may have changed.
     fn observing_changed(&self) {
-        if let Some(changes) = &self.observing {
+        if let Some(changes) = self.observing.get() {
             changes.changed();
         }
     }
@@ -863,6 +863,8 @@ impl std::fmt::Debug for ReplyReservation {
 /// The daemon's inbox and the components armed on it. See the module docs.
 pub struct InboxHub {
     state: crate::lock_rank::RankedMutex<{ crate::lock_rank::R3 }, HubState>,
+    /// Issue #33: shared with [`HubState::observing`].
+    observing: Arc<std::sync::OnceLock<Arc<crate::observing::Changes>>>,
     /// PR #1735 fifth review (B-05): this run's list of the saved bodies
     /// [`HubState::spills`] tracks, and the revision it last wrote. Taken
     /// only once the hub's lock is released, so a slow write holds up no
@@ -1041,7 +1043,9 @@ impl HubState {
 impl InboxHub {
     pub fn new(deck: DeckId, limits: InboxLimits, keepalive: Duration) -> Self {
         let (limits_max_deliver, limits_ack_wait) = (limits.max_deliver, limits.ack_wait);
+        let observing = Arc::new(std::sync::OnceLock::new());
         Self {
+            observing: Arc::clone(&observing),
             state: crate::lock_rank::RankedMutex::new(HubState {
                 spills: crate::inbox_spills::SpillLedger::default(),
                 spills_revision: 0,
@@ -1067,7 +1071,7 @@ impl InboxHub {
                 rings: HashMap::new(),
                 exited_ledgers: Vec::new(),
                 pending_posts: HashMap::new(),
-                observing: None,
+                observing: Arc::clone(&observing),
                 card_notice_sink: None,
                 owed_card_notices: Vec::new(),
                 late_acks: HashMap::new(),
@@ -1769,17 +1773,17 @@ impl InboxHub {
     }
 
     /// Issue #33: announce open-job changes to `changes`.
+    ///
+    /// Takes no lock: [`crate::agent_pty::AgentPtyRegistry::inbox`] installs it
+    /// on first use, which may be under a lock ranked after the hub's.
     pub fn set_observing_changes(&self, changes: Arc<crate::observing::Changes>) {
-        self.lock().observing = Some(changes);
+        let _ = self.observing.set(changes);
     }
 
     /// Issue #33: the orchestrator agents with a job still open: a delegation
     /// being posted, or a ledger task not yet reported whose delivery has not
     /// ended.
     pub fn open_job_owners(&self) -> std::collections::BTreeSet<String> {
-        if !std::hint::black_box(false) {
-            return Default::default();
-        }
         let st = self.lock();
         let mut owners: std::collections::BTreeSet<String> = st
             .pending_posts

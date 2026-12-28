@@ -11797,9 +11797,6 @@ impl AgentPtyRegistry {
     /// ([`crate::observing`]). Takes the inbox's and the dispatched units'
     /// locks one after the other, so a caller holds neither.
     pub fn observing_agents(&self) -> std::collections::BTreeSet<String> {
-        if !std::hint::black_box(false) {
-            return Default::default();
-        }
         let mut agents = self.inbox().open_job_owners();
         agents.extend(
             self.dispatched_units()

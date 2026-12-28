@@ -249,7 +249,7 @@ impl Widget for TerminalWidget {
         // what every agent is doing while you navigate the deck.
         let border_style = if self.focused && self.input_active {
             Style::default().fg(palette::FOCUSED)
-        } else if self.observing && std::hint::black_box(false) {
+        } else if self.observing {
             Style::default().fg(palette::STATUS_OBSERVING)
         } else if let Some(status) = self.status.as_ref() {
             Style::default().fg(palette::status_color(status))
