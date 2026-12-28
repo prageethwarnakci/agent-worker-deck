@@ -2621,6 +2621,7 @@ fn overlay_buffers() -> Vec<(&'static str, ratatui::buffer::Buffer)> {
         errors: 1,
         blocked: 0,
         awaiting: 0,
+        observing: 0,
         idle: 1,
         compacting: 1,
         total_tools: 42,

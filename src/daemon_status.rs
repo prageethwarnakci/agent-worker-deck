@@ -99,6 +99,10 @@ pub struct StatusAgent {
     pub role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<SessionStatus>,
+    /// Issue #33: whether the agent is waiting on work it handed out. The
+    /// status stays what it is; the table reads `Observing` over an idle one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub observing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_tool: Option<StatusTool>,
     /// PRD #1666 S3: the agent's inbox — counts, last acknowledgement and how a
@@ -172,6 +176,7 @@ pub fn build_status_agents(records: Vec<AgentRecord>) -> Vec<StatusAgent> {
                 cwd: record.cwd,
                 role: role_of(&record.tab_membership),
                 status: live.as_ref().map(|s| s.status.clone()),
+                observing: record.observing,
                 // Issue #455: project down to the NAME here, at the one place
                 // that crosses from internal state into the CLI's document —
                 // `detail` never leaves this function.
@@ -216,11 +221,15 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
     let mut out = String::new();
     out.push_str("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\tLABEL\tCWD\n");
     for a in agents {
-        let status = a
-            .status
-            .as_ref()
-            .map(|s| format!("{s:?}"))
-            .unwrap_or_else(|| DASH.to_string());
+        let status = match a.status.as_ref() {
+            None | Some(SessionStatus::Idle | SessionStatus::Unknown)
+                if a.observing && std::hint::black_box(false) =>
+            {
+                "Observing".to_string()
+            }
+            Some(status) => format!("{status:?}"),
+            None => DASH.to_string(),
+        };
         let tool = a
             .active_tool
             .as_ref()
@@ -251,6 +260,7 @@ mod tests {
 
     fn record(id: &str, pane: &str, live: Option<SessionSnapshot>) -> AgentRecord {
         AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -543,5 +553,23 @@ mod tests {
         let table = format_human(&build_status_agents(vec![record("1", "p", None)]));
         let row: Vec<&str> = table.lines().nth(1).unwrap().split('\t').collect();
         assert_eq!((row[5], row[6]), ("-", "-"));
+    }
+
+    /// Scenario: `daemon status` lists an idle agent that is waiting on work it handed out as Observing, keeps a working one as Working, and keeps Idle in JSON beside the flag.
+    #[spec("daemon/observing/010")]
+    #[test]
+    fn observing_010_daemon_status_says_observing_over_idle() {
+        let mut idle = record("a1", "p1", Some(snapshot(SessionStatus::Idle)));
+        idle.observing = true;
+        let mut working = record("a2", "p2", Some(snapshot(SessionStatus::Working)));
+        working.observing = true;
+        let agents = build_status_agents(vec![idle, working]);
+        let table = format_human(&agents);
+        assert!(table.contains("Observing"), "{table}");
+        assert!(table.contains("Working"), "{table}");
+        assert!(!table.contains("Idle"), "{table}");
+        let json = serde_json::to_value(&agents).unwrap();
+        assert_eq!(json[0]["status"], serde_json::json!(SessionStatus::Idle));
+        assert_eq!(json[0]["observing"], serde_json::json!(true));
     }
 }

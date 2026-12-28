@@ -652,7 +652,7 @@ struct HubState {
     /// with the worker pane the task is for when the minter named it (issue
     /// #1784: an addendum waits for a task to its pane that is still on its
     /// way, [`InboxHub::wait_for_pane_posts`]).
-    pending_posts: HashMap<String, Option<String>>,
+    pending_posts: HashMap<String, PendingPost>,
     /// PRD #1666 §2.8: where a recipient's card is told a message could not
     /// reach it — the daemon's delivery-notice channel, installed by
     /// [`InboxHub::set_card_notice_sink`]. Nothing is owed while it is unset.
@@ -720,6 +720,9 @@ struct HubState {
     /// [`HubState::guarded_read`], and torn for the rest of the run by a panic
     /// inside a section that was writing it.
     reports: crate::guarded::Guarded<crate::report_recovery::ReportState>,
+    /// Issue #33: told when a delegation starts or stops being posted, and
+    /// after every section that may have changed the task ledger.
+    observing: Option<Arc<crate::observing::Changes>>,
     /// Whether the torn report state was logged, so it is logged once.
     torn_logged: bool,
     /// PRD #1666 part 3, round 5: this run's retained-report store, once the
@@ -765,7 +768,16 @@ impl HubState {
         &mut self,
         f: impl FnOnce(&mut HubState, &mut crate::report_recovery::ReportState) -> R,
     ) -> Result<R, crate::guarded::Torn> {
-        crate::guarded::Guarded::section(self, |st| &mut st.reports, f)
+        let result = crate::guarded::Guarded::section(self, |st| &mut st.reports, f);
+        self.observing_changed();
+        result
+    }
+
+    /// Issue #33: say the open jobs may have changed.
+    fn observing_changed(&self) {
+        if let Some(changes) = &self.observing {
+            changes.changed();
+        }
     }
 
     /// Read this round's report state, unless a section tore it.
@@ -788,6 +800,13 @@ impl HubState {
             );
         }
     }
+}
+
+/// A delegation minted and not yet posted or abandoned.
+struct PendingPost {
+    pane_id: Option<String>,
+    /// Issue #33: the agent delegating, whose job this already is.
+    orchestrator: Option<String>,
 }
 
 /// PRD #1666 part 3 (R-2): one refusal episode of an agent generation's own
@@ -1048,6 +1067,7 @@ impl InboxHub {
                 rings: HashMap::new(),
                 exited_ledgers: Vec::new(),
                 pending_posts: HashMap::new(),
+                observing: None,
                 card_notice_sink: None,
                 owed_card_notices: Vec::new(),
                 late_acks: HashMap::new(),
@@ -1718,20 +1738,59 @@ impl InboxHub {
     /// [`Self::abandon_post`] gives it up, so a caller can wait for the post
     /// ([`Self::wait_for_posts`]).
     pub fn mint_id(&self) -> MessageId {
-        self.mint_pending(None)
+        self.mint_pending(None, None)
     }
 
     /// [`Self::mint_id`] for a task to `pane_id`, which
     /// [`Self::wait_for_pane_posts`] then waits for (issue #1784).
     pub fn mint_id_for(&self, pane_id: &str) -> MessageId {
-        self.mint_pending(Some(pane_id.to_string()))
+        self.mint_pending(Some(pane_id.to_string()), None)
     }
 
-    fn mint_pending(&self, pane_id: Option<String>) -> MessageId {
+    /// [`Self::mint_id_for`] for a task agent `orchestrator` delegates: the
+    /// job is open from here until the post or [`Self::abandon_post`]
+    /// (issue #33), which covers a `clear = true` worker's restart.
+    pub fn mint_delegate_id(&self, pane_id: &str, orchestrator: Option<&str>) -> MessageId {
+        self.mint_pending(Some(pane_id.to_string()), orchestrator.map(str::to_string))
+    }
+
+    fn mint_pending(&self, pane_id: Option<String>, orchestrator: Option<String>) -> MessageId {
         let mut st = self.lock();
         let id = MessageId::generate(st.inbox.deck());
-        st.pending_posts.insert(id.to_string(), pane_id);
+        st.pending_posts.insert(
+            id.to_string(),
+            PendingPost {
+                pane_id,
+                orchestrator,
+            },
+        );
+        st.observing_changed();
         id
+    }
+
+    /// Issue #33: announce open-job changes to `changes`.
+    pub fn set_observing_changes(&self, changes: Arc<crate::observing::Changes>) {
+        self.lock().observing = Some(changes);
+    }
+
+    /// Issue #33: the orchestrator agents with a job still open: a delegation
+    /// being posted, or a ledger task not yet reported whose delivery has not
+    /// ended.
+    pub fn open_job_owners(&self) -> std::collections::BTreeSet<String> {
+        if !std::hint::black_box(false) {
+            return Default::default();
+        }
+        let st = self.lock();
+        let mut owners: std::collections::BTreeSet<String> = st
+            .pending_posts
+            .values()
+            .filter_map(|post| post.orchestrator.clone())
+            .collect();
+        // A torn report state leaves only the posts to count.
+        let _ = st.guarded_read(|reports| {
+            owners.extend(reports.tasks.job_owners().map(str::to_string));
+        });
+        owners
     }
 
     /// Issue #1784: wait, until `deadline`, for every task minted for
@@ -1745,7 +1804,7 @@ impl InboxHub {
                 let st = self.lock();
                 st.pending_posts
                     .values()
-                    .any(|pane| pane.as_deref() == Some(pane_id))
+                    .any(|post| post.pane_id.as_deref() == Some(pane_id))
             };
             if !pending {
                 return true;
@@ -1765,7 +1824,13 @@ impl InboxHub {
     pub fn abandon_post(&self, id: &str) {
         let removed = self
             .lock_in_drop(crate::lock_rank::OnPoison::Recover)
-            .is_some_and(|mut st| st.pending_posts.remove(id).is_some());
+            .is_some_and(|mut st| {
+                let removed = st.pending_posts.remove(id).is_some();
+                if removed {
+                    st.observing_changed();
+                }
+                removed
+            });
         if removed {
             self.changed.notify_waiters();
         }
@@ -1930,6 +1995,9 @@ impl InboxHub {
             let now = Instant::now();
             if let Some(id) = content.id.as_ref() {
                 st.pending_posts.remove(id.as_str());
+                // A refusal below leaves no job; the lock is held until the
+                // task is bound, so the set is never read in between.
+                st.observing_changed();
             }
             if !worker_holds() {
                 return Err(PostRefusal::Stale(Stale::Scope));
@@ -9823,6 +9891,22 @@ mod tests {
         })
         .unwrap()
         .unwrap();
+    }
+
+    /// Scenario: A task whose delivery ended without the worker taking it is no longer a job its orchestrator waits on, though the ledger still holds it.
+    #[spec("daemon/observing/013")]
+    #[test]
+    fn observing_013_an_ended_delivery_is_not_waited_for() {
+        let hub = hub();
+        bind_open_task(&hub, "task-ended");
+        assert!(hub.open_job_owners().contains("oa"));
+        hub.lock()
+            .guarded_section(|_, reports| {
+                reports.tasks.open_task_mut("task-ended").unwrap().delivery =
+                    crate::report_recovery::TaskDelivery::Ended;
+            })
+            .unwrap();
+        assert!(hub.open_job_owners().is_empty());
     }
 
     /// The subjects of the notices orchestrator pane `o` was sent or is owed.

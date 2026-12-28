@@ -408,6 +408,9 @@ pub struct DispatchedUnits {
     next_seq: u64,
     live: Vec<DispatchedUnit>,
     tombstones: VecDeque<Tombstone>,
+    /// Issue #33: told when the set of live units, or who dispatched one,
+    /// changes.
+    observing: Option<std::sync::Arc<crate::observing::Changes>>,
 }
 
 /// How many hex characters of OS randomness a daemon's epoch keeps: 64 bits.
@@ -437,6 +440,22 @@ impl DispatchedUnits {
             next_seq: 1,
             live: Vec::new(),
             tombstones: VecDeque::new(),
+            observing: None,
+        }
+    }
+
+    /// Issue #33: announce membership changes to `changes`.
+    pub fn with_observing_changes(
+        mut self,
+        changes: std::sync::Arc<crate::observing::Changes>,
+    ) -> Self {
+        self.observing = Some(changes);
+        self
+    }
+
+    fn membership_changed(&self) {
+        if let Some(changes) = &self.observing {
+            changes.changed();
         }
     }
 
@@ -462,6 +481,7 @@ impl DispatchedUnits {
             state: UnitState::Running,
             existing_dir: unit.existing_dir,
         });
+        self.membership_changed();
         id
     }
 
@@ -490,6 +510,7 @@ impl DispatchedUnits {
             state: UnitState::Running,
             existing_dir: unit.existing_dir,
         });
+        self.membership_changed();
         true
     }
 
@@ -503,6 +524,7 @@ impl DispatchedUnits {
                 if unit.dispatcher.pane_id.is_empty() && unit.dispatcher.agent_id.is_empty() =>
             {
                 unit.dispatcher = dispatcher;
+                self.membership_changed();
                 true
             }
             _ => false,
@@ -869,6 +891,7 @@ impl DispatchedUnits {
         while self.tombstones.len() > MAX_TOMBSTONES {
             self.tombstones.pop_front();
         }
+        self.membership_changed();
         Some(stone)
     }
 

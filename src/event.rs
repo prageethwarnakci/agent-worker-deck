@@ -3768,6 +3768,15 @@ pub enum BroadcastMsg {
     /// [`Self::Unknown`] that were sent one anyway would ignore it.
     #[serde(rename = "agent_label")]
     AgentLabel(AgentLabelUpdate),
+    /// Issue #33: which agents are waiting on work they handed out changed.
+    /// Carries the whole set, which replaces what a client holds. The same
+    /// marks ride each agent's record
+    /// ([`crate::agent_pty::AgentRecord::observing`]).
+    ///
+    /// Additive, so no `PROTOCOL_VERSION` bump: a client predating it reads the
+    /// tag as [`Self::Unknown`] and the stream survives.
+    #[serde(rename = "observing")]
+    Observing(crate::observing::ObservingAgents),
     /// A `kind` tag this build has never heard of (issue #801 item 3, applied
     /// by PRD #741 M8).
     ///

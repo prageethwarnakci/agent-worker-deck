@@ -905,6 +905,15 @@ impl TaskLedger {
         self.open_where(|b| b.worker_pane == pane_id)
     }
 
+    /// Issue #33: the orchestrator agents still owed a report: those of every
+    /// open task whose delivery has not ended.
+    pub fn job_owners(&self) -> impl Iterator<Item = &str> {
+        self.open
+            .values()
+            .filter(|task| task.delivery != TaskDelivery::Ended)
+            .filter_map(|task| task.binding.orchestrator.as_ref()?.agent_id.as_deref())
+    }
+
     /// Issue #929 (audit A3): every worker pane holding an open task, in one
     /// pass over the open tasks.
     pub fn panes_with_open_tasks(&self) -> std::collections::HashSet<String> {

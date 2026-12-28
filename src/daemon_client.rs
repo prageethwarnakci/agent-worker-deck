@@ -2363,6 +2363,7 @@ impl DaemonClient {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|id| AgentRecord {
+                    observing: false,
                     input_held: None,
                     input_discarded: None,
                     project_config_exists: None,
@@ -11906,6 +11907,7 @@ start = true
         // prefers that map over the session's own name — and it was the one
         // string on this record with no scrub here at all.
         let mut rec = AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -11974,6 +11976,7 @@ start = true
         // TUI's bucketing / tracing never sees control bytes — the
         // agent is still real and lands on the dashboard.
         let mut rec = AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -12001,6 +12004,7 @@ start = true
 
         // And a valid record round-trips untouched.
         let mut ok = AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

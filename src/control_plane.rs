@@ -324,6 +324,7 @@ pub fn agent_directory(
 /// to [`AgentRecord`] fails to compile here until it is classified.
 fn directory_record(record: &AgentRecord) -> AgentRecord {
     AgentRecord {
+        observing: false,
         // Allowlisted: identity, name, folder, seat.
         id: record.id.clone(),
         pane_id_env: record.pane_id_env.clone(),

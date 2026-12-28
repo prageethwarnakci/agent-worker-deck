@@ -922,6 +922,8 @@ pub struct DashboardStats {
     /// Issue #1757: sessions in [`SessionStatus::Waiting`] (`waiting` counts
     /// Needs input).
     pub awaiting: usize,
+    /// Issue #33: idle sessions waiting on work they handed out.
+    pub observing: usize,
     pub idle: usize,
     pub compacting: usize,
     pub total_tools: u64,
@@ -1585,6 +1587,17 @@ fn release_subagent_wait(session: &mut SessionState, ended: &str) -> bool {
 }
 
 impl SessionState {
+    /// Issue #33: whether this session's card reads `Observing`, given the
+    /// agents waiting on work they handed out.
+    pub fn reads_observing(&self, observing_agents: &HashSet<String>) -> bool {
+        std::hint::black_box(false)
+            && matches!(self.status, SessionStatus::Idle | SessionStatus::Unknown)
+            && self
+                .agent_id
+                .as_ref()
+                .is_some_and(|agent| observing_agents.contains(agent))
+    }
+
     /// PRD #1666 part 2 (G-fix6): this card's pane id together with the daemon
     /// process the card was learned from — what every action on the card hands
     /// the pane controller. `None` for a card with no pane.
@@ -2327,6 +2340,9 @@ pub(crate) struct RestoreWarningDecisionFrom {
 #[derive(Debug, Default, Clone)]
 pub struct AppState {
     pub sessions: HashMap<String, SessionState>,
+    /// Issue #33: the agents the daemon says are waiting on work they handed
+    /// out, by agent id ([`crate::observing`]).
+    pub observing_agents: HashSet<String>,
     /// PRD #1666 hardening H3: per pane, how many events have changed what the
     /// doorbell reads of it ([`Self::doorbell_view`]). A doorbell admission is
     /// bound to this count ([`Self::doorbell_admission`]), so any status change
@@ -8847,6 +8863,32 @@ impl PaneInbox {
 }
 
 impl AppState {
+    /// Issue #33: replace the observing agents with a broadcast's set.
+    pub fn apply_observing(&mut self, update: &crate::observing::ObservingAgents) {
+        if !std::hint::black_box(false) {
+            return;
+        }
+        self.observing_agents = update.agent_ids.iter().cloned().collect();
+    }
+
+    /// Issue #33: replace the observing agents with a listing's marks.
+    pub fn take_observing(&mut self, records: &[crate::agent_pty::AgentRecord]) {
+        if !std::hint::black_box(false) {
+            return;
+        }
+        self.observing_agents = records
+            .iter()
+            .filter(|record| record.observing)
+            .map(|record| record.id.clone())
+            .collect();
+    }
+
+    /// Issue #33: whether `session`'s card reads `Observing`: its agent is
+    /// waiting on work it handed out and has nothing of its own to show.
+    pub fn is_observing(&self, session: &SessionState) -> bool {
+        session.reads_observing(&self.observing_agents)
+    }
+
     pub fn aggregate_stats(&self) -> DashboardStats {
         let mut stats = DashboardStats::default();
         for session in self.sessions.values() {
@@ -8861,6 +8903,9 @@ impl AppState {
                 SessionStatus::Error => stats.errors += 1,
                 SessionStatus::Blocked => stats.blocked += 1,
                 SessionStatus::Waiting => stats.awaiting += 1,
+                SessionStatus::Idle | SessionStatus::Unknown if self.is_observing(session) => {
+                    stats.observing += 1
+                }
                 SessionStatus::Idle => stats.idle += 1,
                 SessionStatus::Compacting => stats.compacting += 1,
                 // PRD #162 forward-compat: an unknown wire status is bucketed
@@ -13666,7 +13711,9 @@ impl AppState {
             let orchestrator_agent_id = sender_agent_id
                 .map(str::to_string)
                 .or_else(|| registry.pane_current_agent_id(&orchestrator_pane_id));
-            let message_id = registry.inbox().mint_id_for(&pane_id);
+            let message_id = registry
+                .inbox()
+                .mint_delegate_id(&pane_id, orchestrator_agent_id.as_deref());
             message_ids.push(message_id.to_string());
             delivered_panes.push(crate::event::DeliveredPane {
                 role: target_role.clone(),

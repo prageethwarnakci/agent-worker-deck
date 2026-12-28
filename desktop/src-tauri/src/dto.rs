@@ -5272,6 +5272,7 @@ mod tests {
 
     fn fixture_record() -> AgentRecord {
         AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

@@ -5306,6 +5306,138 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** a pull request whose head moved on GitHub after the branch's last push, a branch with commits after its pull request merged, an open pull request counting by name, and the fail-closed cases (no tip, or no commits listed), all unit-tested as `parse_pr_state_ignores_a_merged_pull_request_of_an_earlier_branch_with_the_same_name` in `src/worktree_reclaim.rs`; the PR badge's side of the same decision (`session/pr/001`).
 - **Platform coverage:** mac+linux.
 
+#### daemon/observing
+
+##### daemon/observing/001 — A delegated task is open until the worker reports it.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`; `cat` stand-ins, the real hub, ledger and unit records).
+- **Agent:** none.
+- **Asserts:** the orchestrator is waiting from the delegation, after the take, and not after the report.
+- **Does not assert:** what a client draws (`dashboard/observing`).
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/002 — A delegation still being posted counts.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`; `cat` stand-ins, the real hub, ledger and unit records).
+- **Agent:** none.
+- **Asserts:** a minted delegation marks the orchestrator; abandoning it unmarks.
+- **Does not assert:** the worker restart itself.
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/003 — A report naming no task closes nothing; the worker exiting does.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`; `cat` stand-ins, the real hub, ledger and unit records).
+- **Agent:** none.
+- **Asserts:** still waiting after the uncorrelated report; not after the exit.
+- **Does not assert:** the exit notice.
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/004 — Superseding closes only what it replaces.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`; `cat` stand-ins, the real hub, ledger and unit records).
+- **Agent:** none.
+- **Asserts:** a replacement keeps the orchestrator waiting; a restart supersede ends it.
+- **Does not assert:** what a client draws (`dashboard/observing`).
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/005 — With two workers the last one ends the wait.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`; `cat` stand-ins, the real hub, ledger and unit records).
+- **Agent:** none.
+- **Asserts:** waiting after the first task closes, not after the second.
+- **Does not assert:** what a client draws (`dashboard/observing`).
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/006 — A task carried over a restart counts once its orchestrator adopts it.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`; `cat` stand-ins, the real hub, ledger and unit records).
+- **Agent:** none.
+- **Asserts:** nobody is waiting until the adoption.
+- **Does not assert:** the restore that calls these.
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/007 — A dispatched unit is open until it is closed.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`; `cat` stand-ins, the real hub, ledger and unit records).
+- **Agent:** none.
+- **Asserts:** waiting through completion and exit; not after `end`.
+- **Does not assert:** the close verb itself.
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/008 — A carried-over unit counts once its dispatcher adopts it.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`; `cat` stand-ins, the real hub, ledger and unit records).
+- **Agent:** none.
+- **Asserts:** nobody is waiting while it has no dispatcher.
+- **Does not assert:** the restore that calls these.
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/009 — Each change of the set is broadcast.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`; `cat` stand-ins, the real hub, ledger and unit records).
+- **Agent:** none.
+- **Asserts:** team and unit changes each send the whole set; a new subscription gets it again.
+- **Does not assert:** delivery over a socket (`orchestration/observing/001`).
+- **Platform coverage:** mac+linux.
+
+##### daemon/observing/010 — `daemon status` says Observing over idle only.
+- **Layer:** Fast (`src/daemon_status.rs`).
+- **Agent:** none.
+- **Asserts:** the table reads Observing for an idle marked agent and Working for a working one; JSON keeps Idle beside the flag.
+- **Does not assert:** column layout.
+- **Platform coverage:** all.
+
+##### daemon/observing/011 — Older and newer builds read each other.
+- **Layer:** Fast (`src/observing.rs`).
+- **Agent:** none.
+- **Asserts:** an older reader takes the broadcast as unknown and ignores the field; an older record reads as not observing; `false` is omitted.
+- **Does not assert:** a run against a released daemon.
+- **Platform coverage:** all.
+
+##### daemon/observing/012 — A client takes the listing, then each broadcast.
+- **Layer:** Fast (`src/observing.rs`).
+- **Agent:** none.
+- **Asserts:** each replaces the set the client holds.
+- **Does not assert:** the subscription that calls them.
+- **Platform coverage:** all.
+
+##### daemon/observing/013 — An ended delivery is not waited for.
+- **Layer:** Fast (`src/inbox_hub.rs`).
+- **Agent:** none.
+- **Asserts:** a ledger task whose delivery ended marks nobody.
+- **Does not assert:** what ends a delivery.
+- **Platform coverage:** mac+linux.
+
+#### dashboard/observing
+
+##### dashboard/observing/001 — Only an idle card reads Observing, in yellow.
+- **Layer:** Fast (`src/ui.rs`, `TestBackend`).
+- **Agent:** none.
+- **Asserts:** Observing over Idle and Unknown; every other status reads as itself.
+- **Does not assert:** the dot and the pane border.
+- **Platform coverage:** all.
+
+##### dashboard/observing/002 — The stats bar and pane border follow the card.
+- **Layer:** Fast (`src/ui.rs`, `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the agent counts as observing, not idle; its pane border is yellow.
+- **Does not assert:** a focused or selected pane.
+- **Platform coverage:** all.
+
+##### dashboard/observing/003 — An otherwise idle tab is tinted.
+- **Layer:** Fast (`src/ui.rs`, `TestBackend`).
+- **Agent:** none.
+- **Asserts:** yellow label while a card is observing; a working tab keeps its colour.
+- **Does not assert:** the Dashboard tab.
+- **Platform coverage:** all.
+
+##### dashboard/observing/004 — The idle bell waits for the last job.
+- **Layer:** Fast (`src/ui.rs`, `TestBackend`).
+- **Agent:** none.
+- **Asserts:** no bell while observing; one bell after.
+- **Does not assert:** the `on_alert` command.
+- **Platform coverage:** all.
+
+#### orchestration/observing
+
+##### orchestration/observing/001 — An orchestrator with an open task reads Observing, across a reconnect.
+- **Layer:** L2 (`tests/e2e_observing_status.rs`, PTY, real daemon).
+- **Agent:** none.
+- **Asserts:** the record is marked from the delegation; the card reads Observing before and after closing and reopening the UI; the report clears both.
+- **Does not assert:** dispatched units; the bell.
+- **Platform coverage:** mac+linux.
+
 ### Prompts
 
 #### prompt/permission

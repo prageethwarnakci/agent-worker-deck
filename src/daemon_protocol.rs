@@ -8310,6 +8310,8 @@ async fn handle_connection(
             // PRD #1666 part 3 (Q35-20): held typing, after the live join,
             // whose snapshot carries it too.
             crate::agent_pty::attach_input_held(&registry, &mut records);
+            // Issue #33: who is waiting on work it handed out.
+            crate::observing::attach_observing(&registry, &mut records);
             // PRD #2119: whether each agent's project already has a config,
             // off the runtime and bounded; no lock is held here.
             crate::agent_pty::attach_project_config_exists(&mut records).await;
@@ -11543,6 +11545,12 @@ async fn handle_subscribe_events_with_snapshot(
     // repeat 30 s after a pass a display notice woke, which corrects it
     // (R-E-U3-03, auditor U3-8).
     crate::agent_pty::attach_input_held(registry, &mut records);
+    // Issue #33: as the `ListAgents` reply does; and after the receiver opened,
+    // so ask for the current set to follow on the stream.
+    crate::observing::attach_observing(registry, &mut records);
+    registry
+        .observing_changes()
+        .repeat(records.iter().any(|record| record.observing));
     // PRD #2119: as the `ListAgents` reply does — off the runtime, bounded,
     // and after the `AppState` guard went with the blocking task above.
     crate::agent_pty::attach_project_config_exists(&mut records).await;
@@ -14828,6 +14836,7 @@ mod tests {
         // tab_membership so the TUI can rebuild tabs on reconnect. Older
         // clients ignore the unknown field; older daemons omit it (None).
         let rec = AgentRecord {
+            observing: false,
             id: "7".into(),
             pane_id_env: Some("pid-7".into()),
             display_name: Some("coder".into()),
@@ -14864,6 +14873,7 @@ mod tests {
     #[test]
     fn agent_record_omits_tab_membership_when_none() {
         let rec = AgentRecord {
+            observing: false,
             id: "1".into(),
             pane_id_env: None,
             display_name: None,
@@ -15041,6 +15051,7 @@ mod tests {
 
         // (b) An AgentRecord carrying a live snapshot round-trips with live == Some.
         let rec = AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -15439,6 +15450,7 @@ mod tests {
     #[test]
     fn cli_name_is_additive_and_optional_in_both_directions() {
         let mut rec = AgentRecord {
+            observing: false,
             id: "3".into(),
             pane_id_env: Some("pane-3".into()),
             display_name: None,

@@ -443,6 +443,9 @@ impl AgentView {
             // reads names). Were one sent anyway, a name changed: the next
             // refresh reads it, as for a kind it does not know.
             BroadcastMsg::AgentLabel(_) => self.mark(FetchReason::UnknownBroadcast),
+            // Issue #33: a display state of the terminal UI; the desktop app
+            // does not show it.
+            BroadcastMsg::Observing(_) => {}
             BroadcastMsg::Unknown => self.mark(FetchReason::UnknownBroadcast),
         }
     }
@@ -655,6 +658,7 @@ mod tests {
 
     fn record(id: &str, pane_id: &str) -> AgentRecord {
         AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

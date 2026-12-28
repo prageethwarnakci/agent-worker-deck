@@ -170,6 +170,12 @@ pub const STATUS_IDLE: Color = Color::DarkGray;
 /// do" — and the badge's own word, `Waiting`, tells the two apart.
 pub const STATUS_AWAITING_COMMAND: Color = Color::LightBlue;
 
+/// Observing (issue #33) — the agent's turn is over and work it handed out is
+/// still open. Yellow, the owner's choice, and used by no status. It has the
+/// light-background weakness [`STATUS_WAITING`] records (1.70:1 on white), so
+/// the word `Observing` carries the meaning and the colour never says it alone.
+pub const STATUS_OBSERVING: Color = Color::Yellow;
+
 // ---------------------------------------------------------------------------
 // Accent roles (must be distinct from every status color and from each other)
 // ---------------------------------------------------------------------------

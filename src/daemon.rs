@@ -951,6 +951,11 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         crate::agent_cards::spawn_watcher(Arc::clone(&pty_registry), state.clone());
     // Issue #2620: types each press the user made into its agent's input box
     // once the agent is idle and the box is proved empty.
+    // Issue #33: tells attached clients who is waiting on work it handed out.
+    let observing_broadcast = tokio::spawn(crate::observing::run_broadcast(
+        Arc::clone(&pty_registry),
+        event_tx.clone(),
+    ));
     let typed_driver =
         crate::typed_delivery_daemon::spawn_driver(Arc::clone(&pty_registry), state.clone());
     // PRD #1666 part 2 §2.7: what a card tells the user to run when an
@@ -1468,6 +1473,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     inbox_ticker.abort();
     agent_cards_watcher.abort();
     typed_driver.abort();
+    observing_broadcast.abort();
     offer_assigner.abort();
     doorbell.abort();
     if let Some(publisher) = doorbell_publisher {
