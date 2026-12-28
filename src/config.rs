@@ -6253,6 +6253,57 @@ command = "vim"
         );
     }
 
+    /// Scenario: Take the saved-session snapshot of six live panes twenty times,
+    /// the numbered `2` and `10` and the named `desktop-aa-1` and
+    /// `sched-orch-7-r0` to `r2`. Each snapshot starts from a freshly built
+    /// metadata map, which has its own random seed, so the maps do not all
+    /// iterate in the same order, filled in a different order each time. Every
+    /// snapshot must list the numbered panes first, by value, then the named
+    /// ones by name, so the saved panes (and the pane a restore focuses first)
+    /// are the same on every save.
+    #[test]
+    fn pane_order_saved_snapshot_lists_numbers_first_then_names_whatever_the_map_order() {
+        const EXPECTED: [&str; 6] = [
+            "2",
+            "10",
+            "desktop-aa-1",
+            "sched-orch-7-r0",
+            "sched-orch-7-r1",
+            "sched-orch-7-r2",
+        ];
+        let live: HashSet<String> = EXPECTED.iter().map(|id| id.to_string()).collect();
+        for round in 0..20 {
+            let mut inserted = EXPECTED;
+            inserted.rotate_left(round % EXPECTED.len());
+            if round % 2 == 1 {
+                inserted.reverse();
+            }
+            let mut metadata: HashMap<String, SavedPane> = HashMap::new();
+            for id in inserted {
+                metadata.insert(
+                    id.to_string(),
+                    SavedPane {
+                        dir: format!("/work/{id}"),
+                        name: id.to_string(),
+                        command: "claude".to_string(),
+                        mode: None,
+                        orchestration: None,
+                    },
+                );
+            }
+            let session = SavedSession::snapshot(&mut metadata, &HashMap::new(), &live);
+            let order: Vec<&str> = session
+                .panes
+                .iter()
+                .map(|pane| pane.name.as_str())
+                .collect();
+            assert_eq!(
+                order, EXPECTED,
+                "round {round}: panes added to the map as {inserted:?}"
+            );
+        }
+    }
+
     #[test]
     fn saved_session_empty_default() {
         let session = SavedSession::default();

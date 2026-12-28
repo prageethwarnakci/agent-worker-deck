@@ -7715,6 +7715,90 @@ mod tests {
         );
     }
 
+    /// The panes of an orchestration tab, not all with numbers for ids: two
+    /// numbered ones, a desktop's and three scheduled roles'. The order a
+    /// controller reports them in is the order a reattach focuses them in, so it
+    /// must be this one however the controller's map happens to iterate.
+    const PANE_ORDER: [&str; 6] = [
+        "2",
+        "10",
+        "desktop-aa-1",
+        "sched-orch-7-r0",
+        "sched-orch-7-r1",
+        "sched-orch-7-r2",
+    ];
+
+    /// How many controllers the pane-order tests build. Each controller's map
+    /// has its own random seed, so the controllers do not all iterate their
+    /// panes in the same order.
+    const PANE_ORDER_ROUNDS: usize = 20;
+
+    /// The order round `round` adds `PANE_ORDER`'s panes in: a different
+    /// rotation each round, and reversed on every other one.
+    fn pane_order_insertion(round: usize) -> [&'static str; 6] {
+        let mut ids = PANE_ORDER;
+        ids.rotate_left(round % PANE_ORDER.len());
+        if round % 2 == 1 {
+            ids.reverse();
+        }
+        ids
+    }
+
+    /// A controller holding a pane for each of `ids`, in that order, with no
+    /// daemon behind it. The panes' child-input receivers are returned too: a
+    /// dropped one closes its channel, a state these tests have no reason to pose.
+    fn pane_order_controller(
+        ids: &[&str],
+    ) -> (super::EmbeddedPaneController, Vec<super::SeamChildInput>) {
+        let controller = super::EmbeddedPaneController::for_render_seam_without_panes();
+        let inputs = ids
+            .iter()
+            .map(|id| controller.add_scroll_seam_pane(id, 24, 80, b""))
+            .collect();
+        (controller, inputs)
+    }
+
+    /// Scenario: Build twenty controllers, each holding the same six panes (the
+    /// numbered `2` and `10`, the named `desktop-aa-1`, and the scheduled roles
+    /// `sched-orch-7-r0` to `r2`) added in a different order each time. Every
+    /// controller must report the panes numbers first, by value, then the named
+    /// ones by name, so the pane a reattach focuses first is always the same one.
+    #[test]
+    fn pane_order_pane_ids_lists_numbers_first_then_names_whatever_the_map_order() {
+        for round in 0..PANE_ORDER_ROUNDS {
+            let inserted = pane_order_insertion(round);
+            let (controller, _inputs) = pane_order_controller(&inserted);
+            assert_eq!(
+                controller.pane_ids(),
+                PANE_ORDER,
+                "round {round}: panes added as {inserted:?}"
+            );
+        }
+    }
+
+    /// Scenario: Build the same twenty controllers as above and ask each for its
+    /// pane list, the one the dashboard reads pane titles from. Every list must
+    /// be in the same order as the pane ids: numbered panes first by value, then
+    /// the named ones by name.
+    #[test]
+    fn pane_order_list_panes_lists_numbers_first_then_names_whatever_the_map_order() {
+        use super::PaneController;
+        for round in 0..PANE_ORDER_ROUNDS {
+            let inserted = pane_order_insertion(round);
+            let (controller, _inputs) = pane_order_controller(&inserted);
+            let listed: Vec<String> = controller
+                .list_panes()
+                .expect("a controller with no daemon still lists its own panes")
+                .into_iter()
+                .map(|info| info.pane_id)
+                .collect();
+            assert_eq!(
+                listed, PANE_ORDER,
+                "round {round}: panes added as {inserted:?}"
+            );
+        }
+    }
+
     /// PRD #1105 M11 step 3 — the TUI identifies itself on every attach and
     /// claims focus from terminal events. The classification and the throttle's
     /// arithmetic are unit-tested in `crate::focus_report`; these drive the
