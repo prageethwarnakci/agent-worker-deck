@@ -20,7 +20,7 @@ experimental = true
 #   GPT        plain `opencode` everywhere
 #
 # `anthropic` and `GPT` are DELIBERATELY not copies. Each `extends = "mixed"` and
-# restates only its six `command` lines and the `agent` each one launches; every
+# restates only its seven `command` lines and the `agent` each one launches; every
 # role's prompt_template, workflow, description, start flag and clear flag comes
 # from `mixed`. So a change to how
 # this team works is made once, here, and all three get it. Three hand-maintained
@@ -53,7 +53,7 @@ experimental = true
 # every later worker is delegated to without its prompt_template and without its
 # clear flag — the daemon logs a warning saying so. Close the tab first.
 
-# `mixed` runs every role through the `claude-*-devbox` wrapper commands, which must be on your PATH: Sonnet for orchestrator, coder, tester and release, Opus for reviewer and auditor.
+# `mixed` runs every role through the `claude-*-devbox` wrapper commands, which must be on your PATH: Sonnet for orchestrator, coder, tester, documenter and release, Opus for reviewer and auditor.
 # The wrappers are not in this repository. On the owner's machine each runs `claude` with its model (`--model opus` or `--model sonnet`) and `--permission-mode auto`. `claude-haiku-devbox` passes only `--model haiku`. The orchestrator's script adds `--permission-mode plan` after the wrapper's `auto` and relies on the later flag winning. Without the wrappers, open `--orchestration 'anthropic'` (plain `claude`) or `--orchestration 'GPT'` (plain `opencode`).
 # DO NOT commit a provider outage here: one machine's billing state is not a repository default.
 [[orchestrations]]
@@ -94,6 +94,7 @@ When the user's request relates to a PRD, read only the PRD to understand scope:
 2. **Execution phase.** Per the approved plan:
    - **L2 synthetic + L1 widget items** → TDD chain: delegate to **tester** (writes failing test, confirms RED, reports back), then to **coder** (implements — production code only, never editing the tester's test), then back to **tester** (confirms GREEN).
    - **Pure-data unit fixes / chain-smoke integration / non-test items** → delegate to **coder** directly.
+   - **A documentation-only change, or the documentation half of a larger one** → delegate to **documenter**.
    - These two paths can interleave within a single PRD; pick per item based on the plan.
    - **A change with a user-visible TUI surface also gets its PR screenshots here, from coder** (issue #2514). Delegate to **coder**, as part of the implementation: add or update the screenshot scenarios that show the surface (`docs/develop/docs-screenshots.md`, "Adding a scenario"), so that the set walks the user's path as `/pr-create` step 1 describes (the entry point in its ordinary state, each new control in use, an icon-only control with its hover or label visible, the result), and commit them. Do not have them captured: `cargo docs-screenshots` runs tests, which never run on this machine (CLAUDE.md rule 5), and no CI job captures them. Ask coder to report each scenario with a one-line caption saying what the user does to reach that frame, so the pull request can name the screenshots it is missing and why.
 
@@ -167,6 +168,13 @@ Whenever you are blocked or missing critical context — including the out-of-re
 """
 
 [[orchestrations.roles]]
+name = "documenter"
+command = "devbox run claude-sonnet-devbox --effort medium"
+agent = "claude"
+description = "Writes and updates documentation (user pages under docs/, contributor pages under docs/develop/, PRD issues, changelog fragments) with validated examples. For a documentation-only change, or the documentation half of a larger one. Never modifies src/ or tests/."
+prompt_template = "Write or update the documentation the task asks for: user pages under `docs/`, contributor pages under `docs/develop/`, a PRD (its GitHub issue) or a changelog fragment. If the task references a PRD — a PRD issue (`gh issue view <n>`) — read it first. DO NOT modify anything under `src/` or `tests/`; a change that needs one goes back to the orchestrator. Validate every command or example you write by running it where possible, rather than writing what you assume the output looks like, and say which ones you could not run. Never run an example that changes or stops the running deck or writes to GitHub: try it in a sandbox, or say in your report that it was not run. Follow CLAUDE.md's documentation rules: each published page has an entry in `docs/published.toml` and nothing under `docs/develop/` is published (rule 11); a user page says what the user does, sees and configures (rule 21); Markdown prose is one line per paragraph, not hard-wrapped (rule 10). Write a changelog fragment only when a user can see the change (rule 19), in the `changelog.d/` convention the `dot-ai-changelog-fragment` skill follows, as an end user would read it. **Work in the worktree the task names.** If it names none, or names the root checkout, report that through `work-done` and stop. Before touching anything, check the worktree is clean and `git rev-parse HEAD` equals the task-named SHA; if not, report and stop, without stashing. Stage explicit paths only, never `git add -A` or `git add .`. All tests run in CI, never on this machine (CLAUDE.md rule 5): never run `cargo test-fast`, `cargo test-e2e`, `cargo nextest run` or `cargo docs-screenshots` locally, filtered or not, and do not use `cargo xtask affected-checks --run`, which runs tests. Locally run only `cargo fmt --check`, `cargo clippy --workspace --exclude dot-agent-deck-desktop --all-targets --features e2e,e2e-live -- -D warnings` and `cargo xtask linkage-check`, besides the commands you are validating as examples. When you changed files, in this order: run the local checks; COMMIT your changes (use a descriptive message; reference the PRD number if relevant); run `git status` to verify the tree is clean; push with `git push origin HEAD:refs/heads/<branch>`; read the result from CI; then call `agent-worker-deck work-done`, saying what you wrote and where — DO NOT signal work-done with uncommitted or unpushed changes. If the branch has no pull request, say so: a push then starts no CI run. Never merge a pull request. If critical context is missing from the task description, surface it in your work-done summary rather than guessing — the orchestrator will re-delegate with the missing context. Whenever you are blocked or missing critical context, report it back through `work-done` and stop there: never notify the user yourself and never wait on the user — the orchestrator is the only agent that does either, and it escalates for you. Agents in an orchestration message only its orchestrator, never another worker, and agents outside it do the same: report to your orchestrator with `work-done`, and never message another worker, in this orchestration or another; if you need something from another orchestration, tell your orchestrator, which reaches that orchestration's orchestrator with `agent-worker-deck inbox send`."
+
+[[orchestrations.roles]]
 name = "release"
 command = "devbox run claude-sonnet-devbox --effort low"
 agent = "claude"
@@ -191,7 +199,7 @@ After a successful merge, compare the issue's state (`gh issue view <n> --json s
 """
 
 # ---------------------------------------------------------------------------
-# Claude everywhere. Same six roles, same prompts, same workflow as `mixed` —
+# Claude everywhere. Same seven roles, same prompts, same workflow as `mixed` —
 # only the launchers differ. For a contributor with Anthropic credentials and
 # nothing else, and for the days GPT credits are out.
 # ---------------------------------------------------------------------------
@@ -222,6 +230,11 @@ agent = "claude"
 [[orchestrations.roles]]
 name = "tester"
 command = "devbox run agent-tester --effort medium"
+agent = "claude"
+
+[[orchestrations.roles]]
+name = "documenter"
+command = "devbox run agent-coder --effort medium"
 agent = "claude"
 
 [[orchestrations.roles]]
@@ -262,6 +275,11 @@ agent = "opencode"
 [[orchestrations.roles]]
 name = "tester"
 command = "devbox run agent-tester-oc"
+agent = "opencode"
+
+[[orchestrations.roles]]
+name = "documenter"
+command = "devbox run agent-coder-oc"
 agent = "opencode"
 
 [[orchestrations.roles]]
