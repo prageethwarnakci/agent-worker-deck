@@ -92,6 +92,11 @@ pub struct HydratedPane {
     /// read the project's config file. `false` from an older daemon, which
     /// lists none.
     pub on_demand_instance: bool,
+    /// Issue #37: the authoring kind the daemon recorded for this agent
+    /// ([`crate::agent_pty::AgentRecord::authoring_kind`]), which says whether
+    /// its card is a dispatcher's. `None` for every other agent, and from a
+    /// daemon predating the field.
+    pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
 }
 
 /// Commands the per-pane I/O task drains from `input_rx`. `Input` carries
@@ -2820,6 +2825,7 @@ impl EmbeddedPaneController {
                 incarnation: attached_on,
                 restore_warning: record.restore_warning.clone(),
                 on_demand_instance,
+                authoring_kind: record.authoring_kind,
             });
         }
         Some(hydrated)

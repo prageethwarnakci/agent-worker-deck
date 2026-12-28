@@ -2365,12 +2365,21 @@ struct UiState {
     display_names: HashMap<String, String>,
     /// The letter each open orchestrator holds, for its card's title.
     orchestrator_letters: OrchestratorLetters,
+    /// Issue #37: the letter each open dispatcher holds, for its card's
+    /// label. A pool of its own, kept in memory only and keyed by pane id.
+    dispatcher_letters: OrchestratorLetters,
     /// The open orchestration tabs, in tab order. The main loop takes them
     /// from the [`TabManager`] before each frame.
     orchestration_tab_panes: Vec<crate::tab::OrchestrationTabPanes>,
     /// The role name the daemon recorded for each pane the TUI learned from
     /// it, which the project config may since have renamed.
     daemon_role_names: HashMap<String, String>,
+    /// Issue #37: the panes whose agent is a dispatcher, as the daemon's
+    /// record says or as the New agent form started it, which label their
+    /// cards. Only a dispatcher is kept ([`UiState::note_pane_authoring_kind`]);
+    /// a dispatcher another client starts while this deck is attached is
+    /// not known until the next hydration.
+    pane_authoring_kinds: HashMap<String, crate::authoring_seeds::AuthoringKind>,
     columns: usize,
     scroll_offset: usize,
     status_message: Option<(String, std::time::Instant)>,
@@ -3284,8 +3293,12 @@ impl UiState {
             rename_text: String::new(),
             display_names: HashMap::new(),
             orchestrator_letters: OrchestratorLetters::default(),
+            dispatcher_letters: OrchestratorLetters::in_memory(
+                crate::orchestrator_names::DISPATCHER,
+            ),
             orchestration_tab_panes: Vec::new(),
             daemon_role_names: HashMap::new(),
+            pane_authoring_kinds: HashMap::new(),
             columns: 1,
             scroll_offset: 0,
             status_message: None,
@@ -3405,6 +3418,26 @@ impl UiState {
     /// same id is matched against the held saved panes anew.
     fn forget_held_pane_match(&mut self, pane_id: &str) {
         self.held_handover_seen.remove(pane_id);
+    }
+
+    /// Issue #37: the agent of the pane `pane_id` was started as `kind`, as
+    /// the daemon records it or as the New agent form declared it. Only a
+    /// dispatcher is kept, since only its card carries a label; any other
+    /// kind, or none, leaves the pane unlabelled, a kind an earlier agent
+    /// under the same pane id left included.
+    fn note_pane_authoring_kind(
+        &mut self,
+        pane_id: &str,
+        kind: Option<crate::authoring_seeds::AuthoringKind>,
+    ) {
+        match kind {
+            Some(kind @ crate::authoring_seeds::AuthoringKind::Dispatcher) => {
+                self.pane_authoring_kinds.insert(pane_id.to_string(), kind);
+            }
+            _ => {
+                self.pane_authoring_kinds.remove(pane_id);
+            }
+        }
     }
 
     /// PRD #196 — commit the candidate captured at form-submit
@@ -4527,6 +4560,17 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
         h.restore_warning.as_deref(),
         &h.incarnation,
     );
+}
+
+/// What startup hydration records in the UI's pane maps for `h`: the name its
+/// card and its pane go by (the daemon's, else the agent's id) and, for a
+/// dispatcher, that its card reads `Dispatcher` (issue #37).
+fn remember_hydrated_names(ui: &mut UiState, h: &HydratedPane) {
+    let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
+    ui.pane_display_names
+        .insert(h.pane_id.clone(), display_name.clone());
+    ui.pane_names.insert(h.pane_id.clone(), display_name);
+    ui.note_pane_authoring_kind(&h.pane_id, h.authoring_kind);
 }
 
 /// Journal/restore/189: whether startup hydration's listing `h` comes from a
@@ -5809,6 +5853,7 @@ fn apply_pane_closure(
     ui.pane_declared_agent.remove(pane_id);
     ui.pane_display_names.remove(pane_id);
     ui.daemon_role_names.remove(pane_id);
+    ui.pane_authoring_kinds.remove(pane_id);
     ui.pane_names.remove(pane_id);
     leave_copy_mode_on_pane(ui, pane_id);
     let left_active_tab = tab_outcome
@@ -6095,6 +6140,7 @@ fn process_restart_drops(
         ui.pane_declared_agent.remove(pane_id);
         ui.pane_display_names.remove(pane_id);
         ui.daemon_role_names.remove(pane_id);
+        ui.pane_authoring_kinds.remove(pane_id);
         ui.pane_names.remove(pane_id);
     }
     if ui.mode == UiMode::PaneInput && (left_active_tab || left_focused_pane) {
@@ -13769,6 +13815,7 @@ fn close_tab_by_index(
             for id in &outcome.closed {
                 ui.pane_metadata.remove(id);
                 ui.daemon_role_names.remove(id);
+                ui.pane_authoring_kinds.remove(id);
                 ui.pane_declared_agent.remove(id);
             }
             ui.forget_closed_orchestration_tabs(tab_manager);
@@ -14306,6 +14353,7 @@ fn dispatch_action(
                             ui.pane_metadata.remove(&pane_id);
                             ui.forget_held_pane_match(&pane_id);
                             ui.pane_declared_agent.remove(&pane_id);
+                            ui.pane_authoring_kinds.remove(&pane_id);
                             // Issue #929: an instance also leaves its tab's
                             // slot; the tab and its other agents stay.
                             let closed_name = if closing_instance {
@@ -15133,6 +15181,9 @@ fn dispatch_action(
                             ui.pane_display_names
                                 .insert(new_id.clone(), resolved_name.clone());
                             ui.pane_names.insert(new_id.clone(), resolved_name);
+                            // Issue #37: a dispatcher opened here reads
+                            // `Dispatcher` on its card from its first frame.
+                            ui.note_pane_authoring_kind(&new_id, req.authoring_kind);
                             adopt_opened_plain_pane(
                                 ui,
                                 &new_id,
@@ -16803,6 +16854,7 @@ fn relisted_running_panes(
                 incarnation: incarnation.clone(),
                 restore_warning: record.restore_warning,
                 on_demand_instance: false,
+                authoring_kind: record.authoring_kind,
             })
             .collect();
         if !superseded(&listing) {
@@ -18931,6 +18983,7 @@ mod saved_restore_tests {
             incarnation: crate::daemon_client::Incarnation::UNNAMED,
             restore_warning: None,
             on_demand_instance: false,
+            authoring_kind: None,
         }
     }
 
@@ -21293,10 +21346,7 @@ pub fn run_tui(
                 // the same agent remap onto the seeded card instead of a
                 // second card appearing beside the hydrated one.
                 seed_hydrated_card(st, h);
-                let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
-                ui.pane_display_names
-                    .insert(h.pane_id.clone(), display_name.clone());
-                ui.pane_names.insert(h.pane_id.clone(), display_name);
+                remember_hydrated_names(&mut ui, h);
                 if let Some(dir) = h.cwd.clone() {
                     ui.pane_metadata.insert(
                         h.pane_id.clone(),
@@ -24903,6 +24953,9 @@ fn render_card_grid(
     // `Orchestrator`. The live deck passes [`orchestrator_seats`]; the L1
     // seams pass `None`, so their snapshots do not move.
     orchestrator_seats: Option<&HashMap<String, OrchestratorSeat>>,
+    // Issue #37: what each dispatcher's card says after its name, by pane id
+    // ([`dispatcher_labels`]). `None` from the L1 seams, as above.
+    dispatcher_labels: Option<&HashMap<String, String>>,
     // Issue #33: [`AppState::observing_agents`].
     observing_agents: &HashSet<String>,
 ) -> Rect {
@@ -25038,6 +25091,12 @@ fn render_card_grid(
                 .filter(|seat| display_name.is_none_or(|shown| seat.replaces(shown)))
                 .map(|seat| &seat.name)
                 .or(display_name);
+            // Issue #37: a dispatcher's card says so after its name.
+            let kind_label = session
+                .pane_id
+                .as_deref()
+                .and_then(|pane_id| dispatcher_labels?.get(pane_id))
+                .map(String::as_str);
             let card_number = {
                 let n = flat_index + 1;
                 if n <= 9 { Some(n as u8) } else { None }
@@ -25077,6 +25136,7 @@ fn render_card_grid(
                 if settling { 0 } else { tick },
                 is_selected,
                 display_name,
+                kind_label,
                 card_number,
                 density,
                 // PRD #341 M4: the live deck's mode, so the seam that pins the
@@ -25255,6 +25315,39 @@ fn orchestrator_seats(state: &AppState, ui: &mut UiState) -> HashMap<String, Orc
             (pane.clone(), seat)
         })
         .collect()
+}
+
+/// Issue #37: the dispatcher panes by pane id, and what each one's card says
+/// after its name: `Dispatcher`, or `Dispatcher(B)` while two or more are open.
+///
+/// A dispatcher counts while its pane has a card, and keeps its letter until
+/// the card goes. A pane that is also an orchestrator seat is left out, since
+/// its card shows the seat, and so takes no letter.
+fn dispatcher_labels(
+    state: &AppState,
+    ui: &mut UiState,
+    seats: &HashMap<String, OrchestratorSeat>,
+) -> HashMap<String, String> {
+    let with_card: HashSet<&str> = state
+        .sessions
+        .values()
+        .filter_map(|session| session.pane_id.as_deref())
+        .collect();
+    let mut open: Vec<&String> = ui
+        .pane_authoring_kinds
+        .iter()
+        .filter(|(_, kind)| **kind == crate::authoring_seeds::AuthoringKind::Dispatcher)
+        .map(|(pane, _)| pane)
+        .filter(|pane| with_card.contains(pane.as_str()) && !seats.contains_key(pane.as_str()))
+        .collect();
+    // Pane ids are numbers, mostly: the shorter is the older.
+    open.sort_by_key(|pane| (pane.len(), pane.as_str()));
+    let keys: Vec<String> = open
+        .iter()
+        .map(|pane| format!("{}{pane}", crate::orchestrator_names::LOOSE_PREFIX))
+        .collect();
+    let names = ui.dispatcher_letters.names(&keys);
+    open.into_iter().cloned().zip(names).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -25610,6 +25703,7 @@ fn render_frame(
 
     if draw_sidebar {
         let seats = orchestrator_seats(state, ui);
+        let dispatchers = dispatcher_labels(state, ui, &seats);
         let stats_area = render_card_grid(
             frame,
             dashboard_area,
@@ -25620,6 +25714,7 @@ fn render_frame(
             tick,
             wall_now,
             Some(&seats),
+            Some(&dispatchers),
             &state.observing_agents,
         );
         render_stats_bar(frame, &deck_stats(ui, state), stats_area);
@@ -32372,6 +32467,10 @@ fn render_session_card(
     tick: u64,
     is_selected: bool,
     display_name: Option<&String>,
+    // Issue #37: what a dispatcher's card says after its name, `Dispatcher` or
+    // `Dispatcher(B)`. `None` for every other card, and for the L1 seams that
+    // draw no deck.
+    kind_label: Option<&str>,
     card_number: Option<u8>,
     density: CardDensity,
     // PRD #341 M4: which mode the deck is being rendered in. Only the selected
@@ -32479,6 +32578,11 @@ fn render_session_card(
             (format!("{shown_agent_type}"), badge_style),
             (label_after_badge, title_bold),
         ];
+        // Issue #37: a dispatcher's label follows the name, ahead of the
+        // markers, so the markers are still what a narrow card cuts first.
+        if let Some(kind) = kind_label {
+            segs.push((format!("· {kind} "), title_bold));
+        }
         if !is_live {
             segs.push((liveness_marker.to_string(), text_dim()));
         }
@@ -32895,7 +32999,10 @@ fn render_session_card(
         (chip_inbox, max_title)
     };
 
-    if let Some(name) = display_name {
+    if let Some(kind) = kind_label {
+        let name = display_name.map_or(id_display.as_str(), String::as_str);
+        fit_dispatcher_title(&mut title_segments, name, kind, title_budget);
+    } else if let Some(name) = display_name {
         fit_lettered_title(&mut title_segments, name, title_budget);
     }
 
@@ -32984,6 +33091,107 @@ fn fit_lettered_title(segments: &mut [(String, Style)], name: &str, budget: usiz
         *lead = if width(letter) < room { " " } else { "" }.to_string();
     }
     *label = letter.to_string();
+}
+
+/// Issue #37: the columns of a dispatcher card's name that its title keeps
+/// before it gives up the word `Dispatcher`: the first three, and the `…` that
+/// says the rest was cut. A name that is no wider than this stays whole.
+const DISPATCHER_NAME_FLOOR: usize = 4;
+
+/// Issue #37: keep what a dispatcher card's title is for on a card too narrow
+/// for the whole of it. `segments` are the card's title, which this rewrites
+/// in place: the number and selection mark, the agent type, ` · <name> `,
+/// `· <kind> ` and then any markers; `name` and `kind` (`Dispatcher`, or
+/// `Dispatcher(B)`) are what the third and fourth hold.
+///
+/// The title gives up, in this order: the agent type; the end of the name,
+/// down to [`DISPATCHER_NAME_FLOOR`] columns; the end of the word, which keeps
+/// the letter (`Dispatc…(B)`); the word; the space between the name and the
+/// letter; and the number and selection mark. The name is never dropped, and
+/// the letter, which tells dispatchers apart, is the last thing lost after it.
+/// The markers go before any of this: they are cut with a `…`, which takes one
+/// column of the room the rest is fitted in.
+fn fit_dispatcher_title(segments: &mut [(String, Style)], name: &str, kind: &str, budget: usize) {
+    use crate::orchestrator_names::fit_word;
+    let width = unicode_width::UnicodeWidthStr::width;
+    let used: usize = segments.iter().map(|(text, _)| width(text.as_str())).sum();
+    if used <= budget {
+        return;
+    }
+    let room = budget.saturating_sub(usize::from(segments.len() > 4));
+    let [(lead, _), (agent, _), (label, _), (tag, _), ..] = segments else {
+        return;
+    };
+    let (word, mark) = kind.split_at(kind.find('(').unwrap_or(kind.len()));
+    // The space that ends a segment is kept only where it fits.
+    let spaced = |text: String, before: usize| {
+        if before + width(text.as_str()) < room {
+            format!("{text} ")
+        } else {
+            text
+        }
+    };
+    let lead_width = width(lead.as_str());
+    let whole = format!("· {kind}");
+
+    // The title as it is, bar the space at its end.
+    let before = lead_width + width(agent.as_str()) + width(label.as_str());
+    if before + width(whole.as_str()) <= room {
+        *tag = spaced(whole, before);
+        return;
+    }
+    // The agent type goes first.
+    agent.clear();
+    let before = lead_width + width(name) + 1;
+    if before + width(whole.as_str()) <= room {
+        *label = format!("{name} ");
+        *tag = spaced(whole, before);
+        return;
+    }
+    // Then the end of the name, as far as its floor.
+    let floor = truncate_with_ellipsis(name, DISPATCHER_NAME_FLOOR);
+    let floor_width = width(floor.as_str());
+    let available = room.saturating_sub(lead_width + 1 + width(whole.as_str()));
+    if available >= floor_width {
+        let short = truncate_with_ellipsis(name, available);
+        let before = lead_width + width(short.as_str()) + 1;
+        *label = format!("{short} ");
+        *tag = spaced(whole, before);
+        return;
+    }
+    // Then the end of the word, which keeps the letter.
+    let before = lead_width + floor_width + 1;
+    *label = format!("{floor} ");
+    if let Some(short) = fit_word(word, mark, room.saturating_sub(before + 2)) {
+        *tag = spaced(format!("· {short}"), before);
+        return;
+    }
+    // Then the word itself, so that the letter stands beside the name. The
+    // space between them gives way before the number and selection mark do,
+    // and each of those leads is tried with the space first.
+    let leads = [lead.clone(), " ".to_string(), String::new()];
+    if !mark.is_empty() {
+        for kept in &leads {
+            for gap in [1, 0] {
+                let before = width(kept.as_str()) + floor_width + gap;
+                if before + width(mark) <= room {
+                    *lead = kept.clone();
+                    *label = format!("{floor}{}", " ".repeat(gap));
+                    *tag = spaced(mark.to_string(), before);
+                    return;
+                }
+            }
+        }
+    }
+    // Nothing is left of the label but the name, as wide as the card lets it.
+    let kept = leads
+        .into_iter()
+        .find(|kept| width(kept.as_str()) + floor_width <= room)
+        .unwrap_or_default();
+    let before = width(kept.as_str());
+    *lead = kept;
+    *label = spaced(floor, before);
+    tag.clear();
 }
 
 /// PRD #2050: the most rows a card gives the daemon's agent notice, which
@@ -34172,6 +34380,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 tick,
                 selected,
                 display_name_owned.as_ref(),
+                None,
                 card_number,
                 density.into(),
                 mode,
@@ -34247,6 +34456,7 @@ pub fn render_dashboard_cards_to_buffer(
                     tick,
                     selected == Some(flat_index),
                     display_name.as_ref(),
+                    None,
                     card_number,
                     card_density,
                     UiMode::Normal,
@@ -34341,6 +34551,7 @@ pub fn render_card_grid_to_buffer(
                 sessions.len(),
                 0,
                 now,
+                None,
                 None,
                 &HashSet::new(),
             );
@@ -40568,6 +40779,7 @@ mod tests {
             incarnation: crate::daemon_client::Incarnation::UNNAMED,
             restore_warning: None,
             on_demand_instance: false,
+            authoring_kind: None,
         }
     }
 
@@ -46453,6 +46665,7 @@ mod tests {
                     0,
                     Utc::now(),
                     None,
+                    None,
                     &HashSet::new(),
                 );
             })
@@ -48200,6 +48413,7 @@ mod tests {
                     0,
                     selected,
                     Some(&"Orchestrator(B)".to_string()),
+                    None,
                     Some(1),
                     density,
                     UiMode::Normal,
@@ -48364,6 +48578,458 @@ mod tests {
         assert!(!ui.orchestrator_letters.holds(&ids[1]));
     }
 
+    /// A card of an `agent` started on its own, on the pane `pane`: no role,
+    /// and no orchestrator seat.
+    fn add_pane_card(
+        state: &mut AppState,
+        ui: &mut UiState,
+        pane: &str,
+        name: &str,
+        agent: AgentType,
+    ) {
+        let mut session = make_session(SessionStatus::Idle);
+        session.session_id = format!("session-{pane}");
+        session.pane_id = Some(pane.to_string());
+        session.display_name = Some(name.to_string());
+        session.agent_type = agent;
+        state.sessions.insert(session.session_id.clone(), session);
+        ui.pane_display_names.insert(pane.into(), name.into());
+        ui.display_names
+            .insert(format!("session-{pane}"), name.into());
+    }
+
+    /// [`add_pane_card`] for a Claude Code pane the daemon records as a
+    /// dispatcher.
+    fn add_dispatcher_card(state: &mut AppState, ui: &mut UiState, pane: &str, name: &str) {
+        add_pane_card(state, ui, pane, name, AgentType::ClaudeCode);
+        ui.note_pane_authoring_kind(
+            pane,
+            Some(crate::authoring_seeds::AuthoringKind::Dispatcher),
+        );
+    }
+
+    /// One full dashboard frame for `state`, 200 columns wide, as text.
+    fn drawn_deck(state: &AppState, ui: &mut UiState) -> String {
+        let backend = TestBackend::new(200, 60);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let filtered = filter_sessions(state, ui);
+        terminal
+            .draw(|frame| {
+                let noop = crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
+                let tab_view = ActiveTabView::Dashboard {
+                    exclude_pane_ids: vec![],
+                    zoomed: false,
+                };
+                let tab_bar = TabBarInfo {
+                    show: false,
+                    labels: vec!["Dashboard".into()],
+                    active_index: 0,
+                    orchestration_statuses: vec![],
+                };
+                let layout = compute_frame_layout(frame.area(), &tab_view, &tab_bar, &[], None, 1);
+                render_frame(
+                    frame,
+                    state,
+                    ui,
+                    &filtered,
+                    0,
+                    false,
+                    &noop,
+                    &tab_view,
+                    &tab_bar,
+                    &layout,
+                    Utc::now(),
+                )
+            })
+            .unwrap();
+        buffer_to_string(terminal.backend().buffer())
+    }
+
+    /// What follows `name` on its card's title in `drawn`: `Dispatcher`,
+    /// `Dispatcher(B)`, ... `None` when nothing does.
+    fn label_after(drawn: &str, name: &str) -> Option<String> {
+        let lead = format!("· {name} · ");
+        let after = &drawn[drawn.find(&lead)? + lead.len()..];
+        let label: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '(' | ')'))
+            .collect();
+        (!label.is_empty()).then_some(label)
+    }
+
+    /// Scenario: draw the dashboard with a dispatcher that runs Claude Code,
+    /// beside a plain pane and one whose agent the daemon records as a
+    /// schedule author. The dispatcher's card reads `ClaudeCode · my-project ·
+    /// Dispatcher` with no letter, and the others have nothing after their
+    /// names. With its agent not yet identified, the dispatcher's card reads
+    /// `No agent · my-project · Dispatcher`.
+    #[test]
+    #[spec("dispatch/card-label/005")]
+    fn card_label_005_a_dispatcher_card_reads_dispatcher_after_its_name() {
+        let mut state = AppState::default();
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        add_dispatcher_card(&mut state, &mut ui, "pane-1", "my-project");
+        add_pane_card(
+            &mut state,
+            &mut ui,
+            "pane-2",
+            "notes",
+            AgentType::ClaudeCode,
+        );
+        add_pane_card(
+            &mut state,
+            &mut ui,
+            "pane-3",
+            "nightly",
+            AgentType::ClaudeCode,
+        );
+        ui.pane_authoring_kinds.insert(
+            "pane-3".into(),
+            crate::authoring_seeds::AuthoringKind::Schedule,
+        );
+
+        let drawn = drawn_deck(&state, &mut ui);
+        assert!(
+            drawn.contains("ClaudeCode · my-project · Dispatcher "),
+            "{drawn}"
+        );
+        assert!(
+            !drawn.contains("Dispatcher("),
+            "a lone dispatcher carries no letter:\n{drawn}"
+        );
+        assert!(drawn.contains("ClaudeCode · notes "), "{drawn}");
+        assert_eq!(label_after(&drawn, "notes"), None, "{drawn}");
+        assert!(drawn.contains("ClaudeCode · nightly "), "{drawn}");
+        assert_eq!(label_after(&drawn, "nightly"), None, "{drawn}");
+
+        state
+            .sessions
+            .get_mut("session-pane-1")
+            .expect("the dispatcher's card")
+            .agent_type = AgentType::None;
+        let drawn = drawn_deck(&state, &mut ui);
+        assert!(
+            drawn.contains("No agent · my-project · Dispatcher "),
+            "{drawn}"
+        );
+    }
+
+    /// Scenario: draw one dispatcher, then a second and a third, close the
+    /// first and open another, then close two and open one more. Each keeps its
+    /// letter until its card goes, a lone one reads plain `Dispatcher`, a new
+    /// one takes the lowest free letter, and a pane with no card takes none.
+    /// Orchestrators beside them are lettered in a pool of their own and move
+    /// no dispatcher's letter.
+    #[test]
+    #[spec("dispatch/card-label/006")]
+    fn card_label_006_dispatchers_keep_their_letters_in_a_pool_of_their_own() {
+        let mut state = AppState::default();
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let read = |state: &AppState, ui: &mut UiState, names: &[&str]| -> Vec<Option<String>> {
+            let drawn = drawn_deck(state, ui);
+            names.iter().map(|name| label_after(&drawn, name)).collect()
+        };
+        let some = |labels: &[&str]| -> Vec<Option<String>> {
+            labels.iter().map(|label| Some(label.to_string())).collect()
+        };
+
+        add_dispatcher_card(&mut state, &mut ui, "pane-1", "alpha");
+        assert_eq!(read(&state, &mut ui, &["alpha"]), some(&["Dispatcher"]));
+        add_dispatcher_card(&mut state, &mut ui, "pane-2", "beta");
+        assert_eq!(
+            read(&state, &mut ui, &["alpha", "beta"]),
+            some(&["Dispatcher(A)", "Dispatcher(B)"])
+        );
+        add_dispatcher_card(&mut state, &mut ui, "pane-3", "gamma");
+        assert_eq!(
+            read(&state, &mut ui, &["alpha", "beta", "gamma"]),
+            some(&["Dispatcher(A)", "Dispatcher(B)", "Dispatcher(C)"])
+        );
+
+        // The first closes. Its card goes, with its kind still on record: a pane
+        // with no card takes no letter.
+        close_named_card(&mut state, &mut ui, "pane-1");
+        assert_eq!(
+            read(&state, &mut ui, &["beta", "gamma"]),
+            some(&["Dispatcher(B)", "Dispatcher(C)"])
+        );
+        add_dispatcher_card(&mut state, &mut ui, "pane-4", "delta");
+        assert_eq!(
+            read(&state, &mut ui, &["delta", "beta", "gamma"]),
+            some(&["Dispatcher(A)", "Dispatcher(B)", "Dispatcher(C)"])
+        );
+
+        // Two more close, and the one left reads plain.
+        for pane in ["pane-4", "pane-3"] {
+            close_named_card(&mut state, &mut ui, pane);
+            ui.pane_authoring_kinds.remove(pane);
+        }
+        assert_eq!(read(&state, &mut ui, &["beta"]), some(&["Dispatcher"]));
+        add_dispatcher_card(&mut state, &mut ui, "pane-5", "epsilon");
+        assert_eq!(
+            read(&state, &mut ui, &["epsilon", "beta"]),
+            some(&["Dispatcher(A)", "Dispatcher(B)"])
+        );
+
+        // Orchestrators have their own letters: a lone one reads plain beside
+        // two dispatchers, and two of them read `(A)` and `(B)` without moving
+        // the dispatchers' letters.
+        add_named_card(&mut state, &mut ui, ("pane-8", "lead", "lead", true));
+        let drawn = drawn_deck(&state, &mut ui);
+        assert!(drawn.contains("· Orchestrator "), "{drawn}");
+        assert!(!drawn.contains("Orchestrator("), "{drawn}");
+        add_named_card(&mut state, &mut ui, ("pane-9", "lead", "lead", true));
+        let drawn = drawn_deck(&state, &mut ui);
+        assert!(drawn.contains("· Orchestrator(A) "), "{drawn}");
+        assert!(drawn.contains("· Orchestrator(B) "), "{drawn}");
+        assert_eq!(
+            ["epsilon", "beta"].map(|name| label_after(&drawn, name)),
+            ["Dispatcher(A)", "Dispatcher(B)"].map(|label| Some(label.to_string())),
+            "{drawn}"
+        );
+    }
+
+    /// A Claude Code card of a dispatcher named `my-project`, number 1, in the
+    /// top row of `width` columns that `density` gives it: `session` in the
+    /// `observing` state or not, selected or not, its label `kind`.
+    fn dispatcher_title_row(
+        session: &SessionState,
+        kind: &str,
+        width: u16,
+        selected: bool,
+        density: CardDensity,
+        observing: bool,
+    ) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, density.card_height());
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_session_card(
+                    frame,
+                    frame.area(),
+                    session,
+                    0,
+                    selected,
+                    Some(&"my-project".to_string()),
+                    Some(kind),
+                    Some(1),
+                    density,
+                    UiMode::Normal,
+                    None,
+                    Utc::now(),
+                    observing,
+                );
+            })
+            .unwrap();
+        let drawn = buffer_to_string(terminal.backend().buffer());
+        drawn.lines().next().unwrap_or_default().to_string()
+    }
+
+    /// Scenario: draw a dispatcher card named `my-project` at every width from
+    /// 25 to 60 columns, labelled `Dispatcher(B)` and `Dispatcher`, selected and
+    /// not, in each status and Observing, with and without a queued message and
+    /// the orphaned marker. The title always holds the first three columns of
+    /// the name, and `(B)` when the label has one. The agent type goes before
+    /// the end of the name does, and the end of the name before the word
+    /// `Dispatcher` does.
+    #[spec("dispatch/card-label/007")]
+    #[test]
+    fn card_label_007_a_narrow_card_keeps_the_name_then_the_letter() {
+        let queued = crate::inbox_display::CardInbox {
+            pending: 1,
+            ..Default::default()
+        };
+        // Observing is an Idle card the deck knows is waiting on handed-out work.
+        let states = [
+            (SessionStatus::Idle, false),
+            (SessionStatus::Thinking, false),
+            (SessionStatus::Working, false),
+            (SessionStatus::Compacting, false),
+            (SessionStatus::WaitingForInput, false),
+            (SessionStatus::Waiting, false),
+            (SessionStatus::Blocked, false),
+            (SessionStatus::Error, false),
+            (SessionStatus::Idle, true),
+        ];
+        for kind in ["Dispatcher(B)", "Dispatcher"] {
+            for (status, observing) in &states {
+                let mut orphaned = make_session(status.clone());
+                orphaned.orchestration_orphaned = true;
+                for session in [
+                    make_session(status.clone()),
+                    session_with_inbox(status.clone(), &queued),
+                    orphaned,
+                ] {
+                    for selected in [false, true] {
+                        for density in [CardDensity::Minimal, CardDensity::Normal] {
+                            for width in 25..=60u16 {
+                                let row = dispatcher_title_row(
+                                    &session, kind, width, selected, density, *observing,
+                                );
+                                let at = format!(
+                                    "{kind} {status:?} observing {observing}, {width} columns, \
+                                     selected {selected}, {density:?}: {row}"
+                                );
+                                assert!(row.contains("my-"), "the name goes last: {at}");
+                                if kind.ends_with("(B)") {
+                                    assert!(row.contains("(B)"), "the letter goes last: {at}");
+                                }
+                                if !row.contains("my-project") {
+                                    assert!(
+                                        !row.contains("ClaudeCode"),
+                                        "the agent type goes first: {at}"
+                                    );
+                                }
+                                if !row.contains("Dispatcher") {
+                                    assert!(
+                                        row.contains("my-…") && !row.contains("my-p"),
+                                        "the name goes before the word: {at}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let row = |session: &SessionState, kind, width, selected| {
+            dispatcher_title_row(session, kind, width, selected, CardDensity::Normal, false)
+        };
+        let idle = make_session(SessionStatus::Idle);
+        assert!(
+            row(&idle, "Dispatcher(B)", 60, false)
+                .contains("1 ClaudeCode · my-project · Dispatcher(B) "),
+            "whole"
+        );
+        let narrower = row(&idle, "Dispatcher(B)", 44, false);
+        assert!(
+            narrower.contains("1 my-project · Dispatcher(B) ") && !narrower.contains("ClaudeCode"),
+            "the agent type first: {narrower}"
+        );
+        assert!(
+            row(&idle, "Dispatcher(B)", 36, false).contains("1 my-pro… · Dispatcher(B)"),
+            "then the end of the name"
+        );
+        assert!(
+            row(&idle, "Dispatcher(B)", 30, false).contains("1 my-… · Dispat…(B)"),
+            "then the end of the word"
+        );
+        let asking = make_session(SessionStatus::WaitingForInput);
+        assert!(
+            row(&asking, "Dispatcher(B)", 29, true).contains("▸ 1 my-…(B)"),
+            "then the word"
+        );
+        let narrowest = row(&asking, "Dispatcher(B)", 25, true);
+        assert!(
+            narrowest.contains("my-…(B)") && !narrowest.contains('▸'),
+            "then the number and the selection mark: {narrowest}"
+        );
+        // With no letter to keep, the word is what goes after the name.
+        assert!(row(&asking, "Dispatcher", 39, true).contains("▸ 1 my-… · Dispatcher"));
+        assert!(row(&asking, "Dispatcher", 31, true).contains("▸ 1 my-… · D…"));
+        let nameless = row(&asking, "Dispatcher", 26, true);
+        assert!(
+            nameless.contains("▸ 1 my-…") && !nameless.contains('·'),
+            "{nameless}"
+        );
+    }
+
+    /// Scenario: draw an orchestrator seat that the daemon also records as a
+    /// dispatcher, beside another dispatcher. The seat's card reads
+    /// `Orchestrator` with nothing after it, and the other card reads plain
+    /// `Dispatcher`: the seat took no dispatcher letter.
+    #[test]
+    #[spec("dispatch/card-label/008")]
+    fn card_label_008_an_orchestrator_seat_shows_the_seat_and_no_dispatcher_label() {
+        let (mut state, mut ui) = named_card_deck(&[
+            ("pane-1", "lead", "lead", true),
+            ("pane-2", "coder", "my-project", false),
+        ]);
+        for pane in ["pane-1", "pane-2"] {
+            ui.note_pane_authoring_kind(
+                pane,
+                Some(crate::authoring_seeds::AuthoringKind::Dispatcher),
+            );
+        }
+        let drawn = drawn_deck(&state, &mut ui);
+        assert!(drawn.contains("ClaudeCode · Orchestrator "), "{drawn}");
+        assert_eq!(label_after(&drawn, "Orchestrator"), None, "{drawn}");
+        assert_eq!(
+            label_after(&drawn, "my-project"),
+            Some("Dispatcher".to_string()),
+            "{drawn}"
+        );
+
+        // With the seat gone, its pane is the dispatcher it was recorded as and
+        // takes the next letter, while the other keeps the one it held.
+        state.orchestrator_pane_ids.clear();
+        let drawn = drawn_deck(&state, &mut ui);
+        assert_eq!(
+            label_after(&drawn, "lead"),
+            Some("Dispatcher(B)".to_string()),
+            "{drawn}"
+        );
+        assert_eq!(
+            label_after(&drawn, "my-project"),
+            Some("Dispatcher(A)".to_string()),
+            "{drawn}"
+        );
+    }
+
+    /// Scenario: hydrate a pane the daemon records as a dispatcher, and then
+    /// one with no kind, one a schedule author, and one that installs a deck:
+    /// only the dispatcher's pane is remembered, and its card reads `Dispatcher`.
+    /// The same pane id handed to an agent with no kind afterwards is
+    /// forgotten.
+    #[test]
+    #[spec("dispatch/card-label/009")]
+    fn card_label_009_hydration_remembers_which_panes_are_dispatchers() {
+        use crate::authoring_seeds::AuthoringKind;
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut state = AppState::default();
+        let record = |pane: &str, kind: Option<AuthoringKind>| {
+            let mut pane = hydrated(pane, &format!("agent-{pane}"), None, None);
+            pane.authoring_kind = kind;
+            pane.agent_type = Some(AgentType::ClaudeCode);
+            pane
+        };
+
+        let dispatcher = record("1", Some(AuthoringKind::Dispatcher));
+        seed_hydrated_card(&mut state, &dispatcher);
+        remember_hydrated_names(&mut ui, &dispatcher);
+        assert_eq!(
+            ui.pane_authoring_kinds.get("1"),
+            Some(&AuthoringKind::Dispatcher)
+        );
+        assert_eq!(
+            dispatcher_labels(&state, &mut ui, &HashMap::new()).get("1"),
+            Some(&"Dispatcher".to_string()),
+            "the hydrated card carries the label"
+        );
+
+        for (pane, kind) in [
+            ("2", None),
+            ("3", Some(AuthoringKind::Schedule)),
+            ("4", Some(AuthoringKind::AddDeck)),
+        ] {
+            let other = record(pane, kind);
+            seed_hydrated_card(&mut state, &other);
+            remember_hydrated_names(&mut ui, &other);
+            assert!(!ui.pane_authoring_kinds.contains_key(pane), "{kind:?}");
+        }
+        assert_eq!(
+            dispatcher_labels(&state, &mut ui, &HashMap::new()).len(),
+            1,
+            "only the dispatcher's card is labelled"
+        );
+
+        // The daemon hands pane `1` to an agent that is not a dispatcher.
+        remember_hydrated_names(&mut ui, &record("1", None));
+        assert!(ui.pane_authoring_kinds.is_empty());
+        assert!(dispatcher_labels(&state, &mut ui, &HashMap::new()).is_empty());
+    }
+
     /// Scenario: register an orchestrator seat, then forget the placements of a
     /// pane whose process was replaced. The seat goes with the role, so the
     /// successor on that pane id is not titled as an orchestrator.
@@ -48417,6 +49083,7 @@ mod tests {
                         0,
                         false,
                         Some(&name),
+                        None,
                         Some(1),
                         CardDensity::Compact,
                         UiMode::Normal,
@@ -48560,6 +49227,7 @@ mod tests {
                     0,
                     false,
                     Some(&name),
+                    None,
                     Some(1),
                     density,
                     UiMode::Normal,
@@ -48886,6 +49554,7 @@ mod tests {
                     0,
                     false,
                     Some(&name),
+                    None,
                     Some(1),
                     density,
                     UiMode::Normal,
@@ -63979,6 +64648,7 @@ mod tests {
                         0,
                         Utc::now(),
                         None,
+                        None,
                         &state.observing_agents,
                     );
                 })
@@ -64144,6 +64814,7 @@ mod tests {
                         1,
                         0,
                         Utc::now(),
+                        None,
                         None,
                         &state.observing_agents,
                     );

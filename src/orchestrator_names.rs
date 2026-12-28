@@ -17,6 +17,12 @@
 //!
 //! The letters are asked for while drawing, so a TUI waits only [`LOCK_WAIT`]
 //! for another to let go of the file and then carries on from memory.
+//!
+//! A dispatcher's card is labelled the same way (issue #37): `Dispatcher`, or
+//! `Dispatcher(A)`, `Dispatcher(B)`, ... with two or more open. Its letters
+//! are a pool of their own ([`OrchestratorLetters::in_memory`]), kept only
+//! while the TUI runs and keyed by pane id, so each pane keeps its letter
+//! until its card goes.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -29,6 +35,9 @@ use crate::platform::trusted_dir::TrustedDir;
 use crate::project_trust::{lock_named_within, read_bounded, write_replacing};
 
 const NAME: &str = "Orchestrator";
+
+/// The word a dispatcher's card label opens with.
+pub(crate) const DISPATCHER: &str = "Dispatcher";
 
 /// The folder under the state directory the letters are kept in, and the files
 /// in it.
@@ -82,9 +91,12 @@ struct Entry {
     daemon: Option<String>,
 }
 
-/// The letter each orchestrator holds, as an index: `0` is `A`.
-#[derive(Debug, Default)]
+/// The letter each orchestrator holds, as an index: `0` is `A`. The same
+/// letters label another kind of pane when [`Self::in_memory`] names its word.
+#[derive(Debug)]
 pub(crate) struct OrchestratorLetters {
+    /// The word every title opens with: `Orchestrator`, or a dispatcher's.
+    word: &'static str,
     /// Open orchestrators, and those remembered but not here.
     held: HashMap<String, usize>,
     /// The daemon process each orchestration was last seen on.
@@ -136,6 +148,13 @@ fn warn(error: &io::Error) {
     tracing::warn!(%error, "could not keep the orchestrator letters");
 }
 
+/// Orchestrator letters, in memory.
+impl Default for OrchestratorLetters {
+    fn default() -> Self {
+        Self::in_memory(NAME)
+    }
+}
+
 impl OrchestratorLetters {
     /// Letters kept under `state_dir`, as well as in memory.
     pub(crate) fn persisted_at(state_dir: PathBuf) -> Self {
@@ -143,6 +162,23 @@ impl OrchestratorLetters {
             state_dir: Some(state_dir),
             lock_wait: LOCK_WAIT,
             ..Self::default()
+        }
+    }
+
+    /// Letters for titles that open with `word`, kept in memory only: a
+    /// separate pool, so another kind's titles take none of an
+    /// orchestrator's letters. Its keys are the ones of an orchestrator with
+    /// no instance id: [`LOOSE_PREFIX`] and a pane id, which a title keeps
+    /// only while its pane is among those asked for.
+    pub(crate) fn in_memory(word: &'static str) -> Self {
+        Self {
+            word,
+            held: HashMap::new(),
+            daemons: HashMap::new(),
+            state_dir: None,
+            restamp: false,
+            released: HashSet::new(),
+            lock_wait: Duration::ZERO,
         }
     }
 
@@ -187,8 +223,10 @@ impl OrchestratorLetters {
         }
         open.iter()
             .map(|key| match self.held.get(key) {
-                Some(letter) if unique.len() > 1 => format!("{NAME}({})", letter_name(*letter)),
-                _ => NAME.to_string(),
+                Some(letter) if unique.len() > 1 => {
+                    format!("{}({})", self.word, letter_name(*letter))
+                }
+                _ => self.word.to_string(),
             })
             .collect()
     }
@@ -349,13 +387,23 @@ pub(crate) fn letter_mark(name: &str) -> Option<&str> {
 /// apart, is not what a card's edge cuts off. `None` for any other name, and
 /// when even `O…(B)` is too wide.
 pub(crate) fn fit_lettered(name: &str, columns: usize) -> Option<String> {
-    let letter = letter_mark(name)?;
-    if name.len() <= columns {
-        return Some(name.to_string());
+    fit_word(NAME, letter_mark(name)?, columns)
+}
+
+/// `word` and then `mark`, a letter in its brackets such as `(B)` or nothing,
+/// in the longest form that fits `columns`: whole, or cut short inside the
+/// word with a `…` before `mark`, so that the letter, which tells panes apart,
+/// is not what a card's edge cuts off. `None` when not even the word's first
+/// letter, the `…` and `mark` fit. The word and the mark are ASCII.
+pub(crate) fn fit_word(word: &str, mark: &str, columns: usize) -> Option<String> {
+    if word.len() + mark.len() <= columns {
+        return Some(format!("{word}{mark}"));
     }
-    // One column goes to the `…`; the word and the letter are ASCII.
-    let kept = columns.checked_sub(letter.len() + 1)?.min(NAME.len() - 1);
-    (kept > 0).then(|| format!("{}…{letter}", &NAME[..kept]))
+    // One column goes to the `…`.
+    let kept = columns
+        .checked_sub(mark.len() + 1)?
+        .min(word.len().saturating_sub(1));
+    (kept > 0).then(|| format!("{}…{mark}", &word[..kept]))
 }
 
 /// `0` is `A`, `25` is `Z`, then `AA`, `AB`, ...
@@ -440,6 +488,77 @@ mod tests {
             assert_eq!(fit_lettered(name, 20), None, "{name}");
         }
         assert_eq!(letter_mark("Orchestrator(AB)"), Some("(AB)"));
+    }
+
+    #[test]
+    fn a_word_is_shortened_inside_itself_so_that_its_letter_stays() {
+        assert_eq!(
+            fit_word(DISPATCHER, "(B)", 13).as_deref(),
+            Some("Dispatcher(B)")
+        );
+        assert_eq!(
+            fit_word(DISPATCHER, "(B)", 12).as_deref(),
+            Some("Dispatch…(B)")
+        );
+        assert_eq!(fit_word(DISPATCHER, "(B)", 6).as_deref(), Some("Di…(B)"));
+        assert_eq!(fit_word(DISPATCHER, "(B)", 5).as_deref(), Some("D…(B)"));
+        assert_eq!(fit_word(DISPATCHER, "(B)", 4), None);
+        assert_eq!(fit_word(DISPATCHER, "(AB)", 6).as_deref(), Some("D…(AB)"));
+        assert_eq!(fit_word(DISPATCHER, "(AB)", 5), None);
+        // With no letter to keep, the word gives up all but its first letter.
+        assert_eq!(fit_word(DISPATCHER, "", 10).as_deref(), Some("Dispatcher"));
+        assert_eq!(fit_word(DISPATCHER, "", 9).as_deref(), Some("Dispatch…"));
+        assert_eq!(fit_word(DISPATCHER, "", 2).as_deref(), Some("D…"));
+        assert_eq!(fit_word(DISPATCHER, "", 1), None);
+        assert_eq!(fit_word(DISPATCHER, "", 0), None);
+    }
+
+    /// Dispatcher panes have a pool of their own, keyed by pane id: they take
+    /// none of the orchestrators' letters, nor give any back.
+    #[test]
+    fn dispatcher_letters_are_a_pool_of_their_own() {
+        let dir = state();
+        let mut orchestrators = at(&dir);
+        let mut dispatchers = OrchestratorLetters::in_memory(DISPATCHER);
+        let pane = |id: &str| format!("{LOOSE_PREFIX}{id}");
+
+        assert_eq!(dispatchers.names(&[pane("1")]), ["Dispatcher"]);
+        assert_eq!(orchestrators.names(&keys(&["x"])), ["Orchestrator"]);
+        assert_eq!(
+            dispatchers.names(&[pane("1"), pane("2")]),
+            ["Dispatcher(A)", "Dispatcher(B)"]
+        );
+        assert_eq!(
+            orchestrators.names(&keys(&["x", "y"])),
+            ["Orchestrator(A)", "Orchestrator(B)"]
+        );
+        assert_eq!(
+            on_file(&dir),
+            [("x".to_string(), 0), ("y".to_string(), 1)],
+            "a dispatcher's letter is never saved with the orchestrators'"
+        );
+    }
+
+    /// A pane keeps its letter while it is among the open ones, a lone one
+    /// still holds its own, and the lowest free letter goes to the next.
+    #[test]
+    fn a_dispatcher_keeps_its_letter_until_its_pane_goes() {
+        let mut dispatchers = OrchestratorLetters::in_memory(DISPATCHER);
+        let pane = |id: &str| format!("{LOOSE_PREFIX}{id}");
+
+        dispatchers.names(&[pane("1"), pane("2")]);
+        assert_eq!(dispatchers.names(&[pane("2")]), ["Dispatcher"]);
+        assert!(!dispatchers.holds(&pane("1")), "freed with its pane");
+        assert!(dispatchers.holds(&pane("2")), "the lone one still holds B");
+        assert_eq!(
+            dispatchers.names(&[pane("2"), pane("3")]),
+            ["Dispatcher(B)", "Dispatcher(A)"]
+        );
+        // A key given twice is one dispatcher.
+        assert_eq!(
+            dispatchers.names(&[pane("3"), pane("3")]),
+            ["Dispatcher", "Dispatcher"]
+        );
     }
 
     #[test]

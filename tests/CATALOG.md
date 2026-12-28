@@ -10213,6 +10213,41 @@ without depending on the config struct API.
 - **Does not assert:** which dispatcher takes which letter after a restart, or a dispatcher started while the TUI is attached.
 - **Platform coverage:** mac+linux.
 
+##### dispatch/card-label/005 — A dispatcher's card reads `Dispatcher` after its name, and no other card does.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** a dispatcher that runs Claude Code reads `ClaudeCode · my-project · Dispatcher` with no letter, and one with no agent yet reads `No agent · my-project · Dispatcher`; a plain pane and a pane recorded as a schedule author have nothing after their names.
+- **Does not assert:** the attached TUI (`dispatch/card-label/001`), letters (`dispatch/card-label/006`) or a narrow card (`dispatch/card-label/007`).
+- **Platform coverage:** all.
+
+##### dispatch/card-label/006 — Dispatcher letters stay with their panes in a pool of their own.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** one dispatcher reads plain `Dispatcher`, two read `(A)` and `(B)`, a third `(C)` and moves neither; after the first closes the others keep their letters, a new one takes `A`, and the one left of three reads plain; a pane with no card takes no letter; and one orchestrator reads plain `Orchestrator` while two read `(A)` and `(B)`, none of it moving a dispatcher's letter.
+- **Does not assert:** the attached TUI (`dispatch/card-label/002`, `dispatch/card-label/003`), or letters kept across a TUI restart, which are not kept.
+- **Platform coverage:** all.
+
+##### dispatch/card-label/007 — A narrow card keeps a dispatcher's name, then its letter.
+- **Layer:** L1 widget (`src/ui.rs`, `card_label_007_a_narrow_card_keeps_the_name_then_the_letter`).
+- **Agent:** none.
+- **Asserts:** from 25 to 60 columns, selected and not, in every status and Observing, with and without a queued message and the orphaned marker, the title of a `Dispatcher(B)` card holds the first three columns of the name and `(B)`, and that of a plain `Dispatcher` card holds the first three columns of the name; the agent type goes before the end of the name does, and the end of the name before the word does.
+- **Does not assert:** cards narrower than 25 columns, a card that also carries `held`, or a name with wide characters.
+- **Platform coverage:** all.
+
+##### dispatch/card-label/008 — An orchestrator seat that is also recorded as a dispatcher shows the seat and no label.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** the seat's card reads `Orchestrator` with nothing after it and takes no dispatcher letter, so the other dispatcher reads plain `Dispatcher`; once the seat is gone its pane takes the next letter and the other keeps its own.
+- **Does not assert:** how a pane comes to be both, which no client does today.
+- **Platform coverage:** all.
+
+##### dispatch/card-label/009 — Hydration remembers which panes are dispatchers.
+- **Layer:** Fast (`src/ui.rs`, `remember_hydrated_names` and `dispatcher_labels` on hydrated panes).
+- **Agent:** none.
+- **Asserts:** a hydrated pane whose record says dispatcher is remembered and its card is labelled; one with no kind, a schedule author or a deck installer is not; and a pane id the daemon hands to an agent with no kind afterwards is forgotten.
+- **Does not assert:** the attach (`dispatch/card-label/003`, `dispatch/card-label/004`), or a dispatcher another client starts while the TUI is attached, which is not known until the next hydration.
+- **Platform coverage:** all.
+
 ### Session restore
 
 #### session/restore
