@@ -74,11 +74,11 @@ The issue title is the PRD's title, prefixed `PRD: ` as the existing PRD issues 
 
 ## Editing the body
 
-Edit the newest body, and change only what you came to change. Fetch it with its timestamp **immediately before** editing — not a copy fetched at the start of the session:
+Edit the newest body, and change only what you came to change. Fetch it with its timestamp **immediately before** editing — not a copy fetched at the start of the session. `<root>` below is the root checkout, the output of `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`, whose git-ignored `.dot-agent-deck/` directory outlives a worktree. A shell variable does not survive to the next command, so run that once and write the same absolute path in each command and in your file-editing tool:
 
 ```bash
-mkdir -p .dot-agent-deck     # absent in a fresh checkout or a new worktree
-gh issue view <n> --json body --template '{{.body}}' > .dot-agent-deck/prd-<n>-body.md
+mkdir -p <root>/.dot-agent-deck     # absent in a fresh checkout
+gh issue view <n> --json body --template '{{.body}}' > <root>/.dot-agent-deck/prd-<n>-body.md
 gh issue view <n> --json updatedAt --jq .updatedAt     # note this value
 ```
 
@@ -87,19 +87,19 @@ The body is read with `--template '{{.body}}'`, not `--jq .body`, because `--jq`
 Change that file with your file-editing tool. Then, **just before writing it back, read `updatedAt` again**: if it moved, someone else wrote to the issue meanwhile — discard your copy, fetch again, and re-apply your change. A comment moves it too, so this sometimes repeats work that needed no repeating; that is the cheaper error. Only when it has not moved:
 
 ```bash
-gh issue edit <n> --body-file .dot-agent-deck/prd-<n>-body.md
-gh issue view <n> --json body --template '{{.body}}' | diff - .dot-agent-deck/prd-<n>-body.md && rm .dot-agent-deck/prd-<n>-body.md
+gh issue edit <n> --body-file <root>/.dot-agent-deck/prd-<n>-body.md
+gh issue view <n> --json body --template '{{.body}}' | diff - <root>/.dot-agent-deck/prd-<n>-body.md && rm <root>/.dot-agent-deck/prd-<n>-body.md
 ```
 
 **This narrows the race and does not close it.** GitHub offers no conditional write for an issue body, so an edit landing between the last `updatedAt` read and `gh issue edit` is still lost, silently, and the read-back cannot tell — it confirms only that the body is now yours. That residual window is seconds wide where an unchecked fetch-edit-write is as wide as the editing session, and it is why everything append-only goes in comments: keep body edits to the plan itself, and rare. Never write the body with `--body "…"` or a heredoc: PRD text is full of backticks and `$`, which the shell rewrites before `gh` sees them. `.dot-agent-deck/` is ignored by git, so the scratch file never reaches a commit.
 
 ## Comments
 
-Post with a file for the same reason:
+Post with a file for the same reason, with `<root>` as defined under "Editing the body":
 
 ```bash
-mkdir -p .dot-agent-deck
-gh issue comment <n> --body-file .dot-agent-deck/prd-<n>-comment.md && rm .dot-agent-deck/prd-<n>-comment.md
+mkdir -p <root>/.dot-agent-deck
+gh issue comment <n> --body-file <root>/.dot-agent-deck/prd-<n>-comment.md && rm <root>/.dot-agent-deck/prd-<n>-comment.md
 ```
 
 Start each comment with a heading that says what it is, so the record can be read back by kind:

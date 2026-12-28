@@ -86,7 +86,7 @@ Proceed with closure? (yes/no)
 
 No branch and no commit.
 
-1. **Post the closure comment.** Write it to `.dot-agent-deck/prd-[number]-comment.md` with your file-writing tool and post it with `gh issue comment [number] --body-file .dot-agent-deck/prd-[number]-comment.md` ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments"). The template:
+1. **Post the closure comment.** Write it to `<root>/.dot-agent-deck/prd-[number]-comment.md` with your file-writing tool and post it with `gh issue comment [number] --body-file <root>/.dot-agent-deck/prd-[number]-comment.md`, the same absolute path in both ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments"). `<root>` is the root checkout, the output of `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`. The template:
 
    ```markdown
    ### PRD closed — [YYYY-MM-DD]
