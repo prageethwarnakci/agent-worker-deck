@@ -39,6 +39,7 @@ gh pr view <n> --json headRefOid,mergeable,mergeStateStatus,statusCheckRollup
 
 - **Every expected check is present and passing for this head, by name.** Rule 32's first condition lists the skips it expects, and any other skip fails it. The rollup holds two shapes: check runs (`name`, `conclusion`) and commit statuses (`context`, `state`), so read both. Right after a push the rollup can hold only the checks that have registered so far: nothing pending, and every expected check present.
 - **Nothing failing, expected or not**, that you have not read and can explain. An advisory red is not a merge blocker, but it is a red you have met (CLAUDE.md rule 6).
+- **The conditions the rollup cannot show also hold for this head, each read from the record that shows it:** `reviewer` and `auditor` have both returned for this head, every finding you agreed with is fixed with each behavioural fix pinned by a test, every other disposition has its reason on record, no blocker-severity finding was accepted rather than fixed, the closing-keyword audit of CLAUDE.md rule 8 is clean, and the merge report rule 32 asks for is posted on the pull request, naming this head. If one of these has no record, stop and ask.
 - `mergeable` is `MERGEABLE`, and `mergeStateStatus` is `CLEAN` once the PR is out of draft. A `DIRTY` one is a conflict, which is the calling skill's to resolve (merge `origin/main` into the branch, run the gates, push); every condition above then has to hold again for the new head.
 
 Then run the overlap check below, and merge only on `NO OVERLAP`:

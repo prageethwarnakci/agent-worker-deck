@@ -28,7 +28,7 @@ OWNER=prageethwarnakci
 REPO=agent-worker-deck
 ```
 
-The label was created on 2026-11-18 for issue #2381. If a fork or a new repository lacks it, create it once:
+Upstream created the label on 2026-11-18 for its issue #2381. If this repository lacks it, create it once:
 
 ```bash
 gh label list --repo "$OWNER/$REPO" --search in-progress --json name --jq '.[].name' | grep -qx in-progress \
