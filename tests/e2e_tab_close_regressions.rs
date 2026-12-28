@@ -244,6 +244,7 @@ async fn handle_connection(
                 .into_iter()
                 .find_map(|(key, value)| (key == "DOT_AGENT_DECK_PANE_ID").then_some(value));
             records.lock().unwrap().push(AgentRecord {
+                observing: false,
                 input_held: None,
                 input_discarded: None,
                 project_config_exists: None,
@@ -341,6 +342,7 @@ fn orchestration_record(
         "worker"
     };
     AgentRecord {
+        observing: false,
         input_held: None,
         input_discarded: None,
         project_config_exists: None,

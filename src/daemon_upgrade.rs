@@ -2514,6 +2514,7 @@ mod tests {
                         } else {
                             let mut r = AttachResponse::ok();
                             r.agent_records = Some(vec![crate::agent_pty::AgentRecord {
+                                observing: false,
                                 input_held: None,
                                 input_discarded: None,
                                 project_config_exists: None,

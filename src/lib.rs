@@ -203,6 +203,8 @@ pub mod login_shell;
 pub mod nested_git_trees;
 // PRD #1223 M2: what the daemon reports about itself to a new-agent form.
 pub mod new_agent_options;
+// Issue #33: which agents still wait on work they handed out.
+pub mod observing;
 pub mod opencode_manage;
 pub mod opencode_mode;
 pub mod opencode_version;

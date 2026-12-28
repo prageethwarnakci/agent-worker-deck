@@ -115,6 +115,10 @@ pub struct TerminalWidget {
     /// focus-only behavior: focused → cyan, else a dimmed terminal foreground.
     /// Set it via [`TerminalWidget::with_status`].
     status: Option<SessionStatus>,
+    /// Issue #33: the agent's card reads `Observing`, so an unfocused border
+    /// takes that colour over the idle one. Set via
+    /// [`TerminalWidget::with_observing`].
+    observing: bool,
     /// Issue #88 follow-up: is the UI in `PaneInput` — i.e. do keystrokes
     /// actually reach this pane right now?
     ///
@@ -153,6 +157,7 @@ impl TerminalWidget {
             title,
             focused,
             status: None,
+            observing: false,
             input_active: true,
             zoom_marker: false,
         }
@@ -191,6 +196,12 @@ impl TerminalWidget {
     /// border ([`TerminalWidget::new`] leaves it `None`).
     pub fn with_status(mut self, status: SessionStatus) -> Self {
         self.status = Some(status);
+        self
+    }
+
+    /// Issue #33: draw the border as an observing agent's card does.
+    pub fn with_observing(mut self) -> Self {
+        self.observing = true;
         self
     }
 
@@ -238,6 +249,8 @@ impl Widget for TerminalWidget {
         // what every agent is doing while you navigate the deck.
         let border_style = if self.focused && self.input_active {
             Style::default().fg(palette::FOCUSED)
+        } else if self.observing {
+            Style::default().fg(palette::STATUS_OBSERVING)
         } else if let Some(status) = self.status.as_ref() {
             Style::default().fg(palette::status_color(status))
         } else {

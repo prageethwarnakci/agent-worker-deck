@@ -293,6 +293,10 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
                     Ok(Some(BroadcastMsg::AgentLabel(label))) => {
                         state.write().await.queue_agent_label(label);
                     }
+                    // Issue #33: who is waiting on work it handed out.
+                    Ok(Some(BroadcastMsg::Observing(update))) => {
+                        state.write().await.apply_observing(&update);
+                    }
                     // PRD #741 M8 (issue #801 item 3): a `kind` tag this
                     // build does not know, from a newer daemon. Ignored
                     // rather than escalated — there is no payload to act
@@ -389,6 +393,7 @@ async fn subscribe(
             state.take_startup_questions(&records);
             // PRD #2119: and which agents' projects already have a config.
             state.take_project_config_flags(&records);
+            state.take_observing(&records);
             Ok(sub)
         }
         Ok(Ok(GatedQuery::Unsupported)) => match client.subscribe_events().await {
@@ -569,6 +574,7 @@ async fn resubscribe(
             // process runs on its pane gets a card of its own.
             let dropped = state.learn_stream_incarnation(learned_from(&sub));
             state.resync_after_event_gap(&records);
+            state.take_observing(&records);
             state.seed_successor_cards(&dropped, &records);
             // G-fix7f: and an agent whose card-surfacing start was broadcast
             // while no stream was open gets the card it missed. Issue #929

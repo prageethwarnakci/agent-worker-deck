@@ -8310,6 +8310,15 @@ async fn handle_connection(
             // PRD #1666 part 3 (Q35-20): held typing, after the live join,
             // whose snapshot carries it too.
             crate::agent_pty::attach_input_held(&registry, &mut records);
+            // Issue #33: who is waiting on work it handed out. It takes the
+            // inbox's lock, so off the runtime's workers.
+            let reader = Arc::clone(&registry);
+            records = tokio::task::spawn_blocking(move || {
+                crate::observing::attach_observing(&reader, &mut records);
+                records
+            })
+            .await
+            .map_err(io::Error::other)?;
             // PRD #2119: whether each agent's project already has a config,
             // off the runtime and bounded; no lock is held here.
             crate::agent_pty::attach_project_config_exists(&mut records).await;
@@ -11518,7 +11527,7 @@ async fn handle_subscribe_events_with_snapshot(
     let registry_for_snapshot = Arc::clone(registry);
     let (rx, mut records, notices, instances) = tokio::task::spawn_blocking(move || {
         let registry = registry_for_snapshot;
-        let (rx, records) = registry.inbox().with_summaries(|summarize| {
+        let (rx, mut records) = registry.inbox().with_summaries(|summarize| {
             let rx = event_tx.subscribe();
             let mut records = registry.agent_records();
             guard.attach_live_sessions(&mut records);
@@ -11530,6 +11539,10 @@ async fn handle_subscribe_events_with_snapshot(
         // on-demand instances, as the `ListAgents` reply says, so a client
         // recovering from a stream gap gives each its own card.
         let instances = guard.on_demand_instance_agents(&records);
+        // Issue #33: as the `ListAgents` reply does. After the hub's hold
+        // above ended, as it takes that lock itself, and on this blocking
+        // thread for the same reason.
+        crate::observing::attach_observing(&registry, &mut records);
         (rx, records, guard.hook_binaries.notices(), instances)
     })
     .await
@@ -11543,6 +11556,11 @@ async fn handle_subscribe_events_with_snapshot(
     // repeat 30 s after a pass a display notice woke, which corrects it
     // (R-E-U3-03, auditor U3-8).
     crate::agent_pty::attach_input_held(registry, &mut records);
+    // Issue #33: the marks were read after the receiver opened, so ask for the
+    // current set to follow on the stream.
+    registry
+        .observing_changes()
+        .repeat(records.iter().any(|record| record.observing));
     // PRD #2119: as the `ListAgents` reply does — off the runtime, bounded,
     // and after the `AppState` guard went with the blocking task above.
     crate::agent_pty::attach_project_config_exists(&mut records).await;
@@ -13498,6 +13516,92 @@ mod tests {
         server.abort();
     }
 
+    /// Scenario: On a runtime with one worker, the daemon broadcasts the waiting agents, answers a listing and opens an ordered subscription; none of them reads the set, which takes the inbox's lock, on that worker.
+    #[cfg(unix)]
+    #[spec("daemon/observing/014")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn observing_014_the_set_is_never_read_on_a_runtime_worker() {
+        let dir = tempfile::tempdir().expect("tempdir for the attach socket");
+        let sock = dir.path().join("attach.sock");
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (event_tx, mut events) = broadcast::channel(64);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = {
+            let sock = sock.clone();
+            let registry = registry.clone();
+            let state = state.clone();
+            let event_tx = event_tx.clone();
+            tokio::spawn(async move {
+                let _ = run_attach_server_with_counter(
+                    &sock,
+                    registry,
+                    event_tx,
+                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    state,
+                )
+                .await;
+            })
+        };
+        let broadcaster = tokio::spawn(crate::observing::run_broadcast(
+            Arc::clone(&registry),
+            event_tx.clone(),
+        ));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::net::UnixStream::connect(&sock).await.is_err() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "attach socket never came up at {}",
+                sock.display()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        registry.observing_changes().repeat(true);
+        tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("the broadcaster sends within 5 s")
+            .expect("the channel is open");
+        let requests = [
+            AttachRequest::ListAgents,
+            AttachRequest::SubscribeEventsWithSnapshot {
+                agent_labels: false,
+            },
+        ];
+        for request in requests {
+            let before = registry.observing_readers_for_test().len();
+            let (mut rd, mut wr) = tokio::net::UnixStream::connect(&sock)
+                .await
+                .expect("connect")
+                .into_split();
+            let request = serde_json::to_vec(&request).unwrap();
+            write_frame(&mut wr, KIND_REQ, &request)
+                .await
+                .expect("send the request");
+            let (kind, _) = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut rd))
+                .await
+                .expect("the daemon answers within 5 s")
+                .expect("the frame reads")
+                .expect("the stream is open");
+            assert_eq!(kind, KIND_RESP);
+            assert!(
+                registry.observing_readers_for_test().len() > before,
+                "the reply did not read the set"
+            );
+        }
+
+        let worker = std::thread::current().id();
+        let readers = registry.observing_readers_for_test();
+        assert!(
+            !readers.contains(&worker),
+            "the observing set was read on the runtime's worker"
+        );
+
+        broadcaster.abort();
+        registry.shutdown_all();
+        server.abort();
+    }
+
     /// PRD #1666 §2.8 (reviews R9Q-A02 / R9Q-02): the TUI's event subscriber,
     /// started against the real daemon while a pane already has a message
     /// waiting and a wake stall, takes that pane's inbox from its first
@@ -14828,6 +14932,7 @@ mod tests {
         // tab_membership so the TUI can rebuild tabs on reconnect. Older
         // clients ignore the unknown field; older daemons omit it (None).
         let rec = AgentRecord {
+            observing: false,
             id: "7".into(),
             pane_id_env: Some("pid-7".into()),
             display_name: Some("coder".into()),
@@ -14864,6 +14969,7 @@ mod tests {
     #[test]
     fn agent_record_omits_tab_membership_when_none() {
         let rec = AgentRecord {
+            observing: false,
             id: "1".into(),
             pane_id_env: None,
             display_name: None,
@@ -15041,6 +15147,7 @@ mod tests {
 
         // (b) An AgentRecord carrying a live snapshot round-trips with live == Some.
         let rec = AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -15439,6 +15546,7 @@ mod tests {
     #[test]
     fn cli_name_is_additive_and_optional_in_both_directions() {
         let mut rec = AgentRecord {
+            observing: false,
             id: "3".into(),
             pane_id_env: Some("pane-3".into()),
             display_name: None,

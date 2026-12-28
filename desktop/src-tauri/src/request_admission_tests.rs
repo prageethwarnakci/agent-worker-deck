@@ -114,6 +114,7 @@ fn replacements() -> [(&'static str, AttachResponse, bool); 3] {
 
 fn listed(id: &str) -> AgentRecord {
     AgentRecord {
+        observing: false,
         input_held: None,
         input_discarded: None,
         project_config_exists: None,

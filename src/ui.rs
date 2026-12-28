@@ -2499,6 +2499,9 @@ struct UiState {
     /// when this TUI first saw it — see [`compute_bell_needed`]. A settling
     /// card neither rings the idle bell nor blinks its dot.
     idle_settling: HashMap<String, std::time::Instant>,
+    /// Issue #33: per tab, aligned with the tab bar's labels, whether one of
+    /// an orchestration tab's cards reads `Observing`.
+    observing_tabs: Vec<bool>,
     /// Issue #2075: the questions this TUI has already sent a notification
     /// for, as (session id, question id), so each notifies once.
     question_notified: HashSet<(String, String)>,
@@ -3309,6 +3312,7 @@ impl UiState {
             keybindings,
             last_bell_status: HashMap::new(),
             idle_settling: HashMap::new(),
+            observing_tabs: Vec::new(),
             question_notified: HashSet::new(),
             upgrade_check: None,
             upgrade_dialog: None,
@@ -6921,12 +6925,17 @@ const IDLE_SETTLE: std::time::Duration =
 /// entry in the returned map, so a step on to `Waiting` reads as a change from
 /// the working status (which does not ring) and only the later `Waiting` →
 /// `Idle` rings. A session no longer `Idle` leaves `idle_settling`.
+///
+/// Issue #33: an idle session in `observing` (session ids, the cards
+/// [`card_reads_observing`] says read `Observing`) rings nothing and keeps no
+/// entry, so it rings once when its last job closes and it is still idle.
 fn compute_bell_needed(
     sessions: &HashMap<String, SessionState>,
     last_bell_status: &HashMap<String, SessionStatus>,
     idle_settling: &mut HashMap<String, std::time::Instant>,
     bell_config: &BellConfig,
     now: std::time::Instant,
+    observing: &HashSet<&str>,
 ) -> (bool, HashMap<String, SessionStatus>) {
     let mut need_bell = false;
     let mut new_status_map = HashMap::with_capacity(sessions.len());
@@ -6940,6 +6949,11 @@ fn compute_bell_needed(
         let current = &session.status;
         let previous = last_bell_status.get(id);
         let changed = previous != Some(current);
+
+        if *current == SessionStatus::Idle && observing.contains(id.as_str()) {
+            idle_settling.remove(id);
+            continue;
+        }
 
         if changed && *current == SessionStatus::Idle && previous != Some(&SessionStatus::Waiting) {
             let since = *idle_settling.entry(id.clone()).or_insert(now);
@@ -22377,6 +22391,18 @@ pub fn run_tui(
                     _ => None,
                 })
                 .collect();
+            // Issue #33: an orchestration tab with a card reading `Observing`.
+            let observing_panes = build_pane_observing(&ui, &snapshot);
+            ui.observing_tabs = tab_manager
+                .tabs()
+                .iter()
+                .map(|tab| match tab {
+                    Tab::Orchestration { role_pane_ids, .. } => role_pane_ids
+                        .iter()
+                        .any(|pid| observing_panes.contains(pid.as_str())),
+                    _ => false,
+                })
+                .collect();
             // PRD #1666 part 3, round 5-wake (Q6): the deck-wide attention item.
             let held = held_card_names(&snapshot, tab_manager.tabs(), &ui.display_names);
             ui.deck_attention = crate::inbox_display::deck_attention_text(
@@ -22412,12 +22438,14 @@ pub fn run_tui(
             // Bell transition detection — before the draw, so a card whose `Idle`
             // is still settling (issue #1757) draws a steady dot from its first
             // frame.
+            let observing_sessions = observing_session_ids(&ui, &snapshot);
             let (need_bell, new_bell_status) = compute_bell_needed(
                 &snapshot.sessions,
                 &ui.last_bell_status,
                 &mut ui.idle_settling,
                 &ui.config.bell,
                 std::time::Instant::now(),
+                &observing_sessions,
             );
             ui.last_bell_status = new_bell_status;
             if need_bell {
@@ -23524,6 +23552,9 @@ fn render_tab_strip(
     closeable: &[bool],
     active_index: usize,
     orchestration_statuses: &[Option<&[SessionStatus]>],
+    // Issue #33: which of those tabs has a card reading `Observing`, which
+    // tints an otherwise idle label.
+    observing_tabs: &[bool],
 ) -> TabStripRects {
     // PRD #13: the tab-bar row is left unpainted so the terminal's own
     // background shows through (no absolute `tab_bar_bg` fill).
@@ -23573,7 +23604,11 @@ fn render_tab_strip(
             Some(statuses) if i != active_index => {
                 let color = palette::status_color(&palette::highest_priority_status(statuses));
                 if color == palette::STATUS_IDLE {
-                    style
+                    if observing_tabs.get(i).copied().unwrap_or(false) {
+                        style.fg(palette::STATUS_OBSERVING)
+                    } else {
+                        style
+                    }
                 } else {
                     style.fg(color)
                 }
@@ -24011,6 +24046,53 @@ pub(crate) fn build_pane_status(state: &AppState) -> HashMap<&str, SessionStatus
         .values()
         .filter_map(|s| s.pane_id.as_deref().map(|pid| (pid, s.status.clone())))
         .collect()
+}
+
+/// Issue #33: whether `session`'s card reads `Observing`: the one test the
+/// card, the stats bar, the pane border, the tab tint and the idle bell share.
+/// A role whose agent exited has no agent there, so it does not.
+fn card_reads_observing(
+    ui: &UiState,
+    observing_agents: &HashSet<String>,
+    session: &SessionState,
+) -> bool {
+    let pane_id = session.pane_id.as_deref();
+    let ended = pane_id.is_some_and(|pane_id| {
+        ended_role_for(
+            ui,
+            pane_id,
+            session.agent_id.as_deref(),
+            &session.incarnation,
+        )
+        .is_some()
+    });
+    let declared = pane_id.and_then(|pane_id| ui.pane_declared_agent.get(pane_id));
+    !ended && session.reads_observing(observing_agents, declared)
+}
+
+/// Issue #33: the ids of the sessions whose card reads `Observing`.
+fn observing_session_ids<'a>(ui: &UiState, state: &'a AppState) -> HashSet<&'a str> {
+    state
+        .sessions
+        .iter()
+        .filter(|(_, s)| card_reads_observing(ui, &state.observing_agents, s))
+        .map(|(id, _)| id.as_str())
+        .collect()
+}
+
+/// Issue #33: the panes whose card reads `Observing`.
+fn build_pane_observing<'a>(ui: &UiState, state: &'a AppState) -> HashSet<&'a str> {
+    state
+        .sessions
+        .values()
+        .filter(|s| card_reads_observing(ui, &state.observing_agents, s))
+        .filter_map(|s| s.pane_id.as_deref())
+        .collect()
+}
+
+/// Issue #33: the stats bar's counts, with the cards reading `Observing`.
+fn deck_stats(ui: &UiState, state: &AppState) -> DashboardStats {
+    state.aggregate_stats_where(|s| card_reads_observing(ui, &state.observing_agents, s))
 }
 
 /// How many agents the deck's title counts: every session, less the dead-slot
@@ -24821,6 +24903,8 @@ fn render_card_grid(
     // `Orchestrator`. The live deck passes [`orchestrator_seats`]; the L1
     // seams pass `None`, so their snapshots do not move.
     orchestrator_seats: Option<&HashMap<String, OrchestratorSeat>>,
+    // Issue #33: [`AppState::observing_agents`].
+    observing_agents: &HashSet<String>,
 ) -> Rect {
     // 1 row for the title + 1 row for the stats bar at the bottom of the deck.
     let available_for_cards = area.height.saturating_sub(2);
@@ -25000,6 +25084,7 @@ fn render_card_grid(
                 ui.mode,
                 declared_agent_type,
                 now,
+                card_reads_observing(ui, observing_agents, session),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -25315,6 +25400,7 @@ fn render_frame(
             &closeable,
             tab_bar.active_index,
             &orchestration_statuses,
+            &ui.observing_tabs,
         );
         let after_tabs = strip
             .headers
@@ -25349,6 +25435,7 @@ fn render_frame(
     // Extracted into `build_pane_status` so the join can
     // be unit-tested without a live daemon.
     let pane_status: HashMap<&str, SessionStatus> = build_pane_status(state);
+    let pane_observing = build_pane_observing(ui, state);
 
     // Destructure the content the layout pass resolved: dashboard and
     // orchestration tabs both render as the card grid.
@@ -25433,6 +25520,7 @@ fn render_frame(
                 pane_ids,
                 &ui.pane_display_names,
                 &pane_status,
+                &pane_observing,
                 &ui.selection,
                 copy_mode_shown(ui),
                 None,
@@ -25487,7 +25575,7 @@ fn render_frame(
             .split(vertical[1]);
             frame.render_widget(msg, inner[1]);
 
-            render_stats_bar(frame, &state.aggregate_stats(), vertical[2]);
+            render_stats_bar(frame, &deck_stats(ui, state), vertical[2]);
         }
         let ctx_buttons = dashboard_context_buttons(
             &ui.keybindings,
@@ -25504,6 +25592,7 @@ fn render_frame(
                 pane_ids,
                 &ui.pane_display_names,
                 &pane_status,
+                &pane_observing,
                 &ui.selection,
                 copy_mode_shown(ui),
                 None,
@@ -25531,8 +25620,9 @@ fn render_frame(
             tick,
             wall_now,
             Some(&seats),
+            &state.observing_agents,
         );
-        render_stats_bar(frame, &state.aggregate_stats(), stats_area);
+        render_stats_bar(frame, &deck_stats(ui, state), stats_area);
     }
 
     // Full-width hints bar
@@ -25552,6 +25642,7 @@ fn render_frame(
             pane_ids,
             &ui.pane_display_names,
             &pane_status,
+            &pane_observing,
             &ui.selection,
             copy_mode_shown(ui),
             None,
@@ -26596,6 +26687,8 @@ fn render_terminal_panes(
     // state (criterion #2). A pane absent from the map (no backing session)
     // keeps the legacy focus-only border (the `TerminalWidget::new` default).
     pane_status: &HashMap<&str, SessionStatus>,
+    // Issue #33: the panes whose card reads `Observing`.
+    pane_observing: &HashSet<&str>,
     selection: &Option<TextSelection>,
     // PRD #385 M5: the open copy mode, when there is one ([`copy_mode_shown`]).
     // Its pane is drawn from copy mode's frozen screen, with its cursor and
@@ -26760,6 +26853,9 @@ fn render_terminal_panes(
             // legacy focus-only border.
             if let Some(status) = pane_status.get(pane_id.as_str()) {
                 widget = widget.with_status(status.clone());
+            }
+            if pane_observing.contains(pane_id.as_str()) {
+                widget = widget.with_observing();
             }
             drawn.panes.push((pane_id.clone(), chunks[i]));
             if is_focused {
@@ -27047,6 +27143,11 @@ fn render_stats_bar(frame: &mut Frame, stats: &DashboardStats, area: Rect) {
             stats.awaiting,
             "waiting",
             Style::default().fg(palette::status_color(&SessionStatus::Waiting)),
+        ),
+        (
+            stats.observing,
+            "observing",
+            Style::default().fg(palette::STATUS_OBSERVING),
         ),
         (stats.idle, "idle", text_primary()),
     ];
@@ -32288,6 +32389,8 @@ fn render_session_card(
     // against. Passed in, never read here, so a card renders as a pure function
     // of its inputs — see `format_elapsed`.
     now: DateTime<Utc>,
+    // Issue #33: [`AppState::is_observing`] for this session.
+    observing: bool,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -32302,7 +32405,9 @@ fn render_session_card(
         session.agent_type.clone()
     };
     let is_placeholder = shown_agent_type == crate::event::AgentType::None;
-    let (status_label, status_style) = if is_placeholder {
+    let (status_label, status_style) = if observing {
+        ("Observing", Style::default().fg(palette::STATUS_OBSERVING))
+    } else if is_placeholder {
         ("No agent", text_primary())
     } else {
         status_style(&session.status)
@@ -32388,7 +32493,12 @@ fn render_session_card(
         segs
     };
 
-    let dot = flash_dot(&session.status, tick);
+    // Issue #33: an observing card does not blink: nothing is finished yet.
+    let dot = if observing {
+        "●"
+    } else {
+        flash_dot(&session.status, tick)
+    };
     let status_text = format!(" {} {} ", dot, status_label);
     // PRD #1666 §2.8: the inbox line rides the status badge — `✉2 queued` /
     // `✉ delivered` where the title keeps room, the pending count alone on a
@@ -34067,6 +34177,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 mode,
                 declared_agent_type,
                 now,
+                false,
             );
         })
         .expect("TestBackend draw should succeed");
@@ -34141,6 +34252,7 @@ pub fn render_dashboard_cards_to_buffer(
                     UiMode::Normal,
                     None,
                     now,
+                    false,
                 );
             }
         })
@@ -34230,6 +34342,7 @@ pub fn render_card_grid_to_buffer(
                 0,
                 now,
                 None,
+                &HashSet::new(),
             );
         })
         .expect("TestBackend draw should succeed");
@@ -34653,6 +34766,7 @@ pub fn render_focused_pane_cursor_for_mode_to_position(
                 &[PANE_ID.to_string()],
                 &HashMap::new(),
                 &HashMap::new(),
+                &HashSet::new(),
                 &None,
                 None,
                 Some(PANE_ID),
@@ -34739,6 +34853,7 @@ pub fn render_command_banner_pane_to_buffer(
                 &[PANE_ID.to_string()],
                 &HashMap::new(),
                 &HashMap::new(),
+                &HashSet::new(),
                 &None,
                 None,
                 Some(if focused { PANE_ID } else { NO_PANE }),
@@ -34976,6 +35091,7 @@ impl PaneSelectionSeam {
                     &ids,
                     &HashMap::new(),
                     &HashMap::new(),
+                    &HashSet::new(),
                     &self.ui.selection,
                     copy_mode_shown(&self.ui),
                     None,
@@ -35350,6 +35466,7 @@ impl CopyModeSeam {
                     &ids,
                     &HashMap::new(),
                     &HashMap::new(),
+                    &HashSet::new(),
                     &self.ui.selection,
                     copy_mode_shown(&self.ui),
                     None,
@@ -35637,6 +35754,7 @@ fn render_sized_scroll_seam_pane_to_buffer(
                 &[SCROLL_SEAM_PANE_ID.to_string()],
                 &HashMap::new(),
                 &HashMap::new(),
+                &HashSet::new(),
                 &None,
                 None,
                 Some(SCROLL_SEAM_PANE_ID),
@@ -36200,6 +36318,7 @@ fn observe_scroll_notice_pane_affinity(
                     &ids,
                     &HashMap::new(),
                     &HashMap::new(),
+                    &HashSet::new(),
                     &None,
                     None,
                     None,
@@ -37536,6 +37655,7 @@ pub fn render_tab_bar_to_buffer(
                 closeable,
                 active_index,
                 orchestration_statuses,
+                &[],
             );
         })
         .expect("TestBackend draw should succeed");
@@ -46333,6 +46453,7 @@ mod tests {
                     0,
                     Utc::now(),
                     None,
+                    &HashSet::new(),
                 );
             })
             .unwrap();
@@ -48084,6 +48205,7 @@ mod tests {
                     UiMode::Normal,
                     None,
                     Utc::now(),
+                    false,
                 );
             })
             .unwrap();
@@ -48300,6 +48422,7 @@ mod tests {
                         UiMode::Normal,
                         None,
                         now,
+                        false,
                     );
                 })
                 .unwrap();
@@ -48442,6 +48565,7 @@ mod tests {
                     UiMode::Normal,
                     None,
                     Utc::now(),
+                    false,
                 );
             })
             .unwrap();
@@ -48767,6 +48891,7 @@ mod tests {
                     UiMode::Normal,
                     None,
                     Utc::now(),
+                    false,
                 );
             })
             .unwrap();
@@ -48932,6 +49057,7 @@ mod tests {
             &mut HashMap::new(),
             config,
             std::time::Instant::now(),
+            &HashSet::new(),
         )
     }
 
@@ -48968,8 +49094,14 @@ mod tests {
                 .expect("timeline starts at zero");
             let mut sessions = HashMap::new();
             sessions.insert("a".to_string(), make_session(status.clone()));
-            let (need_bell, next) =
-                compute_bell_needed(&sessions, &last, &mut settling, &config, t0 + elapsed);
+            let (need_bell, next) = compute_bell_needed(
+                &sessions,
+                &last,
+                &mut settling,
+                &config,
+                t0 + elapsed,
+                &HashSet::new(),
+            );
             if need_bell {
                 bells.push((elapsed, status.clone()));
             }
@@ -49034,11 +49166,24 @@ mod tests {
         // settled, not on the frame it appears.
         let mut settling = HashMap::new();
         let t0 = std::time::Instant::now();
-        let (need_bell, held) = compute_bell_needed(&sessions, &last, &mut settling, &config, t0);
+        let (need_bell, held) = compute_bell_needed(
+            &sessions,
+            &last,
+            &mut settling,
+            &config,
+            t0,
+            &HashSet::new(),
+        );
         assert!(!need_bell, "still settling");
         assert_eq!(held.get("a"), Some(&SessionStatus::Working));
-        let (need_bell, settled) =
-            compute_bell_needed(&sessions, &held, &mut settling, &config, t0 + IDLE_SETTLE);
+        let (need_bell, settled) = compute_bell_needed(
+            &sessions,
+            &held,
+            &mut settling,
+            &config,
+            t0 + IDLE_SETTLE,
+            &HashSet::new(),
+        );
         assert!(need_bell, "settled Idle rings");
         assert_eq!(settled.get("a"), Some(&SessionStatus::Idle));
         assert!(settling.is_empty());
@@ -58937,6 +59082,7 @@ mod tests {
     ) {
         let (tx, mut rx) = tokio::sync::broadcast::channel(4);
         let record = crate::agent_pty::AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -63777,6 +63923,293 @@ mod tests {
             Some(PathBuf::from("/tmp/cafe\u{301}-1799")),
             "a drawn accented entry did not open"
         );
+    }
+
+    fn observing_deck(status: SessionStatus) -> (AppState, SessionState) {
+        let mut state = AppState::default();
+        state.observing_agents.insert("a1".to_string());
+        let mut session = make_session(status);
+        session.session_id = "s1".to_string();
+        session.agent_id = Some("a1".to_string());
+        session.pane_id = Some("p1".to_string());
+        state.sessions.insert("s1".to_string(), session.clone());
+        (state, session)
+    }
+
+    fn colour_of(buffer: &ratatui::buffer::Buffer, word: &str) -> Option<Color> {
+        let area = buffer.area();
+        (area.y..area.bottom()).find_map(|y| {
+            let text: String = (area.x..area.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            let at = text.find(word)?;
+            let x = text[..at].chars().count() as u16;
+            Some(buffer[(x, y)].fg)
+        })
+    }
+
+    /// Scenario: An idle or not-yet-reported card of an agent that is waiting on work it handed out reads Observing in yellow; a working, thinking, needs-input, error or waiting one reads as itself.
+    #[spec("dashboard/observing/001")]
+    #[test]
+    fn observing_001_only_an_idle_card_reads_observing() {
+        for status in [
+            SessionStatus::Idle,
+            SessionStatus::Unknown,
+            SessionStatus::Working,
+            SessionStatus::Thinking,
+            SessionStatus::WaitingForInput,
+            SessionStatus::Error,
+            SessionStatus::Waiting,
+        ] {
+            let shown = matches!(status, SessionStatus::Idle | SessionStatus::Unknown);
+            let (state, session) = observing_deck(status.clone());
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            let sid = session.session_id.clone();
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20))
+                .expect("a test terminal");
+            terminal
+                .draw(|frame| {
+                    render_card_grid(
+                        frame,
+                        frame.area(),
+                        &mut ui,
+                        &[&session],
+                        &[&sid],
+                        1,
+                        0,
+                        Utc::now(),
+                        None,
+                        &state.observing_agents,
+                    );
+                })
+                .unwrap();
+            let colour = colour_of(terminal.backend().buffer(), "Observing");
+            assert_eq!(colour, shown.then_some(Color::Yellow), "{status:?}");
+        }
+    }
+
+    /// Scenario: The stats bar counts an idle agent that is waiting on its handed-out work as observing rather than idle, and the pane of that agent takes the yellow border.
+    #[spec("dashboard/observing/002")]
+    #[test]
+    fn observing_002_the_stats_bar_and_pane_border_follow_the_card() {
+        let (state, _) = observing_deck(SessionStatus::Idle);
+        let ui = default_ui();
+        let stats = deck_stats(&ui, &state);
+        assert_eq!((stats.observing, stats.idle), (1, 0));
+        let bar = render_stats_bar_to_buffer(&stats, 140, 1);
+        assert_eq!(colour_of(&bar, "1 observing"), Some(Color::Yellow));
+        assert!(build_pane_observing(&ui, &state).contains("p1"));
+
+        let parser = Arc::new(std::sync::Mutex::new(vt100::Parser::new(
+            std::num::NonZeroU16::new(3).unwrap(),
+            std::num::NonZeroU16::new(10).unwrap(),
+            0,
+        )));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(12, 5))
+            .expect("a test terminal");
+        terminal
+            .draw(|frame| {
+                let widget = TerminalWidget::new(parser.clone(), "a1".to_string(), false)
+                    .with_status(SessionStatus::Idle)
+                    .with_observing();
+                frame.render_widget(widget, frame.area());
+            })
+            .unwrap();
+        assert_eq!(terminal.backend().buffer()[(0, 0)].fg, Color::Yellow);
+    }
+
+    /// Scenario: An orchestration tab whose cards are idle is tinted yellow while one of them is observing, and a tab with a working card keeps the working colour.
+    #[spec("dashboard/observing/003")]
+    #[test]
+    fn observing_003_an_otherwise_idle_tab_is_tinted() {
+        let idle = [SessionStatus::Idle];
+        let working = [SessionStatus::Working];
+        let labels = ["Dashboard", "team", "busy"].map(str::to_string);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 1))
+            .expect("a test terminal");
+        terminal
+            .draw(|frame| {
+                render_tab_strip(
+                    frame,
+                    frame.area(),
+                    &labels,
+                    &[false, true, true],
+                    0,
+                    &[None, Some(&idle[..]), Some(&working[..])],
+                    &[false, true, true],
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(colour_of(buffer, "team"), Some(Color::Yellow));
+        assert_eq!(colour_of(buffer, "busy"), Some(palette::STATUS_WORKING));
+    }
+
+    /// Scenario: With the idle bell on, an agent that ends its turn while work it handed out is open rings nothing, rings once when the last job closes and it is still idle, and not again.
+    #[spec("dashboard/observing/004")]
+    #[test]
+    fn observing_004_the_idle_bell_waits_for_the_last_job() {
+        let config = BellConfig {
+            on_idle: true,
+            ..BellConfig::default()
+        };
+        let (mut state, _) = observing_deck(SessionStatus::Idle);
+        let mut last = HashMap::from([("s1".to_string(), SessionStatus::Working)]);
+        let ui = default_ui();
+        let mut settling = HashMap::new();
+        let start = std::time::Instant::now();
+        let mut rang = Vec::new();
+        for tick in 0..12u32 {
+            if tick == 6 {
+                state.observing_agents.clear();
+            }
+            let (need_bell, next) = compute_bell_needed(
+                &state.sessions,
+                &last,
+                &mut settling,
+                &config,
+                start + IDLE_SETTLE * tick,
+                &observing_session_ids(&ui, &state),
+            );
+            if need_bell {
+                rang.push(tick);
+            }
+            last = next;
+        }
+        assert_eq!(rang.len(), 1, "{rang:?}");
+        assert!(rang[0] >= 6, "{rang:?}");
+    }
+
+    /// A managed pane whose agent `a1` reported, went idle and then ended its
+    /// conversation, by `/clear` or by exiting, with work it handed out open.
+    fn observing_deck_after_session_end(cleared: bool) -> AppState {
+        let mut state = AppState::default();
+        state.register_pane("p1".to_string());
+        state.observing_agents.insert("a1".to_string());
+        let event = |event_type, metadata| AgentEvent {
+            session_id: "s1".to_string(),
+            agent_type: AgentType::ClaudeCode,
+            event_type,
+            tool_name: None,
+            tool_detail: None,
+            cwd: None,
+            timestamp: Utc::now(),
+            user_prompt: None,
+            metadata,
+            pane_id: Some("p1".to_string()),
+            agent_id: Some("a1".to_string()),
+            agent_version: None,
+            schema_version: None,
+            live_target: None,
+            background: None,
+            background_revision: None,
+        };
+        state.apply_event(event(EventType::SessionStart, HashMap::new()));
+        state.apply_event(event(EventType::Idle, HashMap::new()));
+        let metadata = if cleared {
+            HashMap::from([(
+                crate::event::CLEAR_SESSION_END_METADATA_KEY.to_string(),
+                crate::event::CLEAR_SESSION_START_METADATA_VALUE.to_string(),
+            )])
+        } else {
+            HashMap::new()
+        };
+        state.apply_event(event(EventType::SessionEnd, metadata));
+        state
+    }
+
+    /// Scenario: An agent that handed out work is quit: its card reads No agent, is not counted observing, takes no observing border or tab tint and rings the idle bell. Ended by `/clear` instead, the card still reads Observing.
+    #[spec("dashboard/observing/005")]
+    #[test]
+    fn observing_005_a_card_with_no_agent_is_not_observing() {
+        let config = BellConfig {
+            on_idle: true,
+            ..BellConfig::default()
+        };
+        for cleared in [false, true] {
+            let state = observing_deck_after_session_end(cleared);
+            let mut ui = default_ui();
+            let (sid, session) = state.sessions.iter().next().expect("the placeholder");
+            assert_eq!(session.agent_id.as_deref(), Some("a1"));
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20))
+                .expect("a test terminal");
+            terminal
+                .draw(|frame| {
+                    render_card_grid(
+                        frame,
+                        frame.area(),
+                        &mut ui,
+                        &[session],
+                        &[sid],
+                        1,
+                        0,
+                        Utc::now(),
+                        None,
+                        &state.observing_agents,
+                    );
+                })
+                .unwrap();
+            let card = buffer_to_string(terminal.backend().buffer());
+            assert_eq!(card.contains("Observing"), cleared, "{card}");
+            assert_eq!(card.contains("No agent"), !cleared, "{card}");
+            let stats = deck_stats(&ui, &state);
+            // A card with no agent is counted nowhere in the stats bar.
+            assert_eq!((stats.observing, stats.idle), (usize::from(cleared), 0));
+            assert_eq!(build_pane_observing(&ui, &state).contains("p1"), cleared);
+            let last = HashMap::from([(sid.clone(), SessionStatus::Working)]);
+            let mut settling = HashMap::new();
+            let start = std::time::Instant::now();
+            let observing = observing_session_ids(&ui, &state);
+            let mut bell = |at| {
+                compute_bell_needed(
+                    &state.sessions,
+                    &last,
+                    &mut settling,
+                    &config,
+                    at,
+                    &observing,
+                )
+                .0
+            };
+            bell(start);
+            assert_eq!(bell(start + IDLE_SETTLE), !cleared);
+        }
+    }
+
+    /// Scenario: A role card whose agent has not identified itself but whose config declares one reads Observing while its work is open, and stops once the daemon reports that role exited.
+    #[spec("dashboard/observing/006")]
+    #[test]
+    fn observing_006_a_declared_agent_counts_and_an_exited_role_does_not() {
+        let (mut state, _) = observing_deck(SessionStatus::Idle);
+        let session = state.sessions.get_mut("s1").expect("the card");
+        session.agent_type = AgentType::None;
+        let session = session.clone();
+        let mut ui = default_ui();
+        assert!(!card_reads_observing(
+            &ui,
+            &state.observing_agents,
+            &session
+        ));
+        ui.pane_declared_agent
+            .insert("p1".to_string(), AgentType::Codex);
+        assert!(card_reads_observing(&ui, &state.observing_agents, &session));
+        let mut role = ended_reviewer();
+        role.pane_id = "p1".to_string();
+        role.agent_id = "a1".to_string();
+        remember_ended_role(
+            &mut ui,
+            "p1".to_string(),
+            role,
+            crate::daemon_client::Incarnation::UNNAMED,
+        );
+        assert!(!card_reads_observing(
+            &ui,
+            &state.observing_agents,
+            &session
+        ));
+        assert!(build_pane_observing(&ui, &state).is_empty());
+        assert_eq!(deck_stats(&ui, &state).observing, 0);
+        assert!(observing_session_ids(&ui, &state).is_empty());
     }
 }
 

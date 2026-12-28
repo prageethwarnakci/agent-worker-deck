@@ -5437,6 +5437,12 @@ pub struct AgentRecord {
     /// `last_activity_ms` and `spawned_at_ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_name: Option<String>,
+    /// Issue #33: whether this agent is waiting on work it handed out
+    /// ([`crate::observing`]). Its status stays what it is; a client shows
+    /// `Observing` over an idle one. Additive: absent when `false`, and an
+    /// older daemon's record reads as `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub observing: bool,
     /// Issue #868: `Some(true)` when the agent's process exited on its own
     /// rather than via a deliberate `close_agent`/`respawn_agent_for_pane`
     /// teardown. The name says "crashed", but the flag fires on ANY natural
@@ -8987,6 +8993,12 @@ pub struct AgentPtyRegistry {
         { crate::lock_rank::LEAF },
         crate::dispatched_units::DispatchedUnits,
     >,
+    /// Issue #33: where the records the observing set is derived from say
+    /// they changed ([`crate::observing`]).
+    observing: Arc<crate::observing::Changes>,
+    /// Test seam: the threads that have read the observing set.
+    #[cfg(test)]
+    observing_readers: Mutex<Vec<std::thread::ThreadId>>,
     /// PRD #1590: where an answer to a follow-up goes. See
     /// [`crate::unit_follow_up`]. A leaf: never held with
     /// `dispatched_units`.
@@ -9176,6 +9188,10 @@ mod replacement_tests;
 #[cfg(all(test, unix))]
 #[path = "agent_pty_report_tests.rs"]
 mod report_tests;
+
+#[cfg(all(test, unix))]
+#[path = "agent_pty_observing_tests.rs"]
+mod observing_tests;
 
 /// PRD #1666 part 3 (Q35-06): the input epoch on the real writer, output hook
 /// and retirement paths.
@@ -11632,6 +11648,7 @@ impl crate::state::AgentOwnership for AgentPtyRegistry {
 
 impl AgentPtyRegistry {
     pub fn new() -> Self {
+        let observing = Arc::new(crate::observing::Changes::default());
         Self {
             inner: crate::lock_rank::RankedMutex::new(RegistryInner {
                 next_id: 1,
@@ -11709,8 +11726,12 @@ impl AgentPtyRegistry {
             ended_role_broadcast: Mutex::new(None),
             attach_endpoint: Mutex::new(AttachEndpoint::NotConfigured),
             dispatched_units: crate::lock_rank::RankedMutex::new(
-                crate::dispatched_units::DispatchedUnits::default(),
+                crate::dispatched_units::DispatchedUnits::default()
+                    .with_observing_changes(Arc::clone(&observing)),
             ),
+            observing,
+            #[cfg(test)]
+            observing_readers: Mutex::new(Vec::new()),
             reply_routes: crate::lock_rank::RankedMutex::new(
                 crate::unit_follow_up::ReplyRoutes::default(),
             ),
@@ -11777,6 +11798,39 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// Issue #33: the agents waiting on work they handed out, by agent id
+    /// ([`crate::observing`]). Takes the inbox's and the dispatched units'
+    /// locks one after the other, so a caller holds neither.
+    pub fn observing_agents(&self) -> std::collections::BTreeSet<String> {
+        #[cfg(test)]
+        self.observing_readers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(std::thread::current().id());
+        let mut agents = self.inbox().open_job_owners();
+        agents.extend(
+            self.dispatched_units()
+                .live()
+                .map(|unit| unit.dispatcher.agent_id.clone())
+                .filter(|agent| !agent.is_empty()),
+        );
+        agents
+    }
+
+    /// Test seam: the threads [`Self::observing_agents`] has run on.
+    #[cfg(test)]
+    pub(crate) fn observing_readers_for_test(&self) -> Vec<std::thread::ThreadId> {
+        self.observing_readers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Issue #33: where [`Self::observing_agents`] changes are announced.
+    pub fn observing_changes(&self) -> &Arc<crate::observing::Changes> {
+        &self.observing
+    }
+
     /// PRD #1631: the held question channels — see [`HeldQuestions`].
     pub fn question_holds(&self) -> &HeldQuestions {
         &self.question_holds
@@ -11811,6 +11865,7 @@ impl AgentPtyRegistry {
             let hub = Arc::new(crate::inbox_hub::InboxHub::from_env(
                 crate::inbox::DeckId::generate(),
             ));
+            hub.set_observing_changes(Arc::clone(&self.observing));
             if tokio::runtime::Handle::try_current().is_ok() {
                 drop(hub.spawn_ticker());
             }
@@ -11931,6 +11986,7 @@ impl AgentPtyRegistry {
     /// Must run before anything posts; a second install is refused with a
     /// warning and the first inbox kept.
     pub fn install_inbox(&self, hub: Arc<crate::inbox_hub::InboxHub>) {
+        hub.set_observing_changes(Arc::clone(&self.observing));
         if self.inbox.set(hub).is_err() {
             tracing::warn!("an inbox was already in use; keeping it rather than replacing it");
         }
@@ -20383,6 +20439,7 @@ impl AgentPtyRegistry {
     /// caller already holds.
     fn cleanup_record(id: &str, agent: &RunningAgent) -> AgentRecord {
         AgentRecord {
+            observing: false,
             id: id.to_string(),
             pane_id_env: agent.pane_id_env.clone(),
             display_name: agent.display_name.clone(),
@@ -20774,6 +20831,7 @@ impl AgentPtyRegistry {
             .iter()
             .filter(|(_, agent)| !agent.exited.load(Ordering::SeqCst))
             .map(|(id, agent)| AgentRecord {
+                observing: false,
                 id: id.clone(),
                 pane_id_env: agent.pane_id_env.clone(),
                 display_name: agent.display_name.clone(),
@@ -29696,6 +29754,7 @@ mod spawn_tests {
         live_type: Option<Option<AgentType>>,
     ) -> AgentRecord {
         AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -29767,11 +29826,13 @@ mod spawn_tests {
         let wakes = |registry: &AgentPtyRegistry| {
             let mut records = vec![
                 AgentRecord {
+                    observing: false,
                     id: "1".into(),
                     pane_id_env: Some("p".into()),
                     ..typed_record(None, None)
                 },
                 AgentRecord {
+                    observing: false,
                     id: "2".into(),
                     pane_id_env: Some("p".into()),
                     ..typed_record(None, Some(None))
@@ -29818,10 +29879,12 @@ mod spawn_tests {
             )
             .unwrap();
         let silent = AgentRecord {
+            observing: false,
             pane_id_env: Some("p".into()),
             ..typed_record(None, None)
         };
         let reported = AgentRecord {
+            observing: false,
             pane_id_env: Some("p".into()),
             ..typed_record(None, Some(None))
         };
@@ -29907,6 +29970,7 @@ mod spawn_tests {
     #[test]
     fn agent_record_round_trips_explicit_rows_cols() {
         let rec = AgentRecord {
+            observing: false,
             id: "1".into(),
             pane_id_env: None,
             display_name: None,
@@ -29970,6 +30034,7 @@ mod spawn_tests {
         );
 
         let with_path = AgentRecord {
+            observing: false,
             orchestrator_context_path: Some("/p/.dot-agent-deck/x.md".into()),
             ..back
         };
@@ -30001,6 +30066,7 @@ mod spawn_tests {
 
         for kind in AuthoringKind::ALL {
             let record = AgentRecord {
+                observing: false,
                 authoring_kind: Some(kind),
                 ..back.clone()
             };
@@ -35782,6 +35848,7 @@ mod spawn_tests {
     #[test]
     fn agent_record_omits_rows_cols_when_zero_on_the_wire() {
         let rec = AgentRecord {
+            observing: false,
             id: "1".into(),
             pane_id_env: None,
             display_name: None,

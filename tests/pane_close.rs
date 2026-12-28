@@ -354,6 +354,7 @@ async fn handle_connection(
             let records = replacement_id
                 .map(|replacement_id| {
                     vec![AgentRecord {
+                        observing: false,
                         input_held: None,
                         input_discarded: None,
                         project_config_exists: None,

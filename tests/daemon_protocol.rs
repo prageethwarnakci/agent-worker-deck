@@ -735,6 +735,7 @@ fn start_agent_round_trips_explicit_agent_type() {
 #[test]
 fn agent_record_round_trips_explicit_agent_type() {
     let rec = AgentRecord {
+        observing: false,
         input_held: None,
         input_discarded: None,
         project_config_exists: None,
@@ -766,6 +767,7 @@ fn agent_record_round_trips_explicit_agent_type() {
 #[test]
 fn agent_record_omits_agent_type_when_none() {
     let rec = AgentRecord {
+        observing: false,
         input_held: None,
         input_discarded: None,
         project_config_exists: None,
@@ -898,6 +900,7 @@ fn running_agents_summary_from_records_uses_display_name_then_id() {
     // print. Order follows the records as given.
     let records = vec![
         AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -919,6 +922,7 @@ fn running_agents_summary_from_records_uses_display_name_then_id() {
             inbox: None,
         },
         AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

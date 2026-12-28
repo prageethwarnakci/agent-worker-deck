@@ -1822,6 +1822,7 @@ mod tests {
     /// deliberate look at whether the teardown inventory should name it.
     fn agent(id: &str, pane: Option<&str>, label: Option<&str>, cwd: Option<&str>) -> AgentRecord {
         AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

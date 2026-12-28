@@ -15,6 +15,7 @@ Statuses come from each agent's hooks ([Agent Hooks](agent-hooks.md)). The deskt
 | compacting | **Compacting** | `Compacting` | The agent is compressing its context window. | Nothing. |
 | needs input | **Needs Input** | `WaitingForInput` | The agent waits for a permission answer, a menu choice or other input. | Answer it in the pane. In the TUI's command mode, `y` / `n` on the selected card type `y` or `n` into the pane (Codex takes them as approve / deny; Claude Code and OpenCode ignore them). |
 | idle | **Idle** | `Idle` | The agent finished its turn, or you interrupted it, and it waits for a prompt. | Give it the next prompt. |
+| idle | **Observing** (yellow) | `Observing` | The agent finished its turn, and work it handed out is still open ([Work handed to other agents](#work-handed-to-other-agents)). | Nothing: it turns **Idle** when the last of that work closes. You can still prompt it. |
 | waiting | **Waiting** | `Waiting` | The turn ended while a command or subagent started in it still runs, such as a build, a server or a subagent reviewing code ([Work left running after a turn](#work-left-running-after-a-turn)). | Nothing: it turns **Idle** when they end. You can still prompt it. |
 | error | **Error** | `Error` | The agent reported a failure (an API error, a model the account cannot use), or a deck message could not be delivered. | Read the pane and any `not delivered: …` notice. |
 | blocked | **Blocked** | `Blocked` | The agent's provider refused it because a usage limit or credit pool is exhausted. | Wait for the limit to reset, switch account or provider, or add credit ([Blocked](#blocked)). |
@@ -89,6 +90,20 @@ While a card reads **Waiting**, the agent takes prompts and messages as an **Idl
 - Pi, Devin and Antigravity do not report subagents, so their subagents neither show on the line nor keep a card **Waiting**.
 - **Waiting** does not mean the agent will pick up the command's or subagent's result by itself.
 - With the client and the daemon on different releases, such a card can read **Working** with no line, or **Idle** with it, and with an older daemon a card waiting only on subagents reads **Idle**; put both on the same release.
+
+### Work handed to other agents
+
+An agent that delegated a task to a worker, or dispatched a separate unit, reads **Observing** on its TUI card while it has nothing else to show. **Working**, **Thinking**, **Needs Input**, **Error**, **Blocked** and **Waiting** show as themselves.
+
+- A delegated task stays open until the worker reports it, or until the deck stops expecting a report: it gave up handing the task over, you cancelled it, or the worker was closed or given a newer task.
+- A dispatched unit stays open until it has reported and you have closed it. One that stops or crashes before reporting also stays open until you close it.
+
+The card does not blink, and the pane border, the stats bar (`observing`) and an otherwise idle team tab follow it. The idle bell stays quiet, and rings once when the last job closes if the agent is still idle. The agent takes prompts and messages, and `dot-agent-deck close` treats it, as an **Idle** one. `dot-agent-deck daemon status --json` keeps the status `Idle` and adds `"observing": true`. The desktop app shows it as idle.
+
+Limits:
+
+- A report sent without its task number closes nothing, so the card keeps reading **Observing** until the worker exits or gets a newer task.
+- After the daemon restarts, most open tasks are forgotten and their card reads **Idle**.
 
 ### Blocked
 

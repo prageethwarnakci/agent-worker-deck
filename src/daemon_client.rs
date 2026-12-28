@@ -2363,6 +2363,7 @@ impl DaemonClient {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|id| AgentRecord {
+                    observing: false,
                     input_held: None,
                     input_discarded: None,
                     project_config_exists: None,
@@ -6220,6 +6221,12 @@ impl EventSubscription {
                             );
                             continue;
                         }
+                        // Issue #33: ids held in the TUI's state and cloned
+                        // with it each frame; held to the ids' spelling and
+                        // counted.
+                        Ok(BroadcastMsg::Observing(update)) => {
+                            return Ok(Some(BroadcastMsg::Observing(update.sanitized())));
+                        }
                         Ok(msg) => return Ok(Some(msg)),
                         Err(e) => {
                             return Err(io::Error::new(
@@ -6958,6 +6965,52 @@ mod tests {
             "EOF must arrive as a clean end-of-stream, got frame {observed:?}"
         );
         drop(rd);
+    }
+
+    /// Scenario: A daemon broadcasts a set of waiting agents holding ids that are not spelled as the deck spells them and far more ids than any deck has. The client keeps only well-formed ones, up to its cap.
+    #[cfg(unix)]
+    #[spec("daemon/observing/016")]
+    #[tokio::test]
+    async fn observing_016_a_client_bounds_the_broadcast_set() {
+        use crate::observing::{MAX_OBSERVING_AGENTS, ObservingAgents};
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind the scripted daemon");
+        let mut agent_ids = vec![
+            String::new(),
+            "bad id".to_string(),
+            "x".repeat(100_000),
+            "../up".to_string(),
+        ];
+        agent_ids.extend((0..MAX_OBSERVING_AGENTS + 10).map(|n| n.to_string()));
+        let sent = BroadcastMsg::Observing(ObservingAgents { agent_ids });
+        let server = tokio::spawn(async move {
+            let (stream, _peer) = listener.accept().await.expect("accept one client");
+            let (mut reader, mut writer) = stream.into_split();
+            read_frame(&mut reader).await.expect("read the request");
+            let ok = serde_json::to_vec(&AttachResponse::ok()).expect("serialize");
+            write_frame(&mut writer, KIND_RESP, &ok)
+                .await
+                .expect("answer the client");
+            let event = serde_json::to_vec(&sent).expect("serialize");
+            write_frame(&mut writer, KIND_EVENT, &event)
+                .await
+                .expect("send the set");
+            (reader, writer)
+        });
+
+        let mut subscription = DaemonClient::new(socket)
+            .subscribe_events()
+            .await
+            .expect("subscribe");
+        let message = subscription.next_event().await.expect("a frame");
+        let Some(BroadcastMsg::Observing(update)) = message else {
+            panic!("expected the observing set, got {message:?}");
+        };
+        let expected: Vec<String> = (0..MAX_OBSERVING_AGENTS).map(|n| n.to_string()).collect();
+        assert_eq!(update.agent_ids, expected);
+        drop(server.await.expect("the scripted daemon"));
     }
 
     /// PRD #741 M4(a): **a request connection answers exactly one request and
@@ -11906,6 +11959,7 @@ start = true
         // prefers that map over the session's own name — and it was the one
         // string on this record with no scrub here at all.
         let mut rec = AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -11974,6 +12028,7 @@ start = true
         // TUI's bucketing / tracing never sees control bytes — the
         // agent is still real and lands on the dashboard.
         let mut rec = AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -12001,6 +12056,7 @@ start = true
 
         // And a valid record round-trips untouched.
         let mut ok = AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

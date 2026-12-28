@@ -5726,6 +5726,7 @@ mod tests {
         membership: Option<crate::agent_pty::TabMembership>,
     ) -> crate::agent_pty::AgentRecord {
         crate::agent_pty::AgentRecord {
+            observing: false,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
