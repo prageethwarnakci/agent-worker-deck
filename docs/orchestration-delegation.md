@@ -124,7 +124,7 @@ p-13   coder         /home/me/shop          shop               coder
 p-20   docs-helper   /home/me/notes         -                  -
 ```
 
-`--json` prints one object per agent, and `--folder`, `--orchestration`, `--name` and `--pane` narrow the list the same way `inbox send` chooses. It exits 3 when no daemon is running. In the clients, the orchestrator's desktop row and TUI card carry an `ORCHESTRATOR` badge.
+`--json` prints one object per agent, and `--folder`, `--orchestration`, `--name` and `--pane` narrow the list the same way `inbox send` chooses. It exits 3 when no daemon is running. In the desktop app the orchestrator's row carries an `ORCHESTRATOR` badge. In the TUI its card is titled `Orchestrator` in place of its role name, for example `ClaudeCode · Orchestrator`. With two or more open they read `Orchestrator(A)`, `Orchestrator(B)` and so on, and each keeps its letter until you close it, also after you quit and reopen the TUI. A card you renamed keeps your name.
 
 ### Send a message
 

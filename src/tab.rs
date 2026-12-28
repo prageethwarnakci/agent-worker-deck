@@ -572,6 +572,22 @@ impl TabManager {
         self.tabs.iter().map(|t| t.label().to_string()).collect()
     }
 
+    /// Each open orchestration tab that has an instance id, in tab order, as
+    /// `(orchestration id, role pane ids)`.
+    pub(crate) fn orchestration_tab_panes(&self) -> Vec<(String, Vec<String>)> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Orchestration {
+                    orchestration_id: Some(id),
+                    role_pane_ids,
+                    ..
+                } => Some((id.clone(), role_pane_ids.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn tabs(&self) -> &[Tab] {
         &self.tabs
     }

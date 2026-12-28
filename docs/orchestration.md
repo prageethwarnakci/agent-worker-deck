@@ -75,7 +75,7 @@ The Dashboard shows an **ORCHESTRATION** group with a row per role and an **ORCH
 2. Use `Enter` to step into directories and `Space` to select the project directory.
 3. On the **Mode** field, press `Left`/`Right` (or `h`/`l`) until it shows `Orch: team`, then press `Enter`.
 
-A tab named after the orchestration opens with one pane per role, the role cards in the left sidebar, and the orchestrator's pane focused.
+A tab named after the orchestration opens with one pane per role, the role cards in the left sidebar, and the orchestrator's pane focused. The orchestrator's card is titled **Orchestrator**, or **Orchestrator(A)**, **(B)** and so on when [several are open](orchestration-delegation.md#find-the-orchestrator).
 
 The first time, and again after its roles' commands, descriptions or prompts change, both clients show **Review project commands** before anything starts: read it, then press **Approve and start** in the desktop app or `a` in the TUI ([Approving Project Commands](project-trust.md)).
 

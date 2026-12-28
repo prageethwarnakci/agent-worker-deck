@@ -210,6 +210,8 @@ pub mod opencode_version;
 pub mod orchestrator_address;
 pub mod orchestrator_context;
 pub mod orchestrator_ext;
+// Issue #15: the names on orchestrator cards and the letters they hold.
+mod orchestrator_names;
 pub mod osc52;
 pub mod palette;
 pub mod pane;

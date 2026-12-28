@@ -58,3 +58,4 @@ The rest is tracked in issues and may not be merged yet.
 - The command and window title are `agent-worker-deck` (issue 7).
 - A check that a sync cannot bring back what was removed (issue 8).
 - Interface changes to the sidebar, cards, badges and tabs (issues 10 to 16).
+- In the TUI an orchestrator's card is titled `Orchestrator`, lettered when several are open, where upstream shows the role name and an `ORCHESTRATOR` badge (issue 15, `src/orchestrator_names.rs`). Keep upstream's badge code out on a conflict in `src/ui.rs`; `orchestration/card-names/001` fails if a card draws it again. The desktop app keeps upstream's badge.

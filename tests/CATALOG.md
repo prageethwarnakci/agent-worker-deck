@@ -17341,21 +17341,14 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** L1 (`tests/render_dashboard.rs`), TestBackend card render, 80 columns and 40 columns at Minimal density.
 - **Agent:** none.
 - **Asserts:** at 80 columns, where the whole title fits beside the line, the top border and the Dir row are as they were; a Minimal card whose Blocked reason takes the Dir row's place keeps `✉2 queued` in the top border and cuts the title as before; a card with no agent draws no inbox line.
-- **Does not assert:** the orchestrator seat's card (`inbox/status/040`).
-- **Platform coverage:** all.
-
-##### inbox/status/040 — The orchestrator seat's ORCHESTRATOR word and the inbox line each keep the row they had.
-- **Layer:** Fast (`src/ui.rs`), `render_session_card` into a TestBackend with the seat flag the L1 card seams do not expose.
-- **Agent:** none.
-- **Asserts:** with room for the title, the word and the line, nothing moves; where the line would cut the title it moves to the Dir row, the title is whole and the word keeps its row of its own; where the word's row is a Minimal card's only row the line stays in the top border; and moving the line never changes which rows the card has, so the word keeps its row even where the title would then have room for it.
-- **Does not assert:** the orchestrator seat through the attached TUI (`orchestration/roles/002`).
+- **Does not assert:** the other card densities.
 - **Platform coverage:** all.
 
 ##### inbox/status/041 — Placing the inbox line on the Dir row cannot panic or overrun, at any width.
 - **Layer:** Fast (`src/ui.rs`), the card renderer and the Dir row's two helpers.
 - **Agent:** none.
-- **Asserts:** cards with a queued, delivered or stalled line, with no directory, a wide-character one and a plain one, as the seat or not, at every density and every width from 0 to 90, draw without panicking and draw the line at most once; the Dir row offers the full words, then the count, then nothing, at exact column boundaries, counting a wide first character as two columns and the `…`; the row it draws is never wider than asked, in drawn columns.
-- **Does not assert:** which of those cards moved the line, which `inbox/status/037` to `040` pin.
+- **Asserts:** cards with a queued, delivered or stalled line, with no directory, a wide-character one and a plain one, at every density and every width from 0 to 90, draw without panicking and draw the line at most once; the Dir row offers the full words, then the count, then nothing, at exact column boundaries, counting a wide first character as two columns and the `…`; the row it draws is never wider than asked, in drawn columns.
+- **Does not assert:** which of those cards moved the line, which `inbox/status/037` to `039` pin.
 - **Platform coverage:** all.
 
 ##### inbox/status/042 — A directory's name cannot pass for the inbox line on the Dir row.
@@ -17368,8 +17361,8 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/status/043 — A line the top border showed before it could move to the Dir row is still shown somewhere.
 - **Layer:** Fast (`src/ui.rs`), the card renderer against `card_inbox_badge`, every density, widths 5 to 90.
 - **Agent:** none.
-- **Asserts:** for queued, delivered, stalled and uncertain lines, in Idle and Blocked, for the seat or not, with a short and a long name, every card whose top border would have carried a line carries one in the top border or on the Dir row.
-- **Does not assert:** where the line is (`inbox/status/037` to `040`), or that a line hidden before now shows.
+- **Asserts:** for queued, delivered, stalled and uncertain lines, in Idle and Blocked, with a short and a long name, every card whose top border would have carried a line carries one in the top border or on the Dir row.
+- **Does not assert:** where the line is (`inbox/status/037` to `039`), or that a line hidden before now shows.
 - **Platform coverage:** all.
 
 ##### inbox/status/044 — A held agent is marked `held` on its own card, tile and row, and the header names exactly those agents (issue #2387).

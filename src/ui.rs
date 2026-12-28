@@ -26,6 +26,7 @@ use crate::worktree::KeptWorktree;
 // latter under an alias so both coexist: `Action` = the UI dispatch action,
 // `KbAction` = a remappable keybinding action (MoveDown, Help, …).
 use crate::keybindings::{Action as KbAction, KeybindingConfig};
+use crate::orchestrator_names::{OrchestratorLetters, OrchestratorSeat};
 use crate::palette;
 use crate::pane::{AgentSpawnOptions, PaneController, PaneError, RenameOutcome};
 use crate::project_config::{OrchestrationConfig, load_project_config};
@@ -2362,6 +2363,12 @@ struct UiState {
     filter_text: String,
     rename_text: String,
     display_names: HashMap<String, String>,
+    /// The letter each open orchestrator holds, for its card's title.
+    orchestrator_letters: OrchestratorLetters,
+    /// The open orchestration tabs, in tab order, as `(orchestration id,
+    /// role pane ids)`. The main loop takes them from the [`TabManager`]
+    /// before each frame.
+    orchestration_tab_panes: Vec<(String, Vec<String>)>,
     columns: usize,
     scroll_offset: usize,
     status_message: Option<(String, std::time::Instant)>,
@@ -3271,6 +3278,8 @@ impl UiState {
             filter_text: String::new(),
             rename_text: String::new(),
             display_names: HashMap::new(),
+            orchestrator_letters: OrchestratorLetters::default(),
+            orchestration_tab_panes: Vec::new(),
             columns: 1,
             scroll_offset: 0,
             status_message: None,
@@ -20861,6 +20870,9 @@ pub fn run_tui(
 
     let mut tick: u64 = 0;
     let mut ui = UiState::new(config, keybindings);
+    ui.orchestrator_letters = OrchestratorLetters::persisted_at(
+        crate::config::state_dir().join(crate::orchestrator_names::STORE_FILE),
+    );
     ui.forecasts_live = true;
     // PRD #385: where a pane selection is copied to. Created here so the
     // native clipboard, once opened at the first copy, lives as long as the
@@ -22389,6 +22401,7 @@ pub fn run_tui(
                 drop_queued_input(&mut ui)?;
             }
             clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
+            ui.orchestration_tab_panes = tab_manager.orchestration_tab_panes();
             draw_frame(
                 &mut terminal,
                 &mut ui,
@@ -24775,10 +24788,10 @@ fn render_card_grid(
     tick: u64,
     // Issue #413: handed to every card's `Last:` field — see `format_elapsed`.
     now: DateTime<Utc>,
-    // Issue #1947: the orchestrator seats, whose cards carry the ORCHESTRATOR
-    // badge. The live deck passes `AppState::orchestrator_pane_ids`; the L1
+    // The orchestrator seats by pane id, whose cards are titled
+    // `Orchestrator`. The live deck passes [`orchestrator_seats`]; the L1
     // seams pass `None`, so their snapshots do not move.
-    orchestrator_panes: Option<&HashSet<String>>,
+    orchestrator_seats: Option<&HashMap<String, OrchestratorSeat>>,
 ) -> Rect {
     // 1 row for the title + 1 row for the stats bar at the bottom of the deck.
     let available_for_cards = area.height.saturating_sub(2);
@@ -24903,6 +24916,15 @@ fn render_card_grid(
                 .get(col_idx)
                 .and_then(|id| ui.display_names.get(*id))
                 .or(session.display_name.as_ref());
+            // An orchestrator's card is titled `Orchestrator` in place of its
+            // role name; a name the user typed stays.
+            let display_name = session
+                .pane_id
+                .as_deref()
+                .and_then(|pane_id| orchestrator_seats?.get(pane_id))
+                .filter(|seat| display_name.is_none_or(|shown| seat.replaces(shown)))
+                .map(|seat| &seat.name)
+                .or(display_name);
             let card_number = {
                 let n = flat_index + 1;
                 if n <= 9 { Some(n as u8) } else { None }
@@ -24949,9 +24971,6 @@ fn render_card_grid(
                 ui.mode,
                 declared_agent_type,
                 now,
-                session.pane_id.as_deref().is_some_and(|pane_id| {
-                    orchestrator_panes.is_some_and(|panes| panes.contains(pane_id))
-                }),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -25046,6 +25065,56 @@ fn draw_frame<B: ratatui::backend::Backend>(
     })?;
     record_flushed_confirmation(ui, completed.buffer);
     Ok(())
+}
+
+/// The orchestrator seats by pane id, and what each one's card is titled.
+///
+/// An orchestrator stays open while its tab does, even while its pane is gone,
+/// so no other takes its letter. One outside any tab counts while it has a
+/// card.
+fn orchestrator_seats(state: &AppState, ui: &mut UiState) -> HashMap<String, OrchestratorSeat> {
+    let seats = &state.orchestrator_pane_ids;
+    let mut open = Vec::new();
+    let mut seated: Vec<(usize, &String)> = Vec::new();
+    let mut in_a_tab: HashSet<&str> = HashSet::new();
+    for (id, panes) in &ui.orchestration_tab_panes {
+        in_a_tab.extend(panes.iter().map(String::as_str));
+        let pane = panes.iter().find(|pane| seats.contains(*pane));
+        if pane.is_none() && !ui.orchestrator_letters.holds(id) {
+            continue;
+        }
+        if let Some(pane) = pane {
+            seated.push((open.len(), pane));
+        }
+        open.push(id.clone());
+    }
+    let mut loose: Vec<&String> = seats
+        .iter()
+        .filter(|pane| !in_a_tab.contains(pane.as_str()))
+        .filter(|pane| {
+            state
+                .sessions
+                .values()
+                .any(|session| session.pane_id.as_ref() == Some(*pane))
+        })
+        .collect();
+    // Pane ids are numbers, mostly: the shorter is the older.
+    loose.sort_by_key(|pane| (pane.len(), pane.as_str()));
+    for pane in loose {
+        seated.push((open.len(), pane));
+        open.push(format!("pane:{pane}"));
+    }
+    let names = ui.orchestrator_letters.names(&open);
+    seated
+        .into_iter()
+        .map(|(index, pane)| {
+            let seat = OrchestratorSeat {
+                name: names[index].clone(),
+                role: state.pane_role_map.get(pane).cloned(),
+            };
+            (pane.clone(), seat)
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -25396,6 +25465,7 @@ fn render_frame(
     }
 
     if draw_sidebar {
+        let seats = orchestrator_seats(state, ui);
         let stats_area = render_card_grid(
             frame,
             dashboard_area,
@@ -25405,7 +25475,7 @@ fn render_frame(
             total_sessions,
             tick,
             wall_now,
-            Some(&state.orchestrator_pane_ids),
+            Some(&seats),
         );
         render_stats_bar(frame, &state.aggregate_stats(), stats_area);
     }
@@ -32163,10 +32233,6 @@ fn render_session_card(
     // against. Passed in, never read here, so a card renders as a pure function
     // of its inputs — see `format_elapsed`.
     now: DateTime<Utc>,
-    // Issue #1947: this pane is its orchestration's orchestrator seat — the
-    // agent `inbox send` messages — so its title carries an ORCHESTRATOR
-    // badge, as the desktop's tile does. Only the live card grid sets it.
-    is_orchestrator: bool,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -32310,28 +32376,15 @@ fn render_session_card(
     // `flash_dot`'s `●` is ambiguous-width, so one column), so measuring in
     // columns left this budget as it was.
     let max_title = (area.width as usize).saturating_sub(badge_width + 2);
-    // Issue #1947: the orchestrator seat's ORCHESTRATOR badge — the desktop
-    // tile's word — ends the title when the whole title still fits beside it.
-    // Every title segment ends with a space, so the badge needs none of its
-    // own. Where it does not fit (a sidebar card), the badge takes a row of
-    // its own below instead, so neither the type and role name nor the word
-    // is cut to make room for the other.
     let title_width: usize = title_segments
         .iter()
         .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
         .sum();
-    let seat_in_title = is_orchestrator
-        && title_width + unicode_width::UnicodeWidthStr::width(CARD_ORCHESTRATOR_BADGE)
-            <= max_title;
-    let seat_row = is_orchestrator && !seat_in_title;
     let mut title_segments = title_segments;
-    if seat_in_title {
-        title_segments.push((CARD_ORCHESTRATOR_BADGE.to_string(), title_bold));
-    }
     // Issue #2075: a question the agent is waiting on, and how long it has
     // waited — the desktop tile's badge, in the same words. It ends the title
-    // where the whole title still fits beside it, as the ORCHESTRATOR badge
-    // does, and takes a row of its own below where it does not.
+    // where the whole title still fits beside it, and takes a row of its own
+    // below where it does not.
     let question_badge = if is_placeholder {
         None
     } else {
@@ -32600,7 +32653,6 @@ fn render_session_card(
     let wraps = usize::from(wrapped_notice.is_some()) + usize::from(wrapped_warning.is_some());
     let other_rows = attention.len().saturating_sub(wraps.max(1))
         + usize::from(background.is_some() && !shares_row)
-        + usize::from(seat_row)
         + usize::from(question_row);
     let notice_rows = ((inner.height as usize).saturating_sub(density.max_tools() + other_rows)
         / wraps.max(1))
@@ -32627,11 +32679,6 @@ fn render_session_card(
             status_lines.push(plain((text, text_primary())));
         }
         None => status_lines.extend(attention.flat_map(|(i, item)| wrapped(i, item))),
-    }
-    // Issue #1947: the ORCHESTRATOR badge the title had no room for, after the
-    // attention rows, so at Minimal density a reason keeps the one row.
-    if seat_row {
-        status_lines.push(plain((CARD_ORCHESTRATOR_BADGE.to_string(), title_bold)));
     }
     if question_row && let Some(badge) = question_badge {
         status_lines.push(plain((badge, question_style)));
@@ -32667,11 +32714,9 @@ fn render_session_card(
     // directory, the line stays in the badge and cuts the title as before.
     //
     // The decision comes last on purpose. It moves a string and widens the
-    // title, and it moves no row: the ORCHESTRATOR badge, the status rows and
-    // the `Dir:` row were all settled above with the line in the badge, so the
-    // placement cannot feed back into them. A title the line cuts has no room
-    // for the ORCHESTRATOR badge beside it, so that badge has a row of its own,
-    // and keeps it when the title has room for it once the line has moved.
+    // title, and it moves no row: the status rows and the `Dir:` row were all
+    // settled above with the line in the badge, so the
+    // placement cannot feed back into them.
     let dir_inbox = if plan.dir && chip_inbox.is_some() && title_width > max_title {
         inbox
             .as_ref()
@@ -32730,10 +32775,6 @@ fn render_session_card(
     let content = Paragraph::new(lines);
     frame.render_widget(content, inner);
 }
-
-/// Issue #1947: the orchestrator seat's card badge, at the end of its title or
-/// on a row of its own ([`render_session_card`]).
-const CARD_ORCHESTRATOR_BADGE: &str = "ORCHESTRATOR";
 
 /// PRD #2050: the most rows a card gives the daemon's agent notice, which
 /// leads with what to do (`crate::agent_notice`), so its first two rows carry
@@ -33926,7 +33967,6 @@ pub fn render_card_with_declared_agent_to_buffer(
                 mode,
                 declared_agent_type,
                 now,
-                false,
             );
         })
         .expect("TestBackend draw should succeed");
@@ -34001,7 +34041,6 @@ pub fn render_dashboard_cards_to_buffer(
                     UiMode::Normal,
                     None,
                     now,
-                    false,
                 );
             }
         })
@@ -47921,97 +47960,6 @@ mod tests {
         );
     }
 
-    /// Issue #1947: the orchestrator seat's card says so in its title; any
-    /// other card does not. At about 40 columns — a 120-column terminal's
-    /// default sidebar — with a long role name, Working status and a queued
-    /// message, the whole word stays and the name is what gets cut (A3).
-    #[test]
-    fn an_orchestrator_card_carries_the_orchestrator_badge() {
-        let render = |session: &SessionState, name: &str, width: u16, is_orchestrator: bool| {
-            let name = name.to_string();
-            let backend = ratatui::backend::TestBackend::new(width, 6);
-            let mut terminal = ratatui::Terminal::new(backend).unwrap();
-            terminal
-                .draw(|frame| {
-                    render_session_card(
-                        frame,
-                        frame.area(),
-                        session,
-                        0,
-                        false,
-                        Some(&name),
-                        Some(1),
-                        CardDensity::Compact,
-                        UiMode::Normal,
-                        None,
-                        Utc::now(),
-                        is_orchestrator,
-                    );
-                })
-                .unwrap();
-            buffer_to_string(terminal.backend().buffer())
-        };
-        let idle = make_session(SessionStatus::Idle);
-        let seat = render(&idle, "lead", 74, true);
-        let title = seat.lines().next().unwrap();
-        assert!(title.contains("· lead ORCHESTRATOR"), "{seat}");
-        assert!(!render(&idle, "lead", 74, false).contains("ORCHESTRATOR"));
-
-        let mut busy = make_session(SessionStatus::Working);
-        let inbox = crate::inbox_display::CardInbox {
-            pending: 1,
-            ..Default::default()
-        };
-        let queued: AgentEvent = serde_json::from_value(serde_json::json!({
-            "session_id": "",
-            "agent_type": "claude_code",
-            "event_type": "notification",
-            "timestamp": Utc::now(),
-            "metadata": { crate::inbox_display::CARD_INBOX_METADATA_KEY: inbox.encode() },
-        }))
-        .unwrap();
-        busy.recent_events.push_back(queued);
-        let long = "orchestrator-with-a-very-long-role-name";
-        for width in [40, 41, 44] {
-            let card = render(&busy, long, width, true);
-            let title = card.lines().next().unwrap();
-            assert!(title.contains("Working"), "{width}: {card}");
-            // Issue #2143: the queued line would cut the title, so it sits at
-            // the right end of the `Dir:` row and the title keeps the columns.
-            assert!(!title.contains("queued"), "{width}: {card}");
-            assert!(
-                card.lines().nth(1).unwrap().ends_with("✉1 queued │"),
-                "{width}: {card}"
-            );
-            // The title has no room for the word, so it takes a row of its
-            // own, whole, and the title is cut as a card that is not the
-            // seat's is.
-            assert!(!title.contains("ORCHESTRATOR"), "{width}: {card}");
-            assert_eq!(
-                title,
-                render(&busy, long, width, false).lines().next().unwrap(),
-                "{width}: {card}"
-            );
-            assert_eq!(
-                card.lines()
-                    .filter(|line| line.contains("│ORCHESTRATOR "))
-                    .count(),
-                1,
-                "{width}: {card}"
-            );
-            assert!(!render(&busy, long, width, false).contains("ORCHESTRATOR"));
-        }
-
-        // CI red on PR #1956: a 40-column sidebar card has room for the whole
-        // `<type> · <role>` title or for the word, not both. The role name
-        // stays whole, and the badge moves to its own row.
-        let card = render(&idle, "coordinator", 40, true);
-        let title = card.lines().next().unwrap();
-        assert!(title.contains(" · coordinator "), "{card}");
-        assert!(!title.contains('…'), "{card}");
-        assert!(card.contains("│ORCHESTRATOR "), "{card}");
-    }
-
     /// A Needs Input session whose agent raised a Bash permission question
     /// `waited` before `now`.
     fn session_with_question(waited: chrono::Duration, now: DateTime<Utc>) -> SessionState {
@@ -48059,7 +48007,6 @@ mod tests {
                         UiMode::Normal,
                         None,
                         now,
-                        false,
                     );
                 })
                 .unwrap();
@@ -48178,13 +48125,12 @@ mod tests {
     }
 
     /// The rows of a card number 1 named `name`, drawn `width` columns wide
-    /// and as tall as `density` makes it, for the orchestrator seat or not.
+    /// and as tall as `density` makes it.
     fn card_rows(
         session: &SessionState,
         name: &str,
         width: u16,
         density: CardDensity,
-        is_orchestrator: bool,
     ) -> Vec<String> {
         let name = name.to_string();
         let backend = ratatui::backend::TestBackend::new(width, density.card_height());
@@ -48203,7 +48149,6 @@ mod tests {
                     UiMode::Normal,
                     None,
                     Utc::now(),
-                    is_orchestrator,
                 );
             })
             .unwrap();
@@ -48211,51 +48156,6 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
-    }
-
-    /// Scenario: draw the orchestrator seat's 40-column card in its three
-    /// situations while a queued message waits, as the issue #2143 inbox line
-    /// moves or stays: the title and the word both fit beside the line in a wide
-    /// card, so nothing moves; the line would cut the title, so it moves to the
-    /// `Dir:` row while ORCHESTRATOR keeps its row; and a Minimal card whose one
-    /// row ORCHESTRATOR takes keeps the line in the top border.
-    #[test]
-    #[spec("inbox/status/040")]
-    fn status_040_the_orchestrator_seat_and_the_inbox_line_each_keep_the_row_they_had() {
-        let queued = session_with_inbox(
-            SessionStatus::Working,
-            &crate::inbox_display::CardInbox {
-                pending: 1,
-                ..Default::default()
-            },
-        );
-
-        // Room for the title, the word and the line: nothing moves.
-        let rows = card_rows(&queued, "lead", 80, CardDensity::Compact, true);
-        assert_eq!(
-            rows[0],
-            "┌ 1 ClaudeCode · lead ORCHESTRATOR──────────────────────── ● Working ✉1 queued ┐"
-        );
-        assert_eq!(
-            rows[1],
-            "│Dir:  —                                                                       │"
-        );
-
-        // The line would cut the title, so it takes the right end of the
-        // `Dir:` row, the title is whole, and the word keeps its own row.
-        let rows = card_rows(&queued, "reviewer", 40, CardDensity::Compact, true);
-        assert_eq!(rows[0], "┌ 1 ClaudeCode · reviewer ── ● Working ┐");
-        assert_eq!(rows[1], "│Dir:  —                     ✉1 queued │");
-        assert_eq!(rows[2], "│ORCHESTRATOR                          │");
-        assert_eq!(rows.len(), usize::from(CardDensity::Compact.card_height()));
-
-        // The word's row is the Minimal card's only row, so there is no `Dir:`
-        // row to take the line and it stays in the top border, cutting the
-        // title as it always did.
-        let rows = card_rows(&queued, "reviewer", 40, CardDensity::Minimal, true);
-        assert_eq!(rows[0], "┌ 1 ClaudeCode · … ● Working ✉1 queued ┐");
-        assert_eq!(rows[1], "│ORCHESTRATOR                          │");
-        assert_eq!(rows.len(), 3);
     }
 
     /// Scenario: draw an 80-column Working card the deck holds a message for,
@@ -48282,7 +48182,7 @@ mod tests {
             },
         );
         let rows = |session: &SessionState, width| {
-            card_rows(session, "lead", width, CardDensity::Compact, false).join("\n")
+            card_rows(session, "lead", width, CardDensity::Compact).join("\n")
         };
         insta::assert_snapshot!(rows(&held, 80), @r"
         ┌ 1 ClaudeCode · lead ────────────────────────────────────── ● Working held ✉1 ┐
@@ -48299,36 +48199,6 @@ mod tests {
         let narrow = rows(&held, 34);
         let top = narrow.lines().next().unwrap();
         assert!(top.contains("● Working held"), "{narrow}");
-    }
-
-    /// Scenario: draw the orchestrator seat's card at 66 columns while its wake
-    /// is stalled, with a short name. Moving the long stalled line off the top
-    /// border leaves the title room for the ORCHESTRATOR word, but the card's
-    /// rows are settled with the line in the border, so the word keeps the row
-    /// it had and the card has the same rows it would have with the line still
-    /// in the border.
-    #[test]
-    #[spec("inbox/status/040")]
-    fn status_040_moving_the_inbox_line_off_the_title_row_never_changes_the_cards_rows() {
-        let stalled = session_with_inbox(
-            SessionStatus::Idle,
-            &crate::inbox_display::CardInbox {
-                pending: 1,
-                stalled: true,
-                ..Default::default()
-            },
-        );
-        let rows = card_rows(&stalled, "lead", 66, CardDensity::Compact, true);
-        let drawn = rows.join("\n");
-        assert!(rows[0].contains(" · lead ─"), "{drawn}");
-        assert!(!rows[0].contains("ORCHESTRATOR"), "{drawn}");
-        assert!(rows[1].contains("Dir:  —"), "{drawn}");
-        assert!(
-            rows[1].ends_with("✉1 waiting to wake: send it a prompt │"),
-            "{drawn}"
-        );
-        assert!(rows[2].starts_with("│ORCHESTRATOR "), "{drawn}");
-        assert_eq!(drawn.matches('✉').count(), 1, "{drawn}");
     }
 
     /// Scenario: draw cards with an inbox line, for the orchestrator seat and
@@ -48369,21 +48239,18 @@ mod tests {
                     CardDensity::Normal,
                     CardDensity::Spacious,
                 ] {
-                    for is_orchestrator in [false, true] {
-                        for width in 0..=90u16 {
-                            let rows = card_rows(
-                                &session,
-                                "orchestrator-with-a-very-long-role-name",
-                                width,
-                                density,
-                                is_orchestrator,
-                            );
-                            let drawn = rows.join("\n");
-                            assert!(
-                                drawn.matches('✉').count() <= 1,
-                                "{width} columns, {density:?}:\n{drawn}"
-                            );
-                        }
+                    for width in 0..=90u16 {
+                        let rows = card_rows(
+                            &session,
+                            "orchestrator-with-a-very-long-role-name",
+                            width,
+                            density,
+                        );
+                        let drawn = rows.join("\n");
+                        assert!(
+                            drawn.matches('✉').count() <= 1,
+                            "{width} columns, {density:?}:\n{drawn}"
+                        );
                     }
                 }
             }
@@ -48530,30 +48397,26 @@ mod tests {
                     let mut session = session_with_inbox(status.clone(), inbox);
                     session.cwd = Some(cwd.to_string());
                     for name in ["lead", "orchestrator-with-a-very-long-role-name"] {
-                        for is_orchestrator in [false, true] {
-                            for density in [
-                                CardDensity::Minimal,
-                                CardDensity::Compact,
-                                CardDensity::Normal,
-                                CardDensity::Spacious,
-                            ] {
-                                for width in 5..=90u16 {
-                                    if card_inbox_badge(inbox, &status_text, usize::from(width))
-                                        .is_none()
-                                    {
-                                        continue;
-                                    }
-                                    shown_before += 1;
-                                    let drawn =
-                                        card_rows(&session, name, width, density, is_orchestrator)
-                                            .join("\n");
-                                    assert!(
-                                        drawn.contains('✉'),
-                                        "{inbox:?} {status:?} {name} {width} columns, {density:?}, \
-                                         seat {is_orchestrator}: a line the top border showed \
-                                         is gone:\n{drawn}"
-                                    );
+                        for density in [
+                            CardDensity::Minimal,
+                            CardDensity::Compact,
+                            CardDensity::Normal,
+                            CardDensity::Spacious,
+                        ] {
+                            for width in 5..=90u16 {
+                                if card_inbox_badge(inbox, &status_text, usize::from(width))
+                                    .is_none()
+                                {
+                                    continue;
                                 }
+                                shown_before += 1;
+                                let drawn = card_rows(&session, name, width, density).join("\n");
+                                assert!(
+                                    drawn.contains('✉'),
+                                    "{inbox:?} {status:?} {name} {width} columns, {density:?}, \
+                                     a line the top border showed \
+                                     is gone:\n{drawn}"
+                                );
                             }
                         }
                     }
@@ -48604,7 +48467,6 @@ mod tests {
                     UiMode::Normal,
                     None,
                     Utc::now(),
-                    false,
                 );
             })
             .unwrap();
