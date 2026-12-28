@@ -10183,6 +10183,36 @@ without depending on the config struct API.
 - **Does not assert:** the stamping decision matrix (`orchestration/orphan/001` owns the spawn-race, registered-role and TUI-pane-id arms at the seam); card geometry or styling (`orchestration/orphan/002`, `dashboard/pane/*`); the `daemon stop` refusal (`orchestration/orphan/003`, `orchestration/orphan/004`); re-registering the lost role, which issue #770 defers.
 - **Platform coverage:** linux+mac (`#![cfg(feature = "e2e")]`; the L2 PTY harness is Unix-only).
 
+#### dispatch/card-label
+
+##### dispatch/card-label/001 — A dispatcher opened from the New agent form reads `Dispatcher` after its own name, and a plain pane reads nothing there (issue #37).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_label_001_a_dispatcher_opened_from_the_form_reads_dispatcher`).
+- **Agent:** none; a shell stand-in the TUI starts from its own form, beside a plain one started over the attach socket.
+- **Asserts:** with `my-project` opened in dispatcher mode through the real form, the daemon records it as a dispatcher and its card reads `· my-project · Dispatcher` with no letter, while the plain pane's card has nothing after its name.
+- **Does not assert:** a dispatcher another client starts while the TUI is attached, a card too narrow to hold the label (the widget tier), or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### dispatch/card-label/002 — Dispatcher letters stay with their panes until they close.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_label_002_letters_stay_with_their_pane_until_it_closes`).
+- **Agent:** none; shell stand-ins, two started over the attach socket before the TUI attaches and a third opened from the TUI's own form.
+- **Asserts:** two dispatchers read `Dispatcher(A)` and `Dispatcher(B)`; when another client stops the one holding `A`, its card goes and the other reads plain `Dispatcher`; a dispatcher then opened from the form reads `Dispatcher(A)` while the older one reads `Dispatcher(B)` again.
+- **Does not assert:** which of the first two takes `A`, which follows the card order; letters across a TUI restart; letters past `Z`.
+- **Platform coverage:** mac+linux.
+
+##### dispatch/card-label/003 — Dispatchers and orchestrators are lettered apart.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_label_003_dispatchers_and_orchestrators_are_lettered_apart`).
+- **Agent:** none; shell stand-ins started over the attach socket, one orchestration and one dispatcher.
+- **Asserts:** the orchestrator's card reads plain `Orchestrator` and the dispatcher's card reads plain `Dispatcher`; neither takes a letter from the other kind.
+- **Does not assert:** several of each kind (`dispatch/card-label/002` and `orchestration/card-names/005`), or one pane that is both an orchestrator and a dispatcher.
+- **Platform coverage:** mac+linux.
+
+##### dispatch/card-label/004 — A dispatcher started before the TUI attached is labelled when the TUI attaches.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_label_004_a_dispatcher_started_before_the_tui_attached_is_labelled`).
+- **Agent:** none; shell stand-ins started over the attach socket while no TUI is open.
+- **Asserts:** across three attaches to one running daemon, a lone dispatcher reads `Dispatcher`, two read `Dispatcher(A)` and `Dispatcher(B)`, and the one left after the first is stopped reads `Dispatcher` again, its stopped neighbour's card gone.
+- **Does not assert:** which dispatcher takes which letter after a restart, or a dispatcher started while the TUI is attached.
+- **Platform coverage:** mac+linux.
+
 ### Session restore
 
 #### session/restore
