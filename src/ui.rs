@@ -47762,6 +47762,165 @@ mod tests {
         }
     }
 
+    /// A deck of one agent per `(pane, role, display name, seat)`, in order.
+    fn named_card_deck(agents: &[(&str, &str, &str, bool)]) -> (AppState, UiState) {
+        let mut state = AppState::default();
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        for agent in agents {
+            add_named_card(&mut state, &mut ui, *agent);
+        }
+        (state, ui)
+    }
+
+    fn add_named_card(
+        state: &mut AppState,
+        ui: &mut UiState,
+        (pane, role, name, seat): (&str, &str, &str, bool),
+    ) {
+        let mut session = make_session(SessionStatus::Idle);
+        session.session_id = format!("session-{pane}");
+        session.pane_id = Some(pane.to_string());
+        session.display_name = Some(name.to_string());
+        state.sessions.insert(session.session_id.clone(), session);
+        state.pane_role_map.insert(pane.into(), role.into());
+        ui.pane_display_names.insert(pane.into(), name.into());
+        ui.display_names
+            .insert(format!("session-{pane}"), name.into());
+        if seat {
+            state.orchestrator_pane_ids.insert(pane.into());
+        }
+    }
+
+    fn close_named_card(state: &mut AppState, ui: &mut UiState, pane: &str) {
+        state.sessions.remove(&format!("session-{pane}"));
+        state.pane_role_map.remove(pane);
+        state.orchestrator_pane_ids.remove(pane);
+        ui.pane_display_names.remove(pane);
+        ui.display_names.remove(&format!("session-{pane}"));
+    }
+
+    /// The titles of the cards one full dashboard frame draws for `state`:
+    /// each `ClaudeCode · <name>`, as `<name>`, in name order.
+    fn drawn_card_names(state: &AppState, ui: &mut UiState) -> Vec<String> {
+        let backend = TestBackend::new(80, 60);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let filtered = filter_sessions(state, ui);
+        terminal
+            .draw(|frame| {
+                let noop = crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
+                let tab_view = ActiveTabView::Dashboard {
+                    exclude_pane_ids: vec![],
+                    zoomed: false,
+                };
+                let tab_bar = TabBarInfo {
+                    show: false,
+                    labels: vec!["Dashboard".into()],
+                    active_index: 0,
+                    orchestration_statuses: vec![],
+                };
+                let layout = compute_frame_layout(frame.area(), &tab_view, &tab_bar, &[], None, 1);
+                render_frame(
+                    frame,
+                    state,
+                    ui,
+                    &filtered,
+                    0,
+                    false,
+                    &noop,
+                    &tab_view,
+                    &tab_bar,
+                    &layout,
+                    Utc::now(),
+                )
+            })
+            .unwrap();
+        let drawn = buffer_to_string(terminal.backend().buffer());
+        assert!(!drawn.contains("ORCHESTRATOR"), "{drawn}");
+        let mut names: Vec<String> = drawn
+            .split("ClaudeCode · ")
+            .skip(1)
+            .map(|rest| rest.split_whitespace().next().unwrap_or_default().into())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Scenario: draw the dashboard with one orchestrator and one worker. The
+    /// orchestrator's card is titled `Orchestrator` in place of its role name,
+    /// no card carries an ORCHESTRATOR badge, and the worker keeps its name.
+    #[test]
+    #[spec("orchestration/card-names/001")]
+    fn card_names_001_a_single_orchestrator_is_named_orchestrator() {
+        let (state, mut ui) = named_card_deck(&[
+            ("pane-1", "lead", "lead", true),
+            ("pane-2", "coder", "coder", false),
+        ]);
+        assert_eq!(drawn_card_names(&state, &mut ui), ["Orchestrator", "coder"]);
+    }
+
+    /// Scenario: draw the dashboard with two orchestrators, then add a third.
+    /// They read `Orchestrator(A)`, `Orchestrator(B)` and `Orchestrator(C)`,
+    /// and the first two keep their letters when the third appears.
+    #[test]
+    #[spec("orchestration/card-names/002")]
+    fn card_names_002_several_orchestrators_are_lettered() {
+        let (mut state, mut ui) = named_card_deck(&[
+            ("pane-1", "lead", "lead", true),
+            ("pane-2", "lead", "lead", true),
+        ]);
+        assert_eq!(
+            drawn_card_names(&state, &mut ui),
+            ["Orchestrator(A)", "Orchestrator(B)"]
+        );
+        add_named_card(&mut state, &mut ui, ("pane-3", "lead", "lead", true));
+        assert_eq!(
+            drawn_card_names(&state, &mut ui),
+            ["Orchestrator(A)", "Orchestrator(B)", "Orchestrator(C)"]
+        );
+    }
+
+    /// Scenario: with three orchestrators drawn, close the first: the other
+    /// two keep B and C. Close another so one is left, which reads plain
+    /// `Orchestrator`. Open one more: the one left shows C again and the new
+    /// one takes A, the lowest free letter.
+    #[test]
+    #[spec("orchestration/card-names/003")]
+    fn card_names_003_a_letter_stays_until_its_orchestrator_closes() {
+        let (mut state, mut ui) = named_card_deck(&[
+            ("pane-1", "lead", "lead", true),
+            ("pane-2", "lead", "lead", true),
+            ("pane-3", "lead", "lead", true),
+        ]);
+        drawn_card_names(&state, &mut ui);
+        close_named_card(&mut state, &mut ui, "pane-1");
+        assert_eq!(
+            drawn_card_names(&state, &mut ui),
+            ["Orchestrator(B)", "Orchestrator(C)"]
+        );
+        close_named_card(&mut state, &mut ui, "pane-2");
+        assert_eq!(drawn_card_names(&state, &mut ui), ["Orchestrator"]);
+        add_named_card(&mut state, &mut ui, ("pane-4", "lead", "lead", true));
+        assert_eq!(
+            drawn_card_names(&state, &mut ui),
+            ["Orchestrator(A)", "Orchestrator(C)"]
+        );
+    }
+
+    /// Scenario: draw two orchestrators, one of whose cards the user renamed.
+    /// The renamed card shows the typed name and the other keeps its letter.
+    #[test]
+    #[spec("orchestration/card-names/004")]
+    fn card_names_004_a_name_the_user_typed_wins() {
+        let (state, mut ui) = named_card_deck(&[
+            ("pane-1", "lead", "release-boss", true),
+            ("pane-2", "lead", "lead", true),
+        ]);
+        assert_eq!(
+            drawn_card_names(&state, &mut ui),
+            ["Orchestrator(B)", "release-boss"]
+        );
+    }
+
     /// Issue #1947: the orchestrator seat's card says so in its title; any
     /// other card does not. At about 40 columns — a 120-column terminal's
     /// default sidebar — with a long role name, Working status and a queued

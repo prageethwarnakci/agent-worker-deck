@@ -3667,6 +3667,12 @@ fn docs_screenshot_stop_refusal_launcher() {
 // ---------------------------------------------------------------------------
 
 /// The roles of every team in these scenes, the first one the start role.
+/// Whether `role` shows on screen: by its name, or, for the orchestrator
+/// seat, by the `Orchestrator` its card is titled.
+fn role_on_screen(grid: &str, role: &str) -> bool {
+    grid.contains(role) || (role == "orchestrator" && grid.contains("· Orchestrator"))
+}
+
 const TEAM_ROLES: [&str; 3] = ["orchestrator", "coder", "reviewer"];
 
 /// What a scene's printed warnings show in place of [`team_folders`]' path,
@@ -3982,7 +3988,7 @@ fn docs_screenshot_team_restore() {
     let deck = scene.attach_tui();
     capture(&deck, "team-restore", |grid| {
         grid.contains("release-team")
-            && TEAM_ROLES.iter().all(|role| grid.contains(role))
+            && TEAM_ROLES.iter().all(|role| role_on_screen(grid, role))
             && grid.contains("The deck restarted.")
             && grid.contains(AUTO_NOTICE_BACK)
             && grid.contains("Started over without their conversations: coder, reviewer")
@@ -4240,7 +4246,7 @@ fn docs_screenshot_saved_team_later_start() {
     capture(&deck, "saved-team-later-start", |grid| {
         // Each role's agent has reported in: no `No agent` placeholder left.
         grid.matches(&format!("{HELD_TEAM_TITLE} [×]")).count() == 1
-            && TEAM_ROLES.iter().all(|role| grid.contains(role))
+            && TEAM_ROLES.iter().all(|role| role_on_screen(grid, role))
             && grid.matches("ClaudeCode").count() == TEAM_ROLES.len()
             && !grid.contains("No agent")
             && !grid.contains("was not started again")
@@ -4415,10 +4421,21 @@ const ON_DEMAND_TASKS: [&str; 2] = [
     "Review the payment API error handling.",
 ];
 
+/// What the title of the card for the role or instance `name` reads. The
+/// orchestrator seat's is `Orchestrator`, not its role.
+fn card_title_label(name: &str) -> String {
+    let shown = if name == "orchestrator" {
+        "Orchestrator"
+    } else {
+        name
+    };
+    format!("· {shown} ")
+}
+
 /// Whether a card for the orchestration role or instance `name` is on screen,
 /// such as `reviewer-1`: its title reads `· <name> `.
 fn on_demand_card(grid: &str, name: &str) -> bool {
-    let label = format!("· {name} ");
+    let label = card_title_label(name);
     grid.lines().any(|line| line.contains(&label))
 }
 
@@ -4430,7 +4447,7 @@ fn on_demand_frame(grid: &str) -> bool {
 
 /// The card title line for `name`, when one is on screen.
 fn on_demand_card_line<'a>(grid: &'a str, name: &str) -> Option<&'a str> {
-    let label = format!("· {name} ");
+    let label = card_title_label(name);
     grid.lines().find(|line| line.contains(&label))
 }
 
@@ -4915,7 +4932,7 @@ fn stage_hero() -> DashboardScene {
         let record = wait_for_record(&deck, role.name, |_| true);
         on_demand_cli(&deck, &record, &["inbox", "fetch"]);
     }
-    let (col, row) = deck.wait_for_in_grid("· orchestrator ");
+    let (col, row) = deck.wait_for_in_grid("· Orchestrator ");
     deck.click(col, row);
     deck.wait_for_string("Where the work stands");
 

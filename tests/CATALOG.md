@@ -3100,7 +3100,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
 - **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent process or credential.
-- **Asserts:** B's ordinary agent on reused pane 1 is applied by the subscriber before A's accepted coordinator attach returns; after production restart cleanup, the Dashboard has no ORCHESTRATOR badge or A orchestration tab. The same startup without the superseding restart retains A's coordinator badge and tab.
+- **Asserts:** B's ordinary agent on reused pane 1 is applied by the subscriber before A's accepted coordinator attach returns; after production restart cleanup, the Dashboard has no card titled `Orchestrator` and no A orchestration tab. The same startup without the superseding restart retains A's `Orchestrator` card and tab.
 - **Does not assert:** direct contents of the TUI process's private role/cwd/orchestrator maps, real daemon process termination, real agents or desktop rendering.
 - **Platform coverage:** mac+linux.
 
@@ -3116,7 +3116,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
 - **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
-- **Asserts:** A's listing passes the gate and seeds its coordinator card before the e2e pause; B's ordinary reused-pane agent is carded during that pause; after startup resumes and restart cleanup removes A's tab, B has no ORCHESTRATOR badge. The no-restart flow keeps A's coordinator badge and tab.
+- **Asserts:** A's listing passes the gate and seeds its coordinator card before the e2e pause; B's ordinary reused-pane agent is carded during that pause; after startup resumes and restart cleanup removes A's tab, B has no card titled `Orchestrator`. The no-restart flow keeps A's `Orchestrator` card and tab.
 - **Does not assert:** private role maps, process termination, real agents or desktop rendering.
 - **Platform coverage:** mac+linux.
 
@@ -9835,11 +9835,48 @@ without depending on the config struct API.
 - **Asserts:** text headers and seat markers, standalone dashes, JSON keys and values, folder filtering and its intersection with the orchestration name across two same-named teams in distinct folders.
 - **Does not assert:** real-agent decisions or old-daemon compatibility.
 
-##### orchestration/roles/002 — The live orchestration sidebar marks the orchestrator seat.
-- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_address.rs`, `orchestration_roles_002_sidebar_marks_only_orchestrator`).
+##### orchestration/roles/002 — The live orchestration sidebar names the orchestrator seat.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_address.rs`, `orchestration_roles_002_sidebar_names_only_orchestrator`).
 - **Agent:** none; identity-recording Python probes standing in for interactive agents.
-- **Asserts:** at 220 and 120 terminal columns with the default sidebar width, a long start-role name, Working status and a queued inbox badge, the live orchestrator card carries the full ORCHESTRATOR word and the worker card does not.
+- **Asserts:** at 220 and 120 terminal columns with the default sidebar width, a long start-role name, Working status and a queued inbox badge, the live orchestrator card is titled `Orchestrator`, the worker card keeps its role name, and neither carries an ORCHESTRATOR badge.
 - **Does not assert:** desktop rendering or pane-border titles.
+
+#### orchestration/card-names
+
+##### orchestration/card-names/001 — A lone orchestrator's card is titled Orchestrator.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** the orchestrator card reads `Orchestrator` in place of its role name, the worker card keeps its role name, and no card carries an ORCHESTRATOR badge.
+- **Does not assert:** the attached TUI (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/002 — Several orchestrators are lettered.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** two read `Orchestrator(A)` and `Orchestrator(B)`; a third reads `Orchestrator(C)` and moves neither.
+- **Does not assert:** the attached TUI (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/003 — A letter stays until its orchestrator closes.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** closing one leaves the others' letters; the last one left reads plain `Orchestrator`; a new one then takes the lowest free letter while the other shows its own again.
+- **Does not assert:** the attached TUI (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/004 — A name the user typed wins over Orchestrator.
+- **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
+- **Agent:** none.
+- **Asserts:** a renamed orchestrator card shows the typed name, and the other orchestrator keeps its letter.
+- **Does not assert:** the attached TUI (`orchestration/card-names/005`).
+- **Platform coverage:** all.
+
+##### orchestration/card-names/005 — Orchestrator letters survive closing and reopening the TUI.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_names_005_letters_survive_closing_and_reopening_the_tui`).
+- **Agent:** none; shell stand-ins started over the attach socket.
+- **Asserts:** across four attaches to one running daemon, a lone orchestrator reads `Orchestrator`, two read `(A)` and `(B)`, the second reads plain after the first is stopped, and a third takes `(A)` while the second shows `(B)` again.
+- **Does not assert:** letters across a daemon restart, or two TUIs attached at once.
+- **Platform coverage:** mac+linux.
 
 #### orchestration/address
 

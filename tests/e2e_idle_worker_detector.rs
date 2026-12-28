@@ -184,7 +184,7 @@ fn idle_worker_011_silent_worker_prompt_is_visible_in_attached_tui() {
         "has not reached the worker",
         "dot-agent-deck (daemon notice)",
     );
-    let (col, row) = deck.wait_for_in_grid("· orchestrator");
+    let (col, row) = deck.wait_for_in_grid("· Orchestrator");
     deck.click(col, row);
     assert!(
         common::wait_until(Duration::from_secs(20), || {

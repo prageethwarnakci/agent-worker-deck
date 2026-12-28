@@ -765,7 +765,8 @@ fn assert_drifted_snapshot_left_unrestored(deck: &TuiDeck, sentinel: &Path) {
         deck.snapshot_grid()
     );
     assert!(
-        !deck.snapshot_grid().contains("orchestrator"),
+        !deck.snapshot_grid().contains("orchestrator")
+            && !deck.snapshot_grid().contains("· Orchestrator"),
         "a drifted orchestration snapshot must not restore as a plain `orchestrator` card \
          (its saved command would run unchecked).\nFinal grid:\n{}",
         deck.snapshot_grid()
