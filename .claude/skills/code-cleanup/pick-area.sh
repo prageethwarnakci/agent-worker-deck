@@ -214,7 +214,8 @@ esac
 
 # 2. Busy files: open PRs ... (a renamed file's old path is `previous_filename`)
 files_jq='.[] | .filename, (.previous_filename // empty)'
-repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || die "gh repo view failed"
+# The repository is named: a bare `gh repo view` answers with upstream's on a clone that has an `upstream` remote and no `gh repo set-default`.
+repo=$(gh repo view prageethwarnakci/agent-worker-deck --json nameWithOwner --jq .nameWithOwner) || die "gh repo view failed"
 gh pr list --repo "$repo" --state open --limit 300 --json number --jq '.[].number' >"$tmp/open" \
   || die "gh pr list failed"
 [ "$(wc -l <"$tmp/open" | tr -d '[:space:]')" -lt 300 ] || die "300 or more open PRs; raise the limit before trusting the busy filter"

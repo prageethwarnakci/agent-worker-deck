@@ -64,13 +64,13 @@ A stale checkout does not fail loudly. It reports every recently-added symbol as
 
 ```bash
 ME=$(gh api user --jq .login)
-OWNER=$(gh repo view --json owner --jq .owner.login)
-REPO=$(gh repo view --json name --jq .name)
+OWNER=prageethwarnakci
+REPO=agent-worker-deck
 ```
 
-Never hardcode a login: whoever else runs this skill, under another account, would silently get somebody else's queue.
+Never hardcode `ME`: whoever else runs this skill, under another account, would silently get somebody else's queue. `OWNER` and `REPO` are set literally to this repository, because `gh repo view` answers with upstream's repository on a clone that has an `upstream` remote and no `gh repo set-default`.
 
-**Then pass `--repo "$OWNER/$REPO"` on every `gh` call below.** Without it `gh` re-resolves the repo from the cwd on each invocation, so a run from inside a dispatch worktree can query a different remote than the one just resolved.
+**Then pass `--repo "$OWNER/$REPO"` on every `gh` call below.** Without it `gh` re-resolves the repo from the cwd on each invocation, so a run from inside a dispatch worktree can query a different remote than the one named here.
 
 ## Step 2 — Select candidates: select **on** the `PRD` label
 
@@ -612,13 +612,15 @@ lifecycle, and it covers what /prd-full does not.
   the open-PR check and rule 6's claim on such a red; the worker templates
   carry neither, so tell whoever you delegate to, and treat a worker's report of a
   red it re-ran to green as unfinished.
-- STOP CONDITION. Your workflow's step 6 merges or asks, as CLAUDE.md rule 32 says.
-  Under dispatch that pause is where this unit ENDS: send the merge-gate
-  notification, report, and stop. Do not merge, and do not delegate a merge.
-  Per CLAUDE.md rule 8 nobody merges their own unapproved PR, and for an admin
-  account that would succeed silently rather than fail.
-  The agent review belongs to your template's step 6 path after the user's
-  go-ahead, so do not request it before this stop.
+- STOP CONDITION. Your workflow's step 6 merges when CLAUDE.md rule 32's
+  conditions hold and asks when they do not. Under dispatch this unit does
+  neither: it ENDS at the pull request, because letting a dispatched unit merge
+  would widen what agents may do, which rule 32 lists among the changes to ask
+  the user about. Send the merge-gate notification, report, and stop. Do not
+  merge, and do not delegate a merge, even when every condition holds.
+  The merge is decided after this unit has ended, through /merge-pr
+  (.claude/skills/merge-pr/SKILL.md), whose step 1 holds the PR to rule 32's
+  conditions and ask cases.
   The merge happens after this unit has ended, so the PR must already carry
   what the merge should do — including your template's step-5 archival when
   this PR completes the PRD.

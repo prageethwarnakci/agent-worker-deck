@@ -20,12 +20,12 @@ This is where the claim on an issue is defined for every skill in this repo that
 
 ## Identity and the label
 
-Resolve identity at runtime and pass `--repo` on every call, as the calling skill's step 1 does:
+Resolve the runner's login at runtime, set the repository literally (`gh repo view` answers with upstream's repository on a clone that has an `upstream` remote and no `gh repo set-default`), and pass `--repo` on every call, as the calling skill's step 1 does:
 
 ```bash
 ME=$(gh api user --jq .login)
-OWNER=$(gh repo view --json owner --jq .owner.login)
-REPO=$(gh repo view --json name --jq .name)
+OWNER=prageethwarnakci
+REPO=agent-worker-deck
 ```
 
 The label was created on 2026-11-18 for issue #2381. If a fork or a new repository lacks it, create it once:

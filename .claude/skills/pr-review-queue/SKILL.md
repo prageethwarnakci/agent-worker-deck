@@ -36,11 +36,12 @@ That is not a theoretical churn rate on this repo. Measured over the 30 days to 
 
 ## Step 1 — Select the queue
 
-Resolve the current user and the repo at runtime. Never hardcode a login: anyone else who runs this skill, under another account, would silently get somebody else's queue from a hardcoded `vfarcic`.
+Resolve the current user at runtime and set the repository literally. Never hardcode `ME`: anyone else who runs this skill, under another account, would silently get somebody else's queue from a hardcoded `prageethw`. `OWNER` and `REPO` name this repository, because `gh repo view` answers with upstream's repository on a clone that has an `upstream` remote and no `gh repo set-default`.
 
 ```bash
 ME=$(gh api user --jq .login)
-read -r OWNER REPO < <(gh repo view --json owner,name --jq '"\(.owner.login) \(.name)"')
+OWNER=prageethwarnakci
+REPO=agent-worker-deck
 ```
 
 **One rule: include every open PR where the ball is in the runner's court.** There is exactly one exclusion — **someone else's homework**, meaning a PR the runner did *not* author that carries **either unresolved review threads or a `CHANGES_REQUESTED` decision**. Those are pending work already delegated to a specific person, and dispatching at them re-derives a verdict that has been delivered and not yet acted on, while talking over the author mid-fix.

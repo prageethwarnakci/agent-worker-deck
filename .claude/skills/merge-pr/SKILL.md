@@ -1,6 +1,6 @@
 ---
 name: merge-pr
-description: 'Merge one pull request into `main` in this repo, then watch `main` until its CI for that merge has finished, and own a red. Confirms the PR is approved for its current head and every required check passed, runs the overlap check (has `main` changed the PR''s files since its CI ran), merges pinned to the checked head, and waits for the push run of the merge commit. Use whenever you are about to run `gh pr merge` in this repo for any reason, by hand or from inside another skill: `/issue-queue`''s bug-fix units, `/land-prs`, `/code-cleanup` and any other skill that merges point here instead of carrying their own copy. Agents never arm auto-merge (`gh pr merge --auto`) in this repo (CLAUDE.md rule 8); this skill is how they merge.'
+description: 'Merge one pull request into `main` in this repo, then watch `main` until its CI for that merge has finished, and own a red. Holds the PR to the merge conditions and ask cases of CLAUDE.md rule 32 for its current head, whoever called, runs the overlap check (has `main` changed the PR''s files since its CI ran), merges pinned to the checked head, and waits for the push run of the merge commit. Use whenever you are about to run `gh pr merge` in this repo for any reason, by hand or from inside another skill: `/issue-queue`''s bug-fix units, `/land-prs`, `/code-cleanup` and any other skill that merges point here instead of carrying their own copy. Agents never arm auto-merge (`gh pr merge --auto`) in this repo (CLAUDE.md rule 8); this skill is how they merge.'
 user-invocable: true
 ---
 
@@ -11,7 +11,7 @@ A merge is not done when GitHub says `MERGED`. It is done when `main`'s own CI f
 - **Pull requests do not run everything.** `build-macos` runs on pushes to `main`, not on pull requests (`.github/workflows/ci.yml`), so `main`'s run is the first time a merged change is tested on macOS. It fails where Linux passed in about 3% of runs (measured over 545 runs, 2026-10-06 to 10-21), and the ones that were real defects reached `main` only because nothing ran macOS before the merge.
 - **A release requires it.** `tag-release.yml` refuses to release a `main` whose CI run is not green, so a red left behind blocks everyone's release, not only yours.
 
-The calling skill decides *whether* to merge: its approval rounds, the stops it applies, its conflict handling. This skill is *how*: the checks right before the merge, the merge itself, and the watch after it. When no skill called this one, the decision is yours, and CLAUDE.md rule 32 says when to merge and when to ask.
+The calling skill gets the PR ready: its review rounds and its conflict handling. This skill is *how* it merges: the checks right before the merge, the merge itself, and the watch after it. Whether the PR may merge or the user is asked first is CLAUDE.md rule 32's call, made in step 1 whoever called; a calling skill's own stops come on top of that and do not replace it.
 
 ## The issues filed from this work
 
@@ -32,15 +32,14 @@ It prints `FILED=` for each issue created since the branch began that the PR nam
 Run [the check above](#the-issues-filed-from-this-work) first. Then read the PR at its current head, not from memory:
 
 ```bash
-gh pr view <n> --json headRefOid,reviewDecision,mergeStateStatus,statusCheckRollup
-gh api repos/vfarcic/dot-agent-deck/rules/branches/main \
-  --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]'
+gh pr view <n> --json headRefOid,mergeable,mergeStateStatus,statusCheckRollup
 ```
 
-- `reviewDecision` is `APPROVED`, for this head. A commit pushed after the approval voids it (`dismiss_stale_reviews_on_push`); a `gh pr update-branch` merge is the measured exception (the overlap check below).
-- **Every required context passed for this head.** Take the list from the ruleset, not from this file: it changes. A job that skipped itself counts as passed, which is how a pull request's `build-macos` reports. The rollup holds two shapes: check runs (`name`, `conclusion`) and commit statuses (`context`, `state`), so read both. Right after a push the rollup can hold only the checks that have registered so far: nothing pending, and every required context present.
-- **Nothing failing, required or not**, that you have not read and can explain. An advisory red is not a merge blocker, but it is a red you have met (CLAUDE.md rule 6).
-- `mergeStateStatus` is not `DIRTY`. A conflict is the calling skill's to resolve (merge `origin/main` into the branch, run the gates, push), and the approval has to be re-cast after that push.
+**Before `gh pr merge`, hold the pull request to CLAUDE.md rule 32, whoever called this skill** (a person, `/issue-queue`, `/land-prs`, `/code-cleanup`, a dispatched unit or any other skill), reading the rule as it is on `origin/main`: every merge condition in it must hold for this head, and none of its "always ask" cases may apply. When one applies, or a condition cannot be met unattended, stop and ask the user instead of merging (a unit with nobody to ask reports and stops), and say which. A calling skill's instruction to merge does not answer an ask case, and a `DENY_PATHS` match or a `needs-human-eye` label neither adds one nor removes one: rule 32's list decides.
+
+- **Every expected check is present and passing for this head, by name.** Rule 32's first condition lists the skips it expects, and any other skip fails it. The rollup holds two shapes: check runs (`name`, `conclusion`) and commit statuses (`context`, `state`), so read both. Right after a push the rollup can hold only the checks that have registered so far: nothing pending, and every expected check present.
+- **Nothing failing, expected or not**, that you have not read and can explain. An advisory red is not a merge blocker, but it is a red you have met (CLAUDE.md rule 6).
+- `mergeable` is `MERGEABLE`, and `mergeStateStatus` is `CLEAN` once the PR is out of draft. A `DIRTY` one is a conflict, which is the calling skill's to resolve (merge `origin/main` into the branch, run the gates, push); every condition above then has to hold again for the new head.
 
 Then run the overlap check below, and merge only on `NO OVERLAP`:
 
@@ -79,7 +78,7 @@ n=<n>
 **It ends in one of three ways, and only one of them lets you merge.** `NO OVERLAP` and `OVERLAP:` are verdicts. Anything else (a `STOP:` line, a failed fetch, a failed or partial API read) ends the check with a non-zero status and no verdict, which is a stop rather than a pass: an empty listing after a failed read proves nothing. Run it again; if it keeps failing, stop and report. It fetches the PR by its pull ref, for the reason `/land-prs` Step 1 gives: a fork's branch is not on `origin`, and an `origin` branch of the same name can be unrelated code. It takes the files from the paginated endpoint (`gh pr view --json files` stops at 100), which returns at most 3000, so a larger PR stops rather than being checked against part of its files. `previous_filename` adds the old path of a file the PR renames, which `main` may still be changing. The file list is read one line per path with a `while read` loop so that the check also runs under macOS's system Bash 3.2, and a path that itself contains a newline, which that loop would split, stops the check.
 
 - **`NO OVERLAP`:** the green CI still holds for the files this PR changes. Merge, pinned with `--match-head-commit <sha>`, where `<sha>` is the one on the check's `head` line, not one read again now, so a push after the check makes the merge refuse.
-- **`OVERLAP:` followed by commits:** update the branch with `gh pr update-branch <n>`, which merges `main` into it (when it reports a conflict, follow the calling skill's conflict step instead). Then let CI run on the combined head, confirm the approval still stands (`gh pr view <n> --json reviewDecision`) and request it again if it was dismissed — a `gh pr update-branch` merge was measured not to dismiss an approval (2026-09-07), while a hand-pushed commit does — and run this check once more before merging. **Each update is one round of the calling skill's bound** (for `/issue-queue`'s bug-fix units, one of its step 2's three rounds; `/land-prs` allows three updates per PR): `main` can gain a commit on the PR's files between any two runs, so a skill that re-checks without counting can loop forever. The check after the last update the bound allows still runs, and a `NO OVERLAP` from it merges; only when it lists commits again, so clearing them would take one update more than the bound allows, stop and report the commits it listed rather than merging. Every update is also a push that Qodo re-reviews, so the calling skill waits (bounded) for that re-review and answers it before checking again — `/issue-queue` step 3 and `/land-prs` Step 3 each say how. Any local checkout of the branch is now behind it; pull before committing on it again.
+- **`OVERLAP:` followed by commits:** update the branch with `gh pr update-branch <n>`, which merges `main` into it (when it reports a conflict, follow the calling skill's conflict step instead). Then let CI run on the combined head, hold it to step 1 again (rule 32 asks for every condition against the final head SHA), and run this check once more before merging. **Each update is one round of the calling skill's bound** (for `/issue-queue`'s bug-fix units, one of its step 2's three rounds; `/land-prs` allows three updates per PR): `main` can gain a commit on the PR's files between any two runs, so a skill that re-checks without counting can loop forever. The check after the last update the bound allows still runs, and a `NO OVERLAP` from it merges; only when it lists commits again, so clearing them would take one update more than the bound allows, stop and report the commits it listed rather than merging. Every update is also a push that Qodo re-reviews, so the calling skill waits (bounded) for that re-review and answers it before checking again — `/issue-queue` step 3 and `/land-prs` Step 3 each say how. Any local checkout of the branch is now behind it; pull before committing on it again.
 - **A commit that changes only comments or prose** in a file the PR also changes still counts, and certainly when a test reads that file. If you judge one harmless, say so in the report, naming the commit; do not skip the check. In practice the overlap is often `tests/CATALOG.md`.
 - **Re-check right before merging, every time.** `main` moves while CI and the review run. `--match-head-commit` pins the PR's head, not `main`, so a commit that lands between this check and the merge is not caught; checking again immediately before the merge narrows that window and does not close it.
 
@@ -92,7 +91,7 @@ Every push to `main` gets its own `ci.yml` run, and a later push does not cancel
 ```bash
 merge=<merge sha from the read-back above>
 for _ in $(seq 1 45); do   # minutes
-  run=$(gh api "repos/vfarcic/dot-agent-deck/actions/workflows/ci.yml/runs?head_sha=$merge&event=push&branch=main&per_page=1" \
+  run=$(gh api "repos/prageethwarnakci/agent-worker-deck/actions/workflows/ci.yml/runs?head_sha=$merge&event=push&branch=main&per_page=1" \
     --jq '.workflow_runs[0] // empty | "\(.id) \(.status) \(.conclusion) \(.html_url)"') || run=""
   case "$run" in *" completed "*) break ;; esac
   sleep 60
@@ -108,15 +107,15 @@ The bound is 45 minutes; the run takes about 15 to 25 (the full Linux matrix and
   **Mark the red as yours as soon as you see it**, before you start reading logs:
 
   ```bash
-  gh api "repos/vfarcic/dot-agent-deck/statuses/$merge" -f context=main-red/owner -f state=pending \
+  gh api "repos/prageethwarnakci/agent-worker-deck/statuses/$merge" -f context=main-red/owner -f state=pending \
     -f description="Owned by the agent that merged #<n>: fixing"
   ```
 
-  That commit status is how `main-red-backstop.yml` knows an agent owns the red. Without one, it sends the maintainer a Telegram message once `main` has been red for an hour (issue #2897). A mark counts for two hours after you last set it, so an agent that dies stops keeping the backstop quiet. Set it again at each step of the fix: when you open the fix PR, when you merge it, and after any wait longer than half an hour. **A red you fix sends nothing.** Once `main` is green again, set the mark to `-f state=success -f description="Fixed by #<fix PR>"` so the commit stops reading as pending.
+  That commit status is how `main-red-backstop.yml` knows an agent owns the red; without one, it sends the maintainer a Telegram message once `main` has been red for an hour (issue #2897). That workflow's job is limited to upstream's repository, so in this repository it sends nothing and the mark only records, on the commit, that you are fixing the red. A mark counts for two hours after you last set it, so an agent that dies stops keeping the backstop quiet. Set it again at each step of the fix: when you open the fix PR, when you merge it, and after any wait longer than half an hour. **A red you fix sends nothing.** Once `main` is green again, set the mark to `-f state=success -f description="Fixed by #<fix PR>"` so the commit stops reading as pending.
 
   **When you give up on it, and only then**, send the one message this red gets. Giving up means you cannot fix it in this session, or the fix needs a decision only the maintainer can make. In this order:
 
-  1. Check whether this red stretch already has its message: run `scripts/main-red-backstop.sh` (no `--send`; it only reads). An answer starting `SENT` (the backstop already told the maintainer) or `GAVE_UP` (another owner of the same stretch did) means you send nothing in step 3.
+  1. Check whether this red stretch already has its message: run `scripts/main-red-backstop.sh` (no `--send`; it only reads) with `GITHUB_REPOSITORY=prageethwarnakci/agent-worker-deck` set, because the script reads upstream's repository when it is not. An answer starting `SENT` (the backstop already told the maintainer) or `GAVE_UP` (another owner of the same stretch did) means you send nothing in step 3.
   2. Open an issue with what you found, and say in your report that you gave up and why.
   3. Unless step 1 said not to, send:
 

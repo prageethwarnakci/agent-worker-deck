@@ -95,14 +95,14 @@ Every unit is cut from this checkout's `HEAD` (`dispatch` has no base option). A
 ## Step 1: resolve identity and make sure the label exists
 
 ```bash
-OWNER=$(gh repo view --json owner --jq .owner.login)
-REPO=$(gh repo view --json name --jq .name)
+OWNER=prageethwarnakci
+REPO=agent-worker-deck
 gh label list --repo "$OWNER/$REPO" --search cleanup --json name --jq '.[].name' | grep -qx cleanup \
   || gh label create cleanup --repo "$OWNER/$REPO" --color C5DEF5 \
        --description "Recurring code-cleanup unit (code, tests or instructions mode); no behaviour change"
 ```
 
-Read the label back if it was just created; a unit whose `gh pr create --label cleanup` names a missing label fails to open its PR.
+`OWNER` and `REPO` are set literally to this repository, because `gh repo view` answers with upstream's repository on a clone that has an `upstream` remote and no `gh repo set-default`. Read the label back if it was just created; a unit whose `gh pr create --label cleanup` names a missing label fails to open its PR.
 
 ## Step 1b: which modes are due
 
@@ -334,9 +334,9 @@ No changelog fragment: no user-observable change (CLAUDE.md rule 19).
 
 ### 5. Finishing
 
-- **code**: follow `/issue-queue`'s "Bug-fix units review, fix and merge their own PR", steps 1 to 5, with two adaptations. A cleanup PR closes no issue, so step 5 checks only that the PR reads `MERGED`. And its class re-check reads: if review shows the change alters behaviour, or would need a changelog fragment, a `.breaking.md` or a `PROTOCOL_VERSION` bump, back the change out of the PR or stop at the PR and say why. Everything else holds as written there: approved and green, a `DENY_PATHS` file, a review-and-merge skill or `needs-human-eye` merging and named in the report rather than stopping (the maintainer's decision of 2026-12-13, issue #2793), and the merge itself through `/merge-pr` (`.claude/skills/merge-pr/SKILL.md`), which checks every context the ruleset requires for the current head, runs "The overlap check before a merge" (when `main` gained a commit touching the PR's files, update the branch and go back for CI and the approval), merges pinned to the checked head and watches `main`'s CI run for the merge commit, a red one being this unit's to fix; never `--auto` and never `--admin`; otherwise stop and report.
+- **code**: follow `/issue-queue`'s "Bug-fix units review, fix and merge their own PR", steps 1 to 5, with two adaptations. A cleanup PR closes no issue, so step 5 checks only that the PR reads `MERGED`. And its class re-check reads: if review shows the change alters behaviour, or would need a changelog fragment, a `.breaking.md` or a `PROTOCOL_VERSION` bump, back the change out of the PR or stop at the PR and say why. The merge itself goes through `/merge-pr` (`.claude/skills/merge-pr/SKILL.md`), whose step 1 holds the PR to CLAUDE.md rule 32's conditions and ask cases, whatever files it touches, and stops and reports when one applies. It then runs "The overlap check before a merge" (when `main` gained a commit touching the PR's files, update the branch and go back for CI and step 1), merges pinned to the checked head and watches `main`'s CI run for the merge commit, a red one being this unit's to fix; never `--auto` and never `--admin`. A `DENY_PATHS` file or a review-and-merge skill the PR changed is named in the report.
 - **tests**: request the agent review and address it (at most three rounds), then stop at the PR for a person. That is the current policy (see "The three modes"); the unit does not merge or arm auto-merge even when the PR is approved.
-- **instructions**: finishes as the code mode does, a PR that changes `CLAUDE.md` included. `CLAUDE.md` is on `DENY_PATHS` and the reviewer normally marks such a PR `needs-human-eye`; until the maintainer's decision of 2026-12-13 (issue #2793) that stopped the merge procedure, and now the unit merges it on approval and names `CLAUDE.md`, with any other sensitive file, in its report.
+- **instructions**: finishes as the code mode does, a PR that changes `CLAUDE.md` included. `CLAUDE.md` is on `DENY_PATHS`, but that does not decide the merge: `/merge-pr`'s step 1 does, as it does for every PR, so a change to what rule 32 asks about (one that widens what agents may do, or loosens an "always ask" case or a merge condition, for example) stops at the PR with its reason in the report. The unit names `CLAUDE.md`, with any other sensitive file, in its report.
 
 ## Step 7: close the finished units
 

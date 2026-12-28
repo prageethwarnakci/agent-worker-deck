@@ -43,7 +43,7 @@ For each PR, also read its unresolved thread count (GraphQL `reviewThreads { isR
 
 | Bucket | Test | Action |
 |---|---|---|
-| Ready | `APPROVED`, `CLEAN`, 0 unresolved, every required context passed, every failing or pending **non-required** check explained, and [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from its work passed | merge (Step 3) |
+| Ready | [`merge-pr`](../merge-pr/SKILL.md#1-right-before-the-merge)'s step 1 finds every CLAUDE.md rule 32 condition met and no ask case applying, 0 unresolved, every failing or pending **non-required** check explained, and [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from its work passed | merge (Step 3) |
 | Unfinished | that check sends it back | Step 6, as a finding that needs code |
 | Conflicting | `mergeable: CONFLICTING` | resolve (Step 4), then re-review |
 | Needs review | `REVIEW_REQUIRED`, green, 0 unresolved | request review (Step 5) |
