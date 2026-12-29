@@ -11,6 +11,8 @@ git remote add upstream https://github.com/vfarcic/dot-agent-deck.git
 git remote set-url --push upstream no-push
 ```
 
+Then run `gh repo set-default prageethwarnakci/agent-worker-deck`, so that a `gh` command without `--repo` reads this repository and not upstream's.
+
 Then, for each release, merge its tag in a worktree of its own and open a pull request. Set `tag` to the release you are taking.
 
 ```bash
@@ -61,3 +63,4 @@ The rest is tracked in issues and may not be merged yet.
 - In the TUI an orchestrator's card is titled `Orchestrator`, lettered when several are open, where upstream shows the role name and an `ORCHESTRATOR` badge (issue 15, `src/orchestrator_names.rs`). Keep upstream's badge code out on a conflict in `src/ui.rs`; `orchestration/card-names/001` fails if a card draws it again. The desktop app keeps upstream's badge.
 - An **Observing** display state, in yellow, for an agent waiting on work it handed out; the status underneath stays `Idle`, with no protocol version bump (issue 33). Upstream shows such an agent as `Idle`.
 - In the TUI a dispatcher's card reads `Dispatcher` after its name, lettered (`Dispatcher(A)`, `Dispatcher(B)`) when several are open, where upstream shows only the name (issue 37, `src/orchestrator_names.rs`, `src/ui.rs`). The label comes from the authoring kind the daemon already records, so there is no protocol change. `dispatch/card-label/001` fails if a sync drops it. The TUI keeps the label itself (`UiState::pane_authoring_kinds`), set from the New agent form and from hydration, so it can fall out of step with the daemon until the next hydration (a dispatcher another client starts, or a kind the daemon sets later); a daemon-sent field, an additive optional one needing no `PROTOCOL_VERSION` bump, would fix that and is not built. The letters are saved by pane id and daemon process under the state directory's `dispatcher-letters` folder. The desktop app is unchanged.
+- CLAUDE.md rule 22 here is the desktop rule (desktop code is kept as upstream has it), and rule 23 is retired with its number kept, so the numbers differ from upstream's list and a sync is expected to conflict over them; keep ours. The `yaml-rust2` dependency move is not recorded in this repository's files (it appears only as a transitive dependency in `Cargo.lock`), so nothing is listed for it.
