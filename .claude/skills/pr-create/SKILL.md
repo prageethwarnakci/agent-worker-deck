@@ -71,7 +71,7 @@ Pass both themes of every image, and only the images of the clients that have th
 
 Then update the body with `gh pr edit <n> --body-file <file>`. When a later push changes what the screen shows, capture and upload again and replace the lines; a body showing an older state than the head is wrong.
 
-No maintainer review needs requesting: the approval a PR needs is the agent reviewer's (CLAUDE.md rule 8). Requesting the agent review, when your task asks for it, with `gh workflow run pr-review-batch.yml -f pr_number=<n> -f dry_run=false`, or again after a dismissal, comes **last**, after CI and the automated review have settled, you have pushed the fixes, and every finding is answered (step 4's two checks). `dismiss_stale_reviews_on_push` voids an approval when you push new commits (for `gh pr update-branch`, see [`merge-pr`](../merge-pr/SKILL.md#the-overlap-check-before-a-merge)), so asking early buys a guaranteed second round trip.
+No maintainer review needs requesting, and a unit requests no bot review: the `pr-review-batch.yml` workflow is disabled in this repository, and the `reviewer` and `auditor` passes are delegated by the interactive session once the unit has stopped at the PR (CLAUDE.md rule 8). Stop once CI and the automated review have settled, you have pushed the fixes, and every finding is answered (step 4's two checks). A push of new commits makes earlier review results stale (for `gh pr update-branch`, see [`merge-pr`](../merge-pr/SKILL.md#the-overlap-check-before-a-merge)), so push the fixes before you report.
 
 ## 3. Settle CI and the automated review
 
