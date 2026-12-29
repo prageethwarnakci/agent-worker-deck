@@ -253,7 +253,7 @@ pub fn hook_log_path() -> PathBuf {
 /// one. A symlink or anything else is left for the open to refuse. Two hooks
 /// rotating at once can replace `.1` with a nearly empty file and so lose up to
 /// `max` bytes of old lines; that is accepted for a best-effort log.
-fn rotate_if_full(path: &Path, max: u64) {
+pub(crate) fn rotate_if_full(path: &Path, max: u64) {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return;
     };
@@ -267,8 +267,8 @@ fn rotate_if_full(path: &Path, max: u64) {
 }
 
 /// Open for append without following a symlink, without blocking on a FIFO
-/// and owner-only, the same hardening as the `deck.log` open plus `O_NONBLOCK`.
-fn open_append(path: &Path) -> io::Result<File> {
+/// and owner-only. `deck.log` opens through this too.
+pub(crate) fn open_append(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
