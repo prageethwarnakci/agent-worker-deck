@@ -21327,6 +21327,9 @@ pub fn run_tui(
                 learned_from,
             }
         };
+        // Issue #37: the saved dispatcher lines are read before the daemon is
+        // asked, so a line another TUI saves meanwhile is not removed below.
+        let dispatcher_lines = ui.dispatcher_letters.lines_on_file();
         let commit = |st: &mut crate::state::AppState,
                       hydrated: &[HydratedPane],
                       prepared: PreparedHydration| {
@@ -21589,14 +21592,31 @@ pub fn run_tui(
         ui.orchestrator_letters
             .reconcile(|| embedded.live_orchestrations());
         let hydrated = hydrated.into_panes();
-        // Issue #37: the panes the daemon lists now are the ones whose saved
-        // dispatcher letters stay.
-        if let Some(daemon) = hydrated
-            .first()
-            .and_then(|h| h.incarnation.as_deref().map(str::to_string))
+        // Issue #37: the saved dispatcher lines of the daemon process whose
+        // listing was committed stay only for the panes hydration attached to.
+        // That is narrower than the daemon's listing: a pane whose attach
+        // failed or timed out, one cut by the hydration cap and one given a
+        // new local id are not in it, so such a live dispatcher loses its saved
+        // line and may take another letter. The process is the first pane's,
+        // or, with no panes, the event stream's. Nothing is done for a listing
+        // that was dropped or failed: what runs is not known.
+        if matches!(startup_listing, StartupListing::Committed)
+            && let Some(lines) = &dispatcher_lines
         {
-            let live: HashSet<String> = hydrated.iter().map(|h| h.pane_id.clone()).collect();
-            ui.dispatcher_letters.reconcile(&daemon, &live);
+            let daemon = hydrated
+                .first()
+                .and_then(|h| h.incarnation.as_deref().map(str::to_string))
+                .or_else(|| {
+                    state
+                        .blocking_read()
+                        .stream_incarnation
+                        .as_deref()
+                        .map(str::to_string)
+                });
+            if let Some(daemon) = daemon {
+                let live: HashSet<String> = hydrated.iter().map(|h| h.pane_id.clone()).collect();
+                ui.dispatcher_letters.reconcile(lines, &daemon, &live);
+            }
         }
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         hydrated_panes = hydrated;

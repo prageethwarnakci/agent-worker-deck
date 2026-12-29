@@ -374,6 +374,11 @@ impl OrchestratorLetters {
     }
 }
 
+/// The dispatcher lines on file at one moment, see
+/// [`DispatcherLetters::lines_on_file`].
+#[derive(Debug)]
+pub(crate) struct LinesOnFile(Vec<Entry>);
+
 /// The letter each dispatcher pane holds, as an index: `0` is `A`. A pool of
 /// its own: a dispatcher takes none of the orchestrators' letters, nor gives
 /// one back.
@@ -435,20 +440,40 @@ impl DispatcherLetters {
         }
     }
 
-    /// The daemon's full listing at attach: `live` are the panes it has, on the
-    /// daemon process `daemon`. A line of that process for a pane not among
-    /// them was closed while no TUI watched, so it is removed. The lines of
-    /// other daemon processes stay.
-    pub(crate) fn reconcile(&mut self, daemon: &str, live: &HashSet<String>) {
+    /// The lines on file now, to be taken before the daemon is asked what it
+    /// runs and handed to [`Self::reconcile`], which removes only lines that
+    /// were among them. `None` when the file cannot be read.
+    pub(crate) fn lines_on_file(&self) -> Option<LinesOnFile> {
+        self.store()?.read().map(LinesOnFile)
+    }
+
+    /// `live` are the panes startup hydration attached to, on the daemon
+    /// process `daemon`: not the daemon's whole listing, since a pane whose
+    /// attach failed or timed out, one cut by the hydration cap and one given a
+    /// new local id are not in it. A line of that process that was in `before`
+    /// and is for a pane not among `live` is removed: its pane was closed while
+    /// no TUI watched, or it is a live one that was not attached, which then
+    /// loses its saved line and may take another letter. A line written after
+    /// `before` was taken, by another TUI, stays, and so do the lines of other
+    /// daemon processes.
+    pub(crate) fn reconcile(&mut self, before: &LinesOnFile, daemon: &str, live: &HashSet<String>) {
+        let gone: Vec<&Entry> = before
+            .0
+            .iter()
+            .filter(|entry| entry.daemon.as_deref() == Some(daemon) && !live.contains(&entry.id))
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
         let Some(store) = self.store() else {
             return;
         };
         let Some(mut entries) = store.read() else {
             return;
         };
-        let before = entries.len();
-        entries.retain(|entry| entry.daemon.as_deref() != Some(daemon) || live.contains(&entry.id));
-        if entries.len() != before {
+        let count = entries.len();
+        entries.retain(|entry| !gone.contains(&entry));
+        if entries.len() != count {
             store.write(&entries);
         }
     }
@@ -494,9 +519,10 @@ impl DispatcherLetters {
 
     /// Give each of `open` its letter, and bring the file in step. The file is
     /// locked from before it is read until after it is written, and what it
-    /// says of an open pane wins over memory. A line is removed only for a pane
-    /// closed here, and the letter of any other line on a daemon process this
-    /// TUI is on counts as taken: a dispatcher another TUI started, which this
+    /// says of an open pane wins over memory. A line is removed for a pane
+    /// closed here, by [`Self::reconcile`] and, oldest first, when the file
+    /// would pass `STORE_CAP` lines of others. The letter of any other line on
+    /// a daemon process this TUI has an open pane on counts as taken: a dispatcher another TUI started, which this
     /// one may not know yet, keeps its letter.
     fn assign(&mut self, open: &[&str]) {
         self.dirty = false;
@@ -521,8 +547,12 @@ impl DispatcherLetters {
                     .is_some_and(|letter| taken.insert(*letter))
             })
             .collect();
-        // Those remembered on this daemon process and not open here keep theirs.
-        let attached: HashSet<&String> = self.daemons.values().collect();
+        // Those remembered on a daemon process an open pane is on, and not open
+        // here, keep theirs.
+        let attached: HashSet<&String> = open
+            .iter()
+            .filter_map(|pane| self.daemons.get(*pane))
+            .collect();
         taken.extend(
             stored
                 .iter()
@@ -908,13 +938,67 @@ mod tests {
         first.names(&panes(&["1", "2"]));
 
         let mut next = dispatchers_at(&dir);
-        next.reconcile("d", &["1".to_string()].into_iter().collect());
+        let before = next.lines_on_file().unwrap();
+        next.reconcile(&before, "d", &["1".to_string()].into_iter().collect());
         assert_eq!(
             dispatcher_file(&dir),
             [
                 ("1".to_string(), 0, Some("other".to_string())),
                 ("1".to_string(), 0, Some("d".to_string()))
             ]
+        );
+        // The freed letter is given out next.
+        next.seen_on("1", "d");
+        next.seen_on("3", "d");
+        assert_eq!(
+            next.names(&panes(&["1", "3"])),
+            ["Dispatcher(A)", "Dispatcher(B)"]
+        );
+    }
+
+    /// A line another TUI saves after this one read the file, and before the
+    /// listing was applied, stays.
+    #[test]
+    fn a_line_written_after_the_early_read_stays_through_reconcile() {
+        let dir = state();
+        let mut first = dispatchers_at(&dir);
+        first.seen_on("1", "d");
+        first.seen_on("2", "d");
+        first.names(&panes(&["1", "2"]));
+
+        let mut next = dispatchers_at(&dir);
+        let before = next.lines_on_file().unwrap();
+        let mut other = dispatchers_at(&dir);
+        other.seen_on("1", "d");
+        other.seen_on("2", "d");
+        other.seen_on("3", "d");
+        other.names(&panes(&["1", "2", "3"]));
+        next.reconcile(&before, "d", &HashSet::new());
+        assert_eq!(
+            dispatcher_file(&dir),
+            [("3".to_string(), 2, Some("d".to_string()))]
+        );
+    }
+
+    /// A listing with no panes frees every stale letter of that daemon
+    /// process, so the next dispatcher takes `A`.
+    #[test]
+    fn an_empty_listing_frees_the_stale_letters_of_its_daemon_process() {
+        let dir = state();
+        let mut first = dispatchers_at(&dir);
+        first.seen_on("1", "d");
+        first.seen_on("2", "d");
+        first.names(&panes(&["1", "2"]));
+
+        let mut next = dispatchers_at(&dir);
+        let before = next.lines_on_file().unwrap();
+        next.reconcile(&before, "d", &HashSet::new());
+        assert!(dispatcher_file(&dir).is_empty());
+        next.seen_on("1", "d");
+        next.seen_on("2", "d");
+        assert_eq!(
+            next.names(&panes(&["1", "2"])),
+            ["Dispatcher(A)", "Dispatcher(B)"]
         );
     }
 
