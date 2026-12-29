@@ -76,15 +76,15 @@ Ask the user to confirm before triggering the workflow.
 ### Step 4: Trigger the workflow
 
 ```bash
-gh workflow run docs-publish.yml --ref main
+gh workflow run --repo prageethwarnakci/agent-worker-deck docs-publish.yml --ref main
 ```
 
 ### Step 5: Watch the run
 
 ```bash
 sleep 5
-RUN_ID=$(gh run list --workflow=docs-publish.yml --branch=main --limit 1 --json databaseId --jq '.[0].databaseId')
-gh run watch "$RUN_ID"
+RUN_ID=$(gh run list --repo prageethwarnakci/agent-worker-deck --workflow=docs-publish.yml --branch=main --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run watch --repo prageethwarnakci/agent-worker-deck "$RUN_ID"
 ```
 
 ### Step 6: Check the live site

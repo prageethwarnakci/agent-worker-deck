@@ -18,8 +18,9 @@
 # Env overrides:
 #   DAD_BIN         path to the dot-agent-deck binary
 #                   (default: $PWD/target/release/dot-agent-deck)
-#   DAD_SCREENSHOT  where to write the TUI capture-pane snapshot
-#                   (default: /tmp/dad-screenshot.txt)
+#   DAD_SCREENSHOT  where to copy the TUI capture-pane snapshot to
+#                   (default: none; it stays in a private directory that is
+#                   removed on exit, and its text is printed instead)
 set -euo pipefail
 
 BIN="${DAD_BIN:-$PWD/target/release/dot-agent-deck}"
@@ -32,7 +33,7 @@ fi
 SANDBOX="$(mktemp -d -t dad-driver-XXXXXXXX)"
 SESSION="dad-driver-$$"
 TMUX_SOCKET="$SANDBOX/tmux.sock"
-SCREENSHOT="${DAD_SCREENSHOT:-/tmp/dad-screenshot.txt}"
+SCREENSHOT="$SANDBOX/screenshot.txt"
 
 # A tmux server of our own. A session on an already running server gets that
 # server's environment instead of this script's, so the TUI would miss every
@@ -47,8 +48,11 @@ tm() {
 for var in $(env | sed -n 's/^\(DOT_AGENT_DECK_[A-Z0-9_]*\)=.*/\1/p'); do
   unset "$var"
 done
+for var in $(env | sed -n 's/^\(OTEL_[A-Z0-9_]*\)=.*/\1/p'); do
+  unset "$var"
+done
 unset CLAUDE_CONFIG_DIR CODEX_HOME OPENCODE_CONFIG_DIR PI_CODING_AGENT_DIR \
-  XDG_CONFIG_HOME XDG_DATA_HOME TMUX TMUX_PANE
+  XDG_CONFIG_HOME XDG_DATA_HOME TMUX TMUX_PANE BASH_ENV ENV ZDOTDIR
 
 # Every knob the binary reads to find sockets / locks / state / config.
 # Source of truth: src/config.rs + src/daemon.rs env-var lookups.
@@ -83,8 +87,22 @@ cli_smoke() {
   echo "   init + validate OK in sandbox project"
 }
 
+# Prints up (the daemon answered), down (the connection failed, so nothing
+# listens) or unknown (no answer within the status timeout, which does not show
+# that the daemon stopped).
+daemon_state() {
+  local err
+  if err="$("$BIN" daemon status 2>&1 >/dev/null)"; then
+    echo up
+  elif [[ "$err" == *"no response within"* ]]; then
+    echo unknown
+  else
+    echo down
+  fi
+}
+
 daemon_running() {
-  "$BIN" daemon status >/dev/null 2>&1
+  [[ "$(daemon_state)" == up ]]
 }
 
 # Wait up to 8 s for the text in $1 to show on screen.
@@ -101,7 +119,7 @@ wait_for_screen() {
 tui_smoke() {
   echo "== TUI smoke =="
   # 120×40 is wide enough for the default 3-column dashboard layout.
-  tm new-session -d -s "$SESSION" -x 120 -y 40 "$BIN"
+  tm new-session -d -s "$SESSION" -x 120 -y 40 env -u BASH_ENV -u ENV -u ZDOTDIR "$BIN"
 
   # The marker is the empty dashboard's own text. The bottom rows are no use:
   # on a fresh HOME with an agent CLI on PATH, the message about installed
@@ -113,7 +131,13 @@ tui_smoke() {
   fi
 
   tm capture-pane -t "$SESSION" -p > "$SCREENSHOT"
-  echo "   screenshot saved to $SCREENSHOT ($(wc -l < "$SCREENSHOT") lines)"
+  if [[ -n "${DAD_SCREENSHOT:-}" ]]; then
+    cp "$SCREENSHOT" "$DAD_SCREENSHOT"
+    echo "   screenshot saved to $DAD_SCREENSHOT ($(wc -l < "$SCREENSHOT") lines)"
+  else
+    echo "   screenshot ($(wc -l < "$SCREENSHOT") lines):"
+    cat "$SCREENSHOT"
+  fi
 
   if ! daemon_running; then
     echo "no daemon answers on the sandbox socket while the TUI is up" >&2
@@ -147,14 +171,20 @@ tui_smoke() {
 
   # Well inside the daemon's 30 s idle exit, so a daemon that was only
   # detached from is still up and fails here.
+  state=up
   for _ in 1 2 3 4 5; do
-    if ! daemon_running; then
+    state="$(daemon_state)"
+    if [[ "$state" == down ]]; then
       echo "   daemon stopped"
       return 0
     fi
     sleep 1
   done
-  echo "daemon still running after Stop" >&2
+  if [[ "$state" == unknown ]]; then
+    echo "daemon did not answer after Stop, so it is not confirmed stopped" >&2
+  else
+    echo "daemon still running after Stop" >&2
+  fi
   return 1
 }
 

@@ -16,7 +16,7 @@ A PRD is its GitHub issue: the body is the PRD (issue #1591) — see [`../prd-st
 
 1. **Fetch Issues**: Use GitHub CLI to get all open issues with PRD label
    ```bash
-   gh issue list --label PRD --state open --json number,title,url,labels,assignees,createdAt,updatedAt
+   gh issue list --repo prageethwarnakci/agent-worker-deck --label PRD --state open --json number,title,url,labels,assignees,createdAt,updatedAt
    ```
 
 2. **Format Results**: Present the issues in a clear, organized format showing:
