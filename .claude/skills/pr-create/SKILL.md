@@ -10,7 +10,7 @@ Owns one arc: **committed work on a branch â†’ a PR that is green, reviewed, and
 
 Out of scope on purpose:
 
-- **Merging.** Nothing here merges or arms auto-merge; it hands off. [CLAUDE.md rule 8](../../../CLAUDE.md): nobody merges their own unapproved PR, and agents never arm auto-merge. An approved PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by an agent whose task says to merge, or by a person.
+- **Merging.** Nothing here merges or arms auto-merge; it hands off. A dispatched unit never merges its own PR (the owner's decision of 2026-12-29), and agents never arm auto-merge ([CLAUDE.md rule 8](../../../CLAUDE.md)). A PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by the interactive session, or by a person, once rule 32 holds.
 - **Closing the issue.** `Closes #<n>` in the PR body does it on merge.
 - **Implementation.** If a finding needs a code change, make it; if it needs a decision you cannot make, say so on the thread.
 
@@ -71,7 +71,7 @@ Pass both themes of every image, and only the images of the clients that have th
 
 Then update the body with `gh pr edit <n> --body-file <file>`. When a later push changes what the screen shows, capture and upload again and replace the lines; a body showing an older state than the head is wrong.
 
-No maintainer review needs requesting: the approval a PR needs is the agent reviewer's (CLAUDE.md rule 8). Requesting the agent review, when your task asks for it, with `gh workflow run pr-review-batch.yml -f pr_number=<n> -f dry_run=false`, or again after a dismissal, comes **last**, after CI and the automated review have settled, you have pushed the fixes, and every finding is answered (step 4's two checks). `dismiss_stale_reviews_on_push` voids an approval when you push new commits (for `gh pr update-branch`, see [`merge-pr`](../merge-pr/SKILL.md#the-overlap-check-before-a-merge)), so asking early buys a guaranteed second round trip.
+No maintainer review needs requesting, and a unit requests no bot review: the `pr-review-batch.yml` workflow is disabled in this repository, and the `reviewer` and `auditor` passes are delegated by the interactive session once the unit has stopped at the PR (CLAUDE.md rule 8). Stop once CI and the automated review have settled, you have pushed the fixes, and every finding is answered (step 4's two checks). A push of new commits makes earlier review results stale (for `gh pr update-branch`, see [`merge-pr`](../merge-pr/SKILL.md#the-overlap-check-before-a-merge)), so push the fixes before you report.
 
 ## 3. Settle CI and the automated review
 
@@ -146,7 +146,7 @@ Push fixes **before** requesting review (step 2). Greptile does not re-review â€
 
 Run [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from this work, and finish what it sends back. Then report and stop: PR URL, check status, what you left out and which exception applies to each ("Fix what you found in this PR", above), each finding and what you did about it (with `unanswered-findings.sh`'s final `UNANSWERED_COUNT=` and the unresolved-thread count, both taken after the last `wait-reviews.sh`), each red you met and whether it was fixed or quarantined, and whether an automated review was obtained at all.
 
-When your task says to take the PR to merged, do it through [`/merge-pr`](../merge-pr/SKILL.md) once it is approved, never by arming auto-merge ("Out of scope", above); otherwise stop at the PR.
+A dispatched unit stops at the PR and reports its number, head SHA and CI state: it never merges. The interactive session takes the PR through [`/merge-pr`](../merge-pr/SKILL.md) once CLAUDE.md rule 32's conditions hold, never by arming auto-merge ("Out of scope", above).
 
 ## Reference
 

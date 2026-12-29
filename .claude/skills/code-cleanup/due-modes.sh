@@ -48,7 +48,8 @@ command -v gh >/dev/null || die "gh not found"
 tmp=$(mktemp) || die "mktemp failed"
 trap 'rm -f "$tmp"' EXIT
 
-repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || die "gh repo view failed"
+# The repository is named: a bare `gh repo view` answers with upstream's on a clone that has an `upstream` remote and no `gh repo set-default`.
+repo=$(gh repo view prageethwarnakci/agent-worker-deck --json nameWithOwner --jq .nameWithOwner) || die "gh repo view failed"
 since=$(jq -nr --argjson h "$window" '(now - $h * 3600) | floor | todate') || die "cannot compute the window start"
 gh pr list --repo "$repo" --label cleanup --state merged --search "merged:>=$since" --limit 200 \
   --json number,headRefName,mergedAt >"$tmp" || die "cannot list merged cleanup PRs"

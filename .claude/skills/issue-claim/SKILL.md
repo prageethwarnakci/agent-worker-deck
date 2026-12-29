@@ -20,15 +20,15 @@ This is where the claim on an issue is defined for every skill in this repo that
 
 ## Identity and the label
 
-Resolve identity at runtime and pass `--repo` on every call, as the calling skill's step 1 does:
+Resolve the runner's login at runtime, set the repository literally (`gh repo view` answers with upstream's repository on a clone that has an `upstream` remote and no `gh repo set-default`), and pass `--repo` on every call, as the calling skill's step 1 does:
 
 ```bash
 ME=$(gh api user --jq .login)
-OWNER=$(gh repo view --json owner --jq .owner.login)
-REPO=$(gh repo view --json name --jq .name)
+OWNER=prageethwarnakci
+REPO=agent-worker-deck
 ```
 
-The label was created on 2026-11-18 for issue #2381. If a fork or a new repository lacks it, create it once:
+Upstream created the label on 2026-11-18 for its issue #2381. If this repository lacks it, create it once:
 
 ```bash
 gh label list --repo "$OWNER/$REPO" --search in-progress --json name --jq '.[].name' | grep -qx in-progress \
@@ -147,7 +147,7 @@ gh pr view <pr> --repo "$OWNER/$REPO" --json headRefName --jq .headRefName \
   | sed -nE 's#^agent/dispatch-(issue|prd)-([0-9]+)(-.*)?$#\2#p'
 ```
 
-That reads the first number only, because a later one can be a date (`issue-<n>-<MMDD>`) rather than an issue; a second issue of a coupled pair comes from the unit's own task, when the unit is the one merging. For each issue found that still carries `in-progress`, open or closed, release it. **Release the issues the PR closed as well**: `/pr-create` claims an issue for each unrelated problem the PR fixes, and the branch name does not carry its number. List them with `gh pr view <pr> --repo "$OWNER/$REPO" --json closingIssuesReferences --jq '.closingIssuesReferences[].number'`, and release each that reads `CLOSED` and still carries `in-progress`. **When someone other than the unit merges** (`/land-prs`, a person), the branch may have stood for a pair: list the other open issues the PR's body names (`#<m>`) that still carry `in-progress`, and **report them as possibly this unit's claims rather than releasing them**, since a body names related issues that other units may be working too (Qodo on PR #2382). The dispatcher's rule releases them when the unit's report arrives. A branch named some other way yields no number, and its claims wait for the dispatcher's rule or the stale report. That includes `/prd-start`'s `feature/prd-<n>-…` on purpose: a PRD worked by hand spans several PRs, each merged with `Refs`, and its claim is meant to outlive each of them.
+That reads the first number only, because a later one can be a date (`issue-<n>-<MMDD>`) rather than an issue; a second issue of a coupled pair comes from the unit's own task, when the interactive session merges. For each issue found that still carries `in-progress`, open or closed, release it. **Release the issues the PR closed as well**: `/pr-create` claims an issue for each unrelated problem the PR fixes, and the branch name does not carry its number. List them with `gh pr view <pr> --repo "$OWNER/$REPO" --json closingIssuesReferences --jq '.closingIssuesReferences[].number'`, and release each that reads `CLOSED` and still carries `in-progress`. **When someone other than the unit merges** (`/land-prs`, a person), the branch may have stood for a pair: list the other open issues the PR's body names (`#<m>`) that still carry `in-progress`, and **report them as possibly this unit's claims rather than releasing them**, since a body names related issues that other units may be working too (Qodo on PR #2382). The dispatcher's rule releases them when the unit's report arrives. A branch named some other way yields no number, and its claims wait for the dispatcher's rule or the stale report. That includes `/prd-start`'s `feature/prd-<n>-…` on purpose: a PRD worked by hand spans several PRs, each merged with `Refs`, and its claim is meant to outlive each of them.
 
 ## What this does not do
 
