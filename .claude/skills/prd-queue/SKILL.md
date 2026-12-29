@@ -508,9 +508,9 @@ answered and resolved, request the agent review LAST (CLAUDE.md rule 8):
 `gh workflow run pr-review-batch.yml --repo prageethwarnakci/agent-worker-deck -f pr_number=<n> -f dry_run=false`.
 Watch that run and read `gh pr view <n> --json reviewDecision`; on
 CHANGES_REQUESTED fix, run the gates, push, reply and resolve, and request
-again, at most three rounds. Then STOP. Do not merge. Per CLAUDE.md rule 8
-nobody merges their own unapproved PR, and for an admin account that would
-succeed silently rather than fail. Do not arm auto-merge either (CLAUDE.md
+again, at most three rounds. Then STOP. Do not merge: the merge is decided
+after this unit has ended, through /merge-pr, and for an admin account a merge
+would succeed silently rather than fail. Do not arm auto-merge either (CLAUDE.md
 rule 8): it would merge the moment the approval lands, with nobody present to
 run the overlap check (.claude/skills/merge-pr/SKILL.md) or to watch main's CI
 run for the merge.
@@ -620,8 +620,7 @@ lifecycle, and it covers what /prd-full does not.
   merge, and do not delegate a merge, even when every condition holds.
   The merge is decided after this unit has ended, through /merge-pr
   (.claude/skills/merge-pr/SKILL.md), whose step 1 holds the PR to rule 32's
-  conditions and ask cases.
-  The merge happens after this unit has ended, so the PR must already carry
+  conditions and ask cases, so the PR must already carry
   what the merge should do — including your template's step-5 archival when
   this PR completes the PRD.
 
