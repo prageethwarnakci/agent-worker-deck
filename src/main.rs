@@ -4196,7 +4196,16 @@ fn init_logging_from_env() {
             match opened {
                 Ok(log_file) => Some(
                     tracing_subscriber::fmt::layer()
-                        .with_writer(log_file)
+                        .with_writer(dot_agent_deck::logging::RotatingLogWriter::new(
+                            log_path.clone(),
+                            // An explicit path is the user's own file: no rotation.
+                            if is_default {
+                                dot_agent_deck::logging::DECK_LOG_MAX_BYTES
+                            } else {
+                                u64::MAX
+                            },
+                            log_file,
+                        ))
                         .with_ansi(false)
                         .with_filter(dot_agent_deck::logging::env_filter_from_env()),
                 ),
@@ -4232,7 +4241,7 @@ fn open_deck_log_file(log_path: &std::path::Path) -> std::io::Result<std::fs::Fi
     match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .mode(0o600)
         .open(log_path)
     {
@@ -7788,6 +7797,34 @@ mod tests {
         assert_eq!(
             mode, 0o600,
             "expected the log file to be created owner-only (mode 0o600), got {mode:#o}"
+        );
+    }
+
+    /// Scenario: make a FIFO with no reader at the log path and call
+    /// `open_deck_log_file` on a thread, waiting at most 10 s. With `O_NONBLOCK`
+    /// the write-only open is refused at once; without it the open blocks for
+    /// ever, so the timeout turns that regression into a failure, not a hang.
+    #[test]
+    #[cfg(unix)]
+    fn open_deck_log_file_does_not_block_on_a_readerless_fifo() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("deck.log");
+        let c_path = std::ffi::CString::new(log_path.as_os_str().as_bytes()).expect("path");
+        // SAFETY: `c_path` is a valid NUL-terminated string for the call.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_deck_log_file(&log_path).is_err());
+        });
+        let refused = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("opening a FIFO must return, not block");
+        assert!(
+            refused,
+            "a write-only open of a reader-less FIFO is refused"
         );
     }
 
