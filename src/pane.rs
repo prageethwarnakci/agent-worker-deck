@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::cmp::Ordering;
 
 use thiserror::Error;
 
@@ -48,6 +49,29 @@ pub struct PaneInfo {
     pub title: String,
     pub is_focused: bool,
     pub command: Option<String>,
+}
+
+/// The order panes are listed and saved in: a pane whose id is a number comes
+/// first, by that number, then every other pane, by id.
+///
+/// The deck numbers the panes it starts itself (`2`, `10`). A pane it attaches
+/// to again after a reattach keeps the id the daemon holds for it, which can be
+/// a name (`desktop-aa-1`, `sched-orch-7-r0`). Names get a fixed order here so
+/// that the pane a restore focuses first, the order the panes are laid out in
+/// and the order a saved session lists its panes in do not depend on the
+/// iteration order of the map the ids were collected from. Two ids that read
+/// as the same number (`5` and `05`) are ordered by their text, so two
+/// different ids never compare equal.
+///
+/// `EmbeddedPaneController::pane_ids`, its `list_panes` and
+/// `SavedSession::snapshot` all sort with this one comparator.
+pub fn cmp_pane_ids(a: &str, b: &str) -> Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x.cmp(&y).then_with(|| a.cmp(b)),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
 }
 
 /// PRD #92 F4: per-pane result of a multi-pane close operation (a tab
@@ -749,6 +773,63 @@ pub trait PaneController: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cmp_pane_ids_orders_numbers_then_names_totally() {
+        let big = "18446744073709551616"; // u64::MAX + 1
+        // Same number, different text: the text breaks the tie, never Equal.
+        assert_eq!(cmp_pane_ids("05", "5"), Ordering::Less);
+        assert_eq!(cmp_pane_ids("5", "05"), Ordering::Greater);
+        assert_eq!(cmp_pane_ids("5", "5"), Ordering::Equal);
+        // u64 parsing accepts a leading `+`, so "+5" reads as the number 5:
+        // it sorts among the numbers, ahead of "05" and "5" by text.
+        assert_eq!(cmp_pane_ids("+5", "05"), Ordering::Less);
+        assert_eq!(cmp_pane_ids("+5", "6"), Ordering::Less);
+        assert_eq!(cmp_pane_ids("+5", "name"), Ordering::Less);
+        // An id above u64::MAX does not parse, so it is a name.
+        assert_eq!(cmp_pane_ids("18446744073709551615", big), Ordering::Less);
+        assert_eq!(cmp_pane_ids(big, "18446744073709551615"), Ordering::Greater);
+        // Every number sorts before every name; names sort by text.
+        assert_eq!(cmp_pane_ids("999", "a"), Ordering::Less);
+        assert_eq!(cmp_pane_ids("a", "0"), Ordering::Greater);
+        assert_eq!(
+            cmp_pane_ids("desktop-aa-1", "sched-orch-7-r0"),
+            Ordering::Less
+        );
+
+        // Any arrangement of the ids sorts to the same list.
+        let expected = [
+            "2",
+            "+5",
+            "05",
+            "5",
+            "10",
+            big,
+            "desktop-aa-1",
+            "sched-orch-7-r0",
+        ];
+        fn sorted(mut v: Vec<&str>) -> Vec<&str> {
+            v.sort_by(|a, b| cmp_pane_ids(a, b));
+            v
+        }
+        let base: Vec<&str> = vec![
+            "sched-orch-7-r0",
+            "5",
+            "desktop-aa-1",
+            "10",
+            "+5",
+            big,
+            "2",
+            "05",
+        ];
+        for k in 0..base.len() {
+            let mut rotated = base.clone();
+            rotated.rotate_left(k);
+            assert_eq!(sorted(rotated.clone()), expected, "rotation {k}");
+            rotated.reverse();
+            assert_eq!(sorted(rotated), expected, "reversed rotation {k}");
+        }
+    }
 
     // M2.11 fixup 6 — pin the typed `RenameOutcome::applied` constructor
     // semantics. These tests are what makes the constructor a meaningful
