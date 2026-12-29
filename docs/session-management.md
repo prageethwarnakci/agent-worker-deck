@@ -128,7 +128,7 @@ The desktop tile and the TUI card show `✉N queued` for messages awaiting ackno
 
 *This section is about the TUI. The desktop app's rows are described on [Desktop app → Dashboard](desktop/dashboard.md#rows-and-columns).*
 
-- **Title row**: the card number, the agent type, the display name, `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot, the status and the [inbox line](#message-delivery).
+- **Title row**: the card number, the agent type, the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot, the status and the [inbox line](#message-delivery).
 - **`Dir:`**: the working directory's basename.
 - **`Background:`**: [work left running after a turn](#work-left-running-after-a-turn).
 - **`Prmt:`**: the most recent prompt or prompts.

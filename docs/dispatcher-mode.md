@@ -24,6 +24,12 @@ Before you start: the project directory is a git repository with at least one co
 
 **Check:** ask it *"what can you dispatch here?"*; it runs `dot-agent-deck dispatch --list-targets` and lists `single` plus any orchestrations your project defines.
 
+### How a dispatcher's card reads
+
+A dispatcher's card reads `ClaudeCode · my-project · Dispatcher`. With two or more open they read `Dispatcher(A)`, `Dispatcher(B)` and so on (orchestrators are lettered separately), and each keeps its letter until you close it. Letters survive quitting and reopening the TUI, not a restart of the deck itself.
+
+A dispatcher another client starts shows its label after you [detach and reopen the TUI](session-management.md#resuming-sessions). A resumed dispatcher may get a different letter.
+
 ## Start a unit
 
 Tell the dispatcher what to start: *"Start work on the login timeout bug."* You can ask for several, such as *"keep three units running and stop at twenty in total"*. Each unit starts as a **single agent** or as an **orchestration** from the project's `.dot-agent-deck.toml`; the dispatcher asks you which for each unit (one answer can cover several), and does not ask when the project defines no orchestrations. It runs:
