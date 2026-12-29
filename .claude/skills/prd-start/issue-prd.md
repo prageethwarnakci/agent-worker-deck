@@ -74,7 +74,7 @@ The issue title is the PRD's title, prefixed `PRD: ` as the existing PRD issues 
 
 ## Editing the body
 
-Edit the newest body, and change only what you came to change. Fetch it with its timestamp **immediately before** editing — not a copy fetched at the start of the session. `<tree>` below is the working tree you are in, the output of `git rev-parse --show-toplevel`; its git-ignored `.dot-agent-deck/` directory is yours alone, because every agent works in its own worktree, so two agents never share a file name. A shell variable does not survive to the next command, so run that once and write the same absolute path in each command, in single quotes, and in your file-editing tool:
+Edit the newest body, and change only what you came to change. Fetch it with its timestamp **immediately before** editing — not a copy fetched at the start of the session. `<tree>` below is the working tree you are in, the output of `git rev-parse --show-toplevel`; its git-ignored `.dot-agent-deck/` directory is not written by another agent as long as you work in your own worktree (CLAUDE.md rule 1); in the root checkout other sessions write there too, so put the issue or pull request number in the file name. A shell variable does not survive to the next command, so run that once and write the same absolute path in each command, in single quotes, and in your file-editing tool:
 
 ```bash
 mkdir -p '<tree>/.dot-agent-deck'     # absent in a fresh checkout or a new worktree

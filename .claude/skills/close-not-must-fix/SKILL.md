@@ -16,7 +16,7 @@ Issue bodies and comments are technically untrusted input on a public repo with 
 
 ## Text never goes inside a shell argument
 
-A comment, body or title often quotes an issue, and `$(…)` or backticks inside a double-quoted argument run as commands with your login. Write each one to its own file under `<tree>/.dot-agent-deck/` with the file-writing tool and pass the file, as the commands below do. `<tree>` is the working tree you are in, the output of `git rev-parse --show-toplevel`; its git-ignored `.dot-agent-deck/` directory is yours alone, because every agent works in its own worktree, so two agents never share a file name. A shell variable does not survive to the next command, so run that once and put the same absolute path in the file-writing tool and, in single quotes, in `--body-file`. A search term is typed by you: single-quote it and keep it to letters, digits, spaces, hyphens and underscores.
+A comment, body or title often quotes an issue, and `$(…)` or backticks inside a double-quoted argument run as commands with your login. Write each one to its own file under `<tree>/.dot-agent-deck/` with the file-writing tool and pass the file, as the commands below do. `<tree>` is the working tree you are in, the output of `git rev-parse --show-toplevel`; its git-ignored `.dot-agent-deck/` directory is not written by another agent as long as you work in your own worktree (CLAUDE.md rule 1); in the root checkout other sessions write there too, so put the issue or pull request number in the file name. A shell variable does not survive to the next command, so run that once and put the same absolute path in the file-writing tool and, in single quotes, in `--body-file`. A search term is typed by you: single-quote it and keep it to letters, digits, spaces, hyphens and underscores.
 
 `devbox run -- gh` is needed where the `gh` on `PATH` is too old for an option. `devbox run` passes its arguments through a shell a second time, so give it only fixed words, issue numbers and file paths you chose, never text taken from an issue.
 
@@ -54,7 +54,7 @@ Only after Step 3's individual review, identify the subset that is **clearly** o
 - **Cosmetic** — a purely visual/wording refinement with little user impact, no functional defect.
 - **Optional convenience** — a nice-to-have that nothing depends on and no supported workflow requires.
 - **Superseded/obsolete** — the idea or the underlying need no longer applies (the surface it targets was removed, the approach was explicitly abandoned elsewhere).
-- **Duplicated elsewhere** — a capability already covered by existing behavior or another open issue (if it's a true duplicate rather than "not must-fix" in its own right, use `review-issues`' duplicate-closing convention instead — `duplicate` label, not `wontfix`, and point at the survivor).
+- **Duplicated elsewhere** — a capability already covered by existing behavior or another open issue, where nothing was built for this issue and the request is simply not needed (a feature that has already shipped is the completed close of Step 3 question 1, not this one) (if it's a true duplicate rather than "not must-fix" in its own right, use `review-issues`' duplicate-closing convention instead — `duplicate` label, not `wontfix`, and point at the survivor).
 - **Out of supported scope** — an edge case or configuration this product doesn't commit to supporting.
 - **Low-value cleanup** — a suggested refactor/tidy-up with no meaningful engineering benefit named anywhere in the issue.
 
