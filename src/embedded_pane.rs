@@ -40,11 +40,30 @@ pub struct HydrationListing {
 }
 
 /// Move `next` past a pane id the daemon already uses, so a pane made here
-/// cannot take it. The largest id leaves `next` as it is: `parsed + 1` would
-/// overflow.
+/// cannot take it. When `parsed + 1` would overflow (`parsed` is `u64::MAX`),
+/// `next` is left where it was: the pane keeps that id as an ordinary id, and
+/// [`next_free_id`] never hands out `u64::MAX` itself.
 fn bump_next_id_past(next: &mut u64, parsed: u64) {
-    if parsed >= *next {
-        *next = parsed.saturating_add(1);
+    match parsed.checked_add(1) {
+        Some(after) if parsed >= *next => *next = after,
+        _ => {}
+    }
+}
+
+/// The next id from the counter `next` that `taken` does not report as in use,
+/// advancing the counter past it. `None` when the counter has run out: it
+/// never returns `u64::MAX` and never returns an id twice or one in use.
+fn next_free_id(next: &mut u64, taken: impl Fn(&str) -> bool) -> Option<String> {
+    loop {
+        let current = *next;
+        if current == u64::MAX {
+            return None;
+        }
+        *next = current + 1;
+        let id = current.to_string();
+        if !taken(&id) {
+            return Some(id);
+        }
     }
 }
 
@@ -2152,11 +2171,15 @@ impl EmbeddedPaneController {
         self.write_raw_bytes(pane_id, seq.as_bytes())
     }
 
-    fn allocate_id(&self) -> String {
-        let mut id = self.next_id.lock().unwrap();
-        let current = *id;
-        *id = id.saturating_add(1);
-        current.to_string()
+    /// A pane id that no live pane and nothing in `also_taken` uses, or `None`
+    /// when the counter has run out of ids. Callers refuse the start (or skip
+    /// the pane) in that case instead of reusing an id.
+    fn allocate_id(&self, also_taken: &HashSet<String>) -> Option<String> {
+        let mut next = self.next_id.lock().unwrap();
+        let panes = self.panes.lock().unwrap();
+        next_free_id(&mut next, |id| {
+            panes.contains_key(id) || also_taken.contains(id)
+        })
     }
 
     /// Enqueue `payload` for the pane's I/O task to forward as one
@@ -2797,7 +2820,7 @@ impl EmbeddedPaneController {
                         let mut nxt = self.next_id.lock().unwrap();
                         bump_next_id_past(&mut nxt, parsed);
                     }
-                    id
+                    Some(id)
                 }
                 Some(id) => {
                     tracing::debug!(
@@ -2805,9 +2828,16 @@ impl EmbeddedPaneController {
                         pane_id_env_len = id.len(),
                         "hydrate_from_daemon: pane_id_env invalid or duplicate, falling back to allocate_id"
                     );
-                    self.allocate_id()
+                    self.allocate_id(&used_ids)
                 }
-                None => self.allocate_id(),
+                None => self.allocate_id(&used_ids),
+            };
+            let Some(pane_id) = pane_id else {
+                tracing::warn!(
+                    agent_id = %agent_id,
+                    "hydrate_from_daemon: no pane id left to allocate, skipping"
+                );
+                continue;
             };
             used_ids.insert(pane_id.clone());
             // M2.11: prefer the daemon-stored display_name when present,
@@ -5712,7 +5742,9 @@ impl PaneController for EmbeddedPaneController {
         // below fails, the ID is intentionally consumed (a gap in the
         // sequence is harmless and avoids racing concurrent `create_pane`
         // calls to revert the counter).
-        let pane_id = self.allocate_id();
+        let pane_id = self.allocate_id(&HashSet::new()).ok_or_else(|| {
+            PaneError::CommandFailed("no pane id left to allocate; restart the deck".to_string())
+        })?;
         // Single source of truth for the in-session label, local Pane.name,
         // and the daemon's StartAgent.display_name. `resolve_display_name`
         // applies trim + `is_valid_display_name` + shell fallback, so all
@@ -6284,14 +6316,68 @@ impl PaneController for EmbeddedPaneController {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn bump_next_id_past_does_not_overflow_on_the_largest_pane_id() {
+    fn bump_next_id_past_moves_past_the_largest_id_without_overflow() {
         let mut next = 1;
         super::bump_next_id_past(&mut next, 7);
         assert_eq!(next, 8);
         super::bump_next_id_past(&mut next, 3);
         assert_eq!(next, 8, "a smaller id moves nothing");
         super::bump_next_id_past(&mut next, u64::MAX);
-        assert_eq!(next, u64::MAX, "the largest id must not wrap or panic");
+        assert_eq!(next, 8, "the largest id must not move the counter");
+    }
+
+    #[test]
+    fn allocations_after_a_pane_with_the_largest_id_are_distinct_and_never_that_id() {
+        let max = u64::MAX.to_string();
+        let mut next = 1;
+        super::bump_next_id_past(&mut next, u64::MAX);
+        let mut taken = std::collections::HashSet::from([max.clone()]);
+        let a = super::next_free_id(&mut next, |id| taken.contains(id)).unwrap();
+        taken.insert(a.clone());
+        let b = super::next_free_id(&mut next, |id| taken.contains(id)).unwrap();
+        assert_ne!(a, b);
+        assert_ne!(a, max);
+        assert_ne!(b, max);
+    }
+
+    #[test]
+    fn a_pane_with_the_next_to_largest_id_does_not_make_allocations_repeat() {
+        let mut next = 1;
+        super::bump_next_id_past(&mut next, u64::MAX - 1);
+        assert_eq!(next, u64::MAX);
+        let taken = std::collections::HashSet::from([(u64::MAX - 1).to_string()]);
+        // The counter is used up: allocation fails instead of repeating an id.
+        assert_eq!(
+            super::next_free_id(&mut next, |id| taken.contains(id)),
+            None
+        );
+        assert_eq!(
+            super::next_free_id(&mut next, |id| taken.contains(id)),
+            None
+        );
+    }
+
+    #[test]
+    fn hydrating_a_record_with_the_largest_id_and_one_without_gives_different_ids() {
+        // Mirrors the hydration loop: the first record keeps its own id, the
+        // second (no pane id) is allocated against the ids already used.
+        let max = u64::MAX.to_string();
+        let mut next = 1;
+        let mut used = std::collections::HashSet::new();
+        super::bump_next_id_past(&mut next, u64::MAX);
+        used.insert(max.clone());
+        let second = super::next_free_id(&mut next, |id| used.contains(id)).unwrap();
+        assert_ne!(second, max);
+    }
+
+    #[test]
+    fn allocation_skips_an_id_that_is_already_in_use() {
+        let mut next = 1;
+        let taken = std::collections::HashSet::from(["1".to_string(), "2".to_string()]);
+        assert_eq!(
+            super::next_free_id(&mut next, |id| taken.contains(id)),
+            Some("3".to_string())
+        );
     }
 
     use spec::spec;
