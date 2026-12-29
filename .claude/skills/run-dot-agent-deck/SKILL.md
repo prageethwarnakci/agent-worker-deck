@@ -17,7 +17,7 @@ All paths are relative to the repo root.
 - Or it contends on your daemon's lock files and fails to start.
 - `hooks install` rewrites your shell rc files.
 
-The driver redirects every relevant env var (`DOT_AGENT_DECK_SOCKET`, `DOT_AGENT_DECK_ATTACH_SOCKET`, `DOT_AGENT_DECK_LOCK_DIR`, `DOT_AGENT_DECK_STATE_DIR`, `DOT_AGENT_DECK_CONFIG`, `DOT_AGENT_DECK_SESSION`, plus `HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`) into a fresh tempdir per run, so the smoke is hermetic. It also unsets inherited `DOT_AGENT_DECK_*` and agent config-home variables, and runs the TUI on a tmux server of its own: a session on an already running server would get that server's environment, not the sandbox's.
+The driver redirects every relevant env var (`DOT_AGENT_DECK_SOCKET`, `DOT_AGENT_DECK_ATTACH_SOCKET`, `DOT_AGENT_DECK_LOCK_DIR`, `DOT_AGENT_DECK_STATE_DIR`, `DOT_AGENT_DECK_CONFIG`, `DOT_AGENT_DECK_SESSION`, plus `HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`) into a fresh tempdir per run, so the smoke is hermetic. It also unsets inherited `DOT_AGENT_DECK_*`, `OTEL_*`, `BASH_ENV`, `ENV`, `ZDOTDIR` and agent config-home variables, and runs the TUI on a tmux server of its own: a session on an already running server would get that server's environment, not the sandbox's.
 
 ## Prerequisites
 
@@ -53,13 +53,13 @@ Created ./.dot-agent-deck.toml
 Config is valid.
    init + validate OK in sandbox project
 == TUI smoke ==
-   screenshot saved to /tmp/dad-screenshot.txt (40 lines)
+   screenshot (40 lines):
    TUI exited cleanly
    daemon stopped
 OK
 ```
 
-The screenshot lands at `/tmp/dad-screenshot.txt` (override with `DAD_SCREENSHOT=...`). A clean sandbox shows:
+The screenshot is taken in the run's own private directory, which the script removes on exit, and its text is printed; set `DAD_SCREENSHOT=<path>` to keep a copy. A clean sandbox shows:
 
 ```
                                    No active agents. Press Ctrl+n to create an agent.
@@ -106,5 +106,6 @@ Gate before commit with `cargo xtask affected-checks --run` ([CLAUDE.md](../../.
 | `TUI did not render within 8s` | The dashboard's first frame depends on the daemon coming up. Increase the timeout, or run `target/release/dot-agent-deck` under `RUST_LOG=debug` outside the driver to see what's stuck. |
 | `Ctrl+C did not open the quit dialog` or `TUI did not exit after choosing Stop` | Check the dumped `capture-pane`. |
 | `daemon still running after Stop` | The quit dialog's options or their order changed, or the daemon failed to shut down. |
-| `Address already in use` from socket bind | A previous driver run left a stale socket. `rm -rf $XDG_RUNTIME_DIR/dot-agent-deck` if you set `XDG_RUNTIME_DIR` yourself; the driver's own tempdir gets cleaned by `trap`. |
+| `Address already in use` from socket bind | Every driver run starts in a fresh sandbox, so the socket is not left over from an earlier driver run: something else is bound to the same socket path, or a daemon from this run is still alive. Stop that process by its own pid, and never remove anything under `$XDG_RUNTIME_DIR/dot-agent-deck` from an ordinary shell, which belongs to the real deck; the driver's tempdir is removed by its `trap`. |
+| `daemon did not answer after Stop, so it is not confirmed stopped` | The daemon gave no answer to `daemon status` after the Stop choice, which does not show that it exited. Check by hand whether the sandbox daemon is still running and stop it by its pid; the driver then still removes its tempdir. |
 | `hooks install` modified my shell rc files | You ran `dot-agent-deck hooks install` without sandboxing. Restore from git or undo manually. The driver never runs `hooks install`. |

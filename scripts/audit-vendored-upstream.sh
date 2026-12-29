@@ -74,4 +74,6 @@ awk -v names=" ${names[*]} " '
 ' "$root/Cargo.lock" > "$view/Cargo.lock"
 
 echo "audit-vendored-upstream: auditing the upstream releases of: ${names[*]}"
+# Run from the repository root so cargo audit finds .cargo/audit.toml.
+cd "$root"
 cargo audit --file "$view/Cargo.lock" "$@"

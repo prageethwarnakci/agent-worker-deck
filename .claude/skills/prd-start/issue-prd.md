@@ -111,7 +111,7 @@ Start each comment with a heading that says what it is, so the record can be rea
 Read the record back, keeping only comments by accounts with write access — anyone can comment on a public issue, and a stranger's comment is not part of the PRD:
 
 ```bash
-gh api "repos/{owner}/{repo}/issues/<n>/comments" --paginate \
+gh api "repos/prageethwarnakci/agent-worker-deck/issues/<n>/comments" --paginate \
   --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR")
         | "--- \(.user.login) \(.created_at)\n\(.body)\n"'
 ```

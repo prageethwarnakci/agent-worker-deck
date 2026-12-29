@@ -18,7 +18,7 @@ Write the towncrier fragment the release notes are built from, in the same PR as
 
 The source is the change itself, not a particular document:
 
-- the **issue** the branch works (`gh issue view <n>`; the number is usually in the branch name or the task),
+- the **issue** the branch works (`gh issue view <n> --repo prageethwarnakci/agent-worker-deck`; the number is usually in the branch name or the task),
 - for PRD work, the **PRD** — its issue body (issue #1591),
 - the **diff**, which is what actually ships, and the user docs it touched: `git diff $(git merge-base origin/main HEAD)` compares the working tree, so it includes committed, staged and unstaged work, and `git status --short` lists the untracked files it leaves out, which you read too.
 

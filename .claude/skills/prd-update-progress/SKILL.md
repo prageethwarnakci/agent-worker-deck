@@ -40,7 +40,7 @@ You are helping update an existing Product Requirements Document (PRD) based on 
 - If recent commits name only one PRD → Use that PRD
 - If multiple PRDs possible → Ask user to clarify
 
-**Then locate it:** `bash .claude/skills/prd-start/prd-source.sh [issue-id]`. `SOURCE=issue` → the PRD is the issue body (`gh issue view [issue-id]`), and its earlier progress is in the collaborator comments ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments"). `SOURCE=none` → there is no PRD to update: say why (`REASON=`) and stop.
+**Then locate it:** `bash .claude/skills/prd-start/prd-source.sh [issue-id]`. `SOURCE=issue` → the PRD is the issue body (`gh issue view [issue-id] --repo prageethwarnakci/agent-worker-deck`), and its earlier progress is in the collaborator comments ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments"). `SOURCE=none` → there is no PRD to update: say why (`REASON=`) and stop.
 
 ## Step 2: Context-First Progress Analysis
 
@@ -91,7 +91,7 @@ Identify different types of changes:
 ### **CRITICAL**: Systematic Checkbox Scanning
 **MUST perform this step to avoid missing requirements:**
 
-1. **Scan ALL unchecked items** in the PRD's body, fetched with `gh issue view [issue-id] --json body --jq .body`
+1. **Scan ALL unchecked items** in the PRD's body, fetched with `gh issue view [issue-id] --repo prageethwarnakci/agent-worker-deck --json body --jq .body`
 2. **Categorize each unchecked requirement** by type:
    - **Implementation** (code, features, technical tasks)
    - **Documentation** (guides, examples, cross-references)
