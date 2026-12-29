@@ -267,7 +267,8 @@ pub(crate) fn rotate_if_full(path: &Path, max: u64) {
 }
 
 /// Open for append without following a symlink, without blocking on a FIFO
-/// and owner-only. `deck.log` opens through this too.
+/// and owner-only. `deck.log` reopens through this after a rotation; its
+/// startup open is `open_deck_log_file` in `src/main.rs`, with the same flags.
 pub(crate) fn open_append(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).append(true);

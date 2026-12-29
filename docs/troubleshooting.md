@@ -23,7 +23,7 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck                  # default location
 DOT_AGENT_DECK_LOG=~/my-debug.log dot-agent-deck     # a path of your choosing
 ```
 
-`1` or an empty value writes `deck.log` in the deck's state directory, which only your user can read: `~/.local/state/dot-agent-deck/deck.log`, or under `$XDG_STATE_HOME` or `$DOT_AGENT_DECK_STATE_DIR` when one is set. Any other value is the file path, in a directory that must exist. The file is appended to. The default `deck.log` stops growing at 10 MiB: the next line moves it to `deck.log.1`, which keeps the one older file. If it cannot be opened, the command prints `Warning: failed to open log file <path>: <error>` and runs without logging.
+`1` or an empty value writes `deck.log` in the deck's state directory, which only your user can read: `~/.local/state/dot-agent-deck/deck.log`, or under `$XDG_STATE_HOME` or `$DOT_AGENT_DECK_STATE_DIR` when one is set. Any other value is the file path, in a directory that must exist. The file is appended to. The default `deck.log` is moved to `deck.log.1` once it reaches 10 MiB, which keeps one older file; a daemon started before you upgraded keeps writing without a limit until you restart it. If it cannot be opened, the command prints `Warning: failed to open log file <path>: <error>` and runs without logging.
 
 **The daemon is a separate process.** A daemon that `dot-agent-deck` starts inherits the variable; one already running keeps its own logging, so to log the daemon's side (hooks, spawning, delegation) restart it with the variable set ([Recycling the daemon](#recycling-the-daemon)):
 

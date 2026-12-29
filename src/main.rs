@@ -7800,6 +7800,34 @@ mod tests {
         );
     }
 
+    /// Scenario: make a FIFO with no reader at the log path and call
+    /// `open_deck_log_file` on a thread, waiting at most 10 s. With `O_NONBLOCK`
+    /// the write-only open is refused at once; without it the open blocks for
+    /// ever, so the timeout turns that regression into a failure, not a hang.
+    #[test]
+    #[cfg(unix)]
+    fn open_deck_log_file_does_not_block_on_a_readerless_fifo() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("deck.log");
+        let c_path = std::ffi::CString::new(log_path.as_os_str().as_bytes()).expect("path");
+        // SAFETY: `c_path` is a valid NUL-terminated string for the call.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_deck_log_file(&log_path).is_err());
+        });
+        let refused = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("opening a FIFO must return, not block");
+        assert!(
+            refused,
+            "a write-only open of a reader-less FIFO is refused"
+        );
+    }
+
     /// Issue #1383: `ack` exits 0 whatever happens, and says on stderr — never
     /// as a failure — when receipt could not be confirmed. Only an accepted ack
     /// whose id matched a message the deck holds prints "Acknowledged"; an unanswered

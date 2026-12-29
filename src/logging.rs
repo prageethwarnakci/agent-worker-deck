@@ -56,8 +56,8 @@ pub const DECK_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 /// The writer behind the default `deck.log`: appends to an already opened
 /// file and, once that file has reached `max` bytes, moves it to `<path>.1`
-/// (replacing the old one) and carries on in a fresh file, so the log holds at
-/// most about `2 * max` bytes. Rotation and the open flags (`O_NOFOLLOW`,
+/// (replacing the old one) and carries on in a fresh file, so one process
+/// leaves at most about `2 * max` bytes (each process rotates on its own). Rotation and the open flags (`O_NOFOLLOW`,
 /// `O_NONBLOCK`, mode `0600`) are `hook.log`'s own, from [`crate::hook_log`].
 pub struct RotatingLogWriter {
     path: PathBuf,
@@ -84,6 +84,9 @@ impl Write for &RotatingLogWriter {
         // The size is read from the open file, so another process that appends
         // to the same log (the TUI and the daemon share one) is counted.
         if file.metadata().is_ok_and(|m| m.len() >= self.max) {
+            // Two processes may both find the file full; the second rename can
+            // then replace the older file with a nearly empty one, which is
+            // accepted for a best-effort log (as in `hook_log`).
             crate::hook_log::rotate_if_full(&self.path, self.max);
             if let Ok(fresh) = crate::hook_log::open_append(&self.path) {
                 *file = fresh;
@@ -127,11 +130,15 @@ mod rotation_tests {
         );
         assert_eq!(std::fs::read(&path).expect("read"), b"next\n");
 
-        (&writer).write_all(b"0123456789").expect("refill");
+        // The file holds `next\n` (5 bytes). The writer rotates only when the
+        // file is already at or over the 16-byte limit before a write, so the
+        // refill must bring it to 16: 5 + 11 = 16 (`0123456789a` is 11 bytes).
+        // Then `more\n` finds it full and rotates.
+        (&writer).write_all(b"0123456789a").expect("refill");
         (&writer).write_all(b"more\n").expect("rotate again");
         assert_eq!(
             std::fs::read(&rotated).expect("read .1"),
-            b"next\n0123456789"
+            b"next\n0123456789a"
         );
         assert_eq!(std::fs::read(&path).expect("read"), b"more\n");
     }
