@@ -106,15 +106,24 @@ static INIT: Once = Once::new();
 
 /// The startup warning about the config file `[features]` is read from: there
 /// is none, the one found was skipped, it belongs to another user, or
-/// `DOT_AGENT_DECK_FEATURES_CONFIG` is ignored because it is not UTF-8.
+/// `DOT_AGENT_DECK_FEATURES_CONFIG` or `DOT_AGENT_DECK_EXPERIMENTAL` is ignored
+/// because it is not UTF-8.
 ///
-/// `None` otherwise, and with `DOT_AGENT_DECK_EXPERIMENTAL` set, since the file
-/// does not decide the value then. An override pointing nowhere is silent too:
-/// that is a different problem from nobody having written a config.
+/// `None` otherwise, and with `DOT_AGENT_DECK_EXPERIMENTAL` set to a value the
+/// deck reads, since the file does not decide the value then. An override
+/// pointing nowhere is silent too: that is a different problem from nobody
+/// having written a config.
 fn config_warning(path: &std::path::Path, project_dir: &std::path::Path) -> Option<String> {
-    if std::env::var_os(crate::config::EXPERIMENTAL_ENV).is_some() {
-        return None;
-    }
+    // `var`, not `var_os`, to agree with `config::resolve_features`: a value
+    // that is not UTF-8 is ignored there, so the file still decides.
+    let experimental_ignored = match std::env::var(crate::config::EXPERIMENTAL_ENV) {
+        Ok(_) => return None,
+        Err(std::env::VarError::NotUnicode(_)) => Some(format!(
+            "{} is not valid UTF-8 and is ignored",
+            crate::config::EXPERIMENTAL_ENV
+        )),
+        Err(std::env::VarError::NotPresent) => None,
+    };
     // These paths come from the launch directory or the environment and are
     // printed raw to the terminal, so escape control and bidi characters.
     let shown = |p: &std::path::Path| {
@@ -128,7 +137,7 @@ fn config_warning(path: &std::path::Path, project_dir: &std::path::Path) -> Opti
     });
     // `var`, not `var_os`, to agree with `config::features_config_path`.
     let ignored = match std::env::var(FEATURES_CONFIG_ENV) {
-        Ok(_) => return foreign,
+        Ok(_) => return join_warnings(experimental_ignored, foreign),
         Err(std::env::VarError::NotUnicode(_)) => Some(format!(
             "{FEATURES_CONFIG_ENV} is not valid UTF-8 and is ignored"
         )),
@@ -151,9 +160,14 @@ fn config_warning(path: &std::path::Path, project_dir: &std::path::Path) -> Opti
             shown(path),
         ))
     };
-    match (ignored, found) {
-        (Some(ignored), Some(found)) => Some(format!("{ignored}; {found}")),
-        (ignored, found) => ignored.or(found),
+    join_warnings(join_warnings(experimental_ignored, ignored), found)
+}
+
+/// Two optional warning parts as one, in order.
+fn join_warnings(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+        (first, second) => first.or(second),
     }
 }
 

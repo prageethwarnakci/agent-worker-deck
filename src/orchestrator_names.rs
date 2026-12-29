@@ -84,7 +84,7 @@ impl OrchestratorSeat {
 }
 
 /// One orchestration's line in the file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 struct Entry {
     id: String,
     letter: usize,
@@ -367,6 +367,7 @@ impl OrchestratorLetters {
             return;
         };
         let before = entries.len();
+        let gone: HashSet<Entry> = gone.into_iter().collect();
         entries.retain(|entry| !gone.contains(entry));
         if entries.len() != before {
             store.write(&entries);
@@ -442,7 +443,8 @@ impl DispatcherLetters {
 
     /// The lines on file now, to be taken before the daemon is asked what it
     /// runs and handed to [`Self::reconcile`], which removes only lines that
-    /// were among them. `None` when the file cannot be read.
+    /// were among them. `None` when the file cannot be read, and when there is
+    /// no state dir.
     pub(crate) fn lines_on_file(&self) -> Option<LinesOnFile> {
         self.store()?.read().map(LinesOnFile)
     }
@@ -457,7 +459,7 @@ impl DispatcherLetters {
     /// `before` was taken, by another TUI, stays, and so do the lines of other
     /// daemon processes.
     pub(crate) fn reconcile(&mut self, before: &LinesOnFile, daemon: &str, live: &HashSet<String>) {
-        let gone: Vec<&Entry> = before
+        let gone: HashSet<&Entry> = before
             .0
             .iter()
             .filter(|entry| entry.daemon.as_deref() == Some(daemon) && !live.contains(&entry.id))
@@ -472,7 +474,7 @@ impl DispatcherLetters {
             return;
         };
         let count = entries.len();
-        entries.retain(|entry| !gone.contains(&entry));
+        entries.retain(|entry| !gone.contains(entry));
         if entries.len() != count {
             store.write(&entries);
         }
@@ -520,10 +522,12 @@ impl DispatcherLetters {
     /// Give each of `open` its letter, and bring the file in step. The file is
     /// locked from before it is read until after it is written, and what it
     /// says of an open pane wins over memory. A line is removed for a pane
-    /// closed here, by [`Self::reconcile`] and, oldest first, when the file
-    /// would pass `STORE_CAP` lines of others. The letter of any other line on
-    /// a daemon process this TUI has an open pane on counts as taken: a dispatcher another TUI started, which this
-    /// one may not know yet, keeps its letter.
+    /// closed here (those in `gone`) and, oldest first, when the file would
+    /// pass `STORE_CAP` lines of others; [`Self::reconcile`] removes the lines
+    /// of panes closed while no TUI watched. The letter of any other line on a
+    /// daemon process this TUI has an open pane on counts as taken: a
+    /// dispatcher another TUI started, which this one may not know yet, keeps
+    /// its letter.
     fn assign(&mut self, open: &[&str]) {
         self.dirty = false;
         let store = self.store();
@@ -994,10 +998,10 @@ mod tests {
         let before = next.lines_on_file().unwrap();
         next.reconcile(&before, "d", &HashSet::new());
         assert!(dispatcher_file(&dir).is_empty());
-        next.seen_on("1", "d");
-        next.seen_on("2", "d");
+        next.seen_on("3", "d");
+        next.seen_on("4", "d");
         assert_eq!(
-            next.names(&panes(&["1", "2"])),
+            next.names(&panes(&["3", "4"])),
             ["Dispatcher(A)", "Dispatcher(B)"]
         );
     }

@@ -4627,6 +4627,25 @@ fn current_startup_hydration(
         .into_panes()
 }
 
+/// The daemon process and the pane ids that startup's saved dispatcher lines
+/// are reconciled against, from a committed listing: `listed` agents named,
+/// `hydrated` of them attached, `listed_on` the process that answered. `None`
+/// when the process is unnamed, and when the listing named agents but none
+/// attached, since what runs is then not known and another TUI's lines would
+/// be removed. An empty listing is the daemon saying it runs nothing, and is
+/// read against the listing's own process, not the event stream's.
+fn dispatcher_reconcile_target(
+    listed: usize,
+    hydrated: &[HydratedPane],
+    listed_on: &crate::daemon_client::Incarnation,
+) -> Option<(String, HashSet<String>)> {
+    if listed > 0 && hydrated.is_empty() {
+        return None;
+    }
+    let daemon = listed_on.as_deref()?.to_string();
+    Some((daemon, hydrated.iter().map(|h| h.pane_id.clone()).collect()))
+}
+
 /// What startup hydration's listing came to ([`commit_startup_hydration`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StartupListing {
@@ -21574,9 +21593,18 @@ pub fn run_tui(
             preferred_start_tab = first_orchestration_tab_index.unwrap_or(0);
             tab_manager.switch_to(preferred_start_tab);
         };
+        // What the committed listing said on its own: how many agents it named
+        // and the daemon process that answered it.
+        let listing_said =
+            std::cell::RefCell::new((0usize, crate::daemon_client::Incarnation::UNNAMED));
         let hydrated = commit_startup_hydration(
             &state,
-            || embedded.hydrate_from_daemon(),
+            || {
+                embedded.hydrate_listing_from_daemon().map(|found| {
+                    *listing_said.borrow_mut() = (found.listed, found.incarnation);
+                    found.panes
+                })
+            },
             |h| {
                 if pane
                     .pane_incarnation(&h.pane_id)
@@ -21593,28 +21621,21 @@ pub fn run_tui(
             .reconcile(|| embedded.live_orchestrations());
         let hydrated = hydrated.into_panes();
         // Issue #37: the saved dispatcher lines of the daemon process whose
-        // listing was committed stay only for the panes hydration attached to.
-        // That is narrower than the daemon's listing: a pane whose attach
-        // failed or timed out, one cut by the hydration cap and one given a
-        // new local id are not in it, so such a live dispatcher loses its saved
-        // line and may take another letter. The process is the first pane's,
-        // or, with no panes, the event stream's. Nothing is done for a listing
-        // that was dropped or failed: what runs is not known.
+        // listing was committed stay for the panes hydration attached to, and
+        // for the lines written after the early read of the file. That is
+        // narrower than the daemon's listing: a pane whose attach failed or
+        // timed out, one cut by the hydration cap and one given a new local id
+        // are not in it, so such a live dispatcher loses its saved line and
+        // may take another letter. The process is the one the listing itself
+        // named, and nothing is done unless the listing named panes that
+        // attached, or named none. Nothing is done for a listing that was
+        // dropped or failed: what runs is not known.
         if matches!(startup_listing, StartupListing::Committed)
             && let Some(lines) = &dispatcher_lines
         {
-            let daemon = hydrated
-                .first()
-                .and_then(|h| h.incarnation.as_deref().map(str::to_string))
-                .or_else(|| {
-                    state
-                        .blocking_read()
-                        .stream_incarnation
-                        .as_deref()
-                        .map(str::to_string)
-                });
-            if let Some(daemon) = daemon {
-                let live: HashSet<String> = hydrated.iter().map(|h| h.pane_id.clone()).collect();
+            let (listed, listed_on) = &*listing_said.borrow();
+            if let Some((daemon, live)) = dispatcher_reconcile_target(*listed, &hydrated, listed_on)
+            {
                 ui.dispatcher_letters.reconcile(lines, &daemon, &live);
             }
         }
@@ -32538,7 +32559,8 @@ fn render_session_card(
     // against. Passed in, never read here, so a card renders as a pure function
     // of its inputs — see `format_elapsed`.
     now: DateTime<Utc>,
-    // Issue #33: [`AppState::is_observing`] for this session.
+    // Issue #33: whether this session's card reads `Observing`, from
+    // [`SessionState::reads_observing`].
     observing: bool,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
@@ -40805,6 +40827,25 @@ mod tests {
             );
             assert!(rows >= 1, "the bar still occupies at least one row");
         }
+    }
+
+    #[test]
+    fn dispatcher_reconcile_target_follows_the_listing_not_the_event_stream() {
+        use crate::daemon_client::Incarnation;
+        let named = Incarnation::from(Some("d".to_string()));
+        // An empty listing: the daemon that answered runs nothing.
+        let (daemon, live) = dispatcher_reconcile_target(0, &[], &named).expect("empty, named");
+        assert_eq!(daemon, "d");
+        assert!(live.is_empty());
+        // An empty listing from a daemon that named no process: nothing is done.
+        assert!(dispatcher_reconcile_target(0, &[], &Incarnation::UNNAMED).is_none());
+        // Agents listed and none attached: what runs is not known.
+        assert!(dispatcher_reconcile_target(2, &[], &named).is_none());
+        // Some attached: those are the live ones, on the listing's process.
+        let panes = [hydrated("3", "a3", None, None)];
+        let (daemon, live) = dispatcher_reconcile_target(2, &panes, &named).expect("attached");
+        assert_eq!(daemon, "d");
+        assert_eq!(live, HashSet::from(["3".to_string()]));
     }
 
     // PRD #76 M2.12: pin the hydration partition's bucket semantics so

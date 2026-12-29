@@ -14381,6 +14381,13 @@ These entries cover the startup warning on stderr when no `.dot-agent-deck.toml`
 - **Does not assert:** the exact wording beyond the required substrings.
 - **Platform coverage:** mac+linux.
 
+##### features/startup-warning/006 — A non-UTF-8 `DOT_AGENT_DECK_EXPERIMENTAL` is reported as ignored and does not silence the missing-config warning.
+- **Layer:** L2 (thin real-binary subprocess spawn; no PTY drive). Same drive as `features/startup-warning/001`, with `DOT_AGENT_DECK_EXPERIMENTAL` set to the byte `0xff`.
+- **Agent:** none.
+- **Asserts:** stderr says the variable is not valid UTF-8 and is ignored, and still carries the missing-config warning.
+- **Does not assert:** the exact wording beyond the required substrings; a non-UTF-8 `DOT_AGENT_DECK_FEATURES_CONFIG` on this path (`features/status/008` covers `features status`).
+- **Platform coverage:** mac+linux.
+
 ### Fleet observation (PRD #742)
 
 #### fleet/observe

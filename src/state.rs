@@ -8876,12 +8876,15 @@ impl AppState {
         self.observing_agents = update.agent_ids.iter().cloned().collect();
     }
 
-    /// Issue #33: replace the observing agents with a listing's marks.
+    /// Issue #33: replace the observing agents with a listing's marks. Ids are
+    /// held to the same spelling and count as a broadcast's
+    /// ([`crate::observing::ObservingAgents::sanitized`]).
     pub fn take_observing(&mut self, records: &[crate::agent_pty::AgentRecord]) {
         self.observing_agents = records
             .iter()
-            .filter(|record| record.observing)
+            .filter(|record| record.observing && crate::agent_pty::is_valid_pane_id_env(&record.id))
             .map(|record| record.id.clone())
+            .take(crate::observing::MAX_OBSERVING_AGENTS)
             .collect();
     }
 
