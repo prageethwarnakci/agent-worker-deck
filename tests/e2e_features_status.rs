@@ -68,6 +68,18 @@ fn run_tui_startup_isolated(
     dir: &Path,
     extra_env: &[(&str, &str)],
 ) -> (std::process::Output, String) {
+    let os_env: Vec<(&str, &std::ffi::OsStr)> = extra_env
+        .iter()
+        .map(|(key, value)| (*key, std::ffi::OsStr::new(*value)))
+        .collect();
+    run_tui_startup_isolated_os(dir, &os_env)
+}
+
+/// [`run_tui_startup_isolated`] with values that need not be UTF-8.
+fn run_tui_startup_isolated_os(
+    dir: &Path,
+    extra_env: &[(&str, &std::ffi::OsStr)],
+) -> (std::process::Output, String) {
     let mut cmd = Command::new(bin());
     cmd.current_dir(dir);
     cmd.env_clear();
@@ -238,10 +250,10 @@ fn startup_warning_002_silent_when_config_present() {
 /// `DOT_AGENT_DECK_FEATURES_CONFIG` pointed at a path that does not exist,
 /// from an isolated tempdir with no `.dot-agent-deck.toml` anywhere in its
 /// own ancestry either. Stderr must carry NO missing-config warning —
-/// `missing_config_warning` deliberately treats an operator-supplied
-/// override pointing nowhere as a different problem from nobody having set
-/// one up, and stays silent whenever the override is set at all, regardless
-/// of whether its target exists.
+/// `config_warning` deliberately treats an operator-supplied override
+/// pointing nowhere as a different problem from nobody having set one up, and
+/// says nothing about a missing config whenever the override is set to a
+/// UTF-8 value, regardless of whether its target exists.
 #[spec("features/startup-warning/003")]
 #[test]
 fn startup_warning_003_silent_when_override_points_at_missing_file() {
@@ -464,5 +476,41 @@ fn startup_warning_005_reports_config_of_another_user() {
     assert!(
         stderr.contains("is owned by another user; experimental flags are read from it"),
         "expected the owner to be reported, got:\n{text}"
+    );
+}
+
+/// Scenario: Start the TUI from an empty tempdir with no `.dot-agent-deck.toml`
+/// anywhere above it and with `DOT_AGENT_DECK_EXPERIMENTAL` set to a value
+/// that is not UTF-8, which the deck ignores. Stderr must say the variable is
+/// ignored and must still carry the missing-config warning, since the file
+/// decides the value.
+#[spec("features/startup-warning/006")]
+#[test]
+fn startup_warning_006_non_utf8_experimental_does_not_silence_the_warning() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = common::race_safe_tempdir();
+
+    let (out, text) = run_tui_startup_isolated_os(
+        dir.path(),
+        &[(
+            "DOT_AGENT_DECK_EXPERIMENTAL",
+            std::ffi::OsStr::from_bytes(b"\xff"),
+        )],
+    );
+
+    assert!(
+        out.status.success(),
+        "the exit-after-handshake path should still exit 0, got {:?}\n{text}",
+        out.status.code()
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("DOT_AGENT_DECK_EXPERIMENTAL is not valid UTF-8 and is ignored"),
+        "expected the value to be reported as ignored, got:\n{text}"
+    );
+    assert!(
+        stderr.contains("experimental flags default to OFF"),
+        "expected the missing-config warning to stay, got:\n{text}"
     );
 }

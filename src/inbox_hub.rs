@@ -16,8 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-/// A held [`InboxHub`] state lock (rank R3, `crate::lock_rank`).
-/// The hub held.
+/// The [`InboxHub`] state lock (rank R3, `crate::lock_rank`), held.
 ///
 /// Issue #33: an open-job change made under it is announced once the lock is
 /// released, so the reader it wakes does not meet the lock held. Field order

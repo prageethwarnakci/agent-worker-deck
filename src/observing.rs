@@ -187,4 +187,24 @@ mod tests {
         state.take_observing(&[record(false)]);
         assert!(state.observing_agents.is_empty());
     }
+
+    /// The listing path holds ids to the same spelling and count as a broadcast.
+    #[test]
+    fn take_observing_keeps_only_valid_ids_up_to_the_cap() {
+        let marked = |id: &str| {
+            let mut record = record(true);
+            record.id = id.to_string();
+            record
+        };
+        let mut state = AppState::default();
+        state.take_observing(&[marked("a1"), marked("not valid!"), marked("")]);
+        assert_eq!(state.observing_agents.len(), 1);
+        assert!(state.observing_agents.contains("a1"));
+
+        let many: Vec<AgentRecord> = (0..MAX_OBSERVING_AGENTS + 10)
+            .map(|n| marked(&n.to_string()))
+            .collect();
+        state.take_observing(&many);
+        assert_eq!(state.observing_agents.len(), MAX_OBSERVING_AGENTS);
+    }
 }

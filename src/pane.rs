@@ -789,6 +789,9 @@ mod tests {
         // An id above u64::MAX does not parse, so it is a name.
         assert_eq!(cmp_pane_ids("18446744073709551615", big), Ordering::Less);
         assert_eq!(cmp_pane_ids(big, "18446744073709551615"), Ordering::Greater);
+        // Read as a name, the big id sorts after "-1"; read as a number it
+        // would sort before it, so this tells the two readings apart.
+        assert_eq!(cmp_pane_ids(big, "-1"), Ordering::Greater);
         // Every number sorts before every name; names sort by text.
         assert_eq!(cmp_pane_ids("999", "a"), Ordering::Less);
         assert_eq!(cmp_pane_ids("a", "0"), Ordering::Greater);
@@ -797,7 +800,7 @@ mod tests {
             Ordering::Less
         );
 
-        // Any arrangement of the ids sorts to the same list.
+        // Eight rotations of the ids, and each one reversed, sort to the same list.
         let expected = [
             "2",
             "+5",

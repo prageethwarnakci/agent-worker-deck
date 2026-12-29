@@ -24,6 +24,30 @@ use crate::terminal_modes::{
     ModeDirective, MouseEncoding, MouseModes, MouseProtocol, PrivateModeScanner,
 };
 
+/// What [`EmbeddedPaneController::hydrate_listing_from_daemon`] found: the
+/// panes that attached, and what the daemon's listing said on its own.
+#[derive(Debug, Clone)]
+pub struct HydrationListing {
+    /// The panes that attached, as [`EmbeddedPaneController::hydrate_from_daemon`]
+    /// returns them.
+    pub panes: Vec<HydratedPane>,
+    /// How many agents the listing named, before the hydration cap and before
+    /// any attach failed.
+    pub listed: usize,
+    /// The daemon process that answered the listing: unnamed from a daemon or
+    /// a controller that names none.
+    pub incarnation: Incarnation,
+}
+
+/// Move `next` past a pane id the daemon already uses, so a pane made here
+/// cannot take it. The largest id leaves `next` as it is: `parsed + 1` would
+/// overflow.
+fn bump_next_id_past(next: &mut u64, parsed: u64) {
+    if parsed >= *next {
+        *next = parsed.saturating_add(1);
+    }
+}
+
 /// Result of [`EmbeddedPaneController::hydrate_from_daemon`]. One entry per
 /// daemon-side agent that was successfully reconnected on TUI bootstrap; the
 /// caller uses the pair to register the pane with [`crate::state::AppState`]
@@ -2131,7 +2155,7 @@ impl EmbeddedPaneController {
     fn allocate_id(&self) -> String {
         let mut id = self.next_id.lock().unwrap();
         let current = *id;
-        *id += 1;
+        *id = id.saturating_add(1);
         current.to_string()
     }
 
@@ -2620,6 +2644,14 @@ impl EmbeddedPaneController {
     /// when the daemon has no recorded label — M2.11 added persistence,
     /// older daemons or unlabelled agents still come back as `None`).
     pub fn hydrate_from_daemon(&self) -> Option<Vec<HydratedPane>> {
+        self.hydrate_listing_from_daemon()
+            .map(|listing| listing.panes)
+    }
+
+    /// [`Self::hydrate_from_daemon`], with what the listing itself said: how
+    /// many agents it named and the daemon process that answered it, which a
+    /// caller needs when every attach failed and no pane carries the process.
+    pub fn hydrate_listing_from_daemon(&self) -> Option<HydrationListing> {
         let client = self.client.clone();
         let runtime = self.runtime.clone();
 
@@ -2657,6 +2689,7 @@ impl EmbeddedPaneController {
         // interactive workloads stay well under this — hitting the cap is
         // itself a signal worth logging.
         let mut records = records;
+        let listed = records.len();
         if records.len() > HYDRATE_MAX_PANES {
             tracing::debug!(
                 received = records.len(),
@@ -2762,9 +2795,7 @@ impl EmbeddedPaneController {
                     // hydrated one in the HashMap.
                     if let Ok(parsed) = id.parse::<u64>() {
                         let mut nxt = self.next_id.lock().unwrap();
-                        if parsed >= *nxt {
-                            *nxt = parsed + 1;
-                        }
+                        bump_next_id_past(&mut nxt, parsed);
                     }
                     id
                 }
@@ -2833,7 +2864,11 @@ impl EmbeddedPaneController {
                 authoring_kind: record.authoring_kind,
             });
         }
-        Some(hydrated)
+        Some(HydrationListing {
+            panes: hydrated,
+            listed,
+            incarnation: incarnation.unwrap_or_default(),
+        })
     }
 
     /// PRD #127 finding #2: wire a SINGLE daemon-side agent's pane on demand,
@@ -6248,6 +6283,17 @@ impl PaneController for EmbeddedPaneController {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bump_next_id_past_does_not_overflow_on_the_largest_pane_id() {
+        let mut next = 1;
+        super::bump_next_id_past(&mut next, 7);
+        assert_eq!(next, 8);
+        super::bump_next_id_past(&mut next, 3);
+        assert_eq!(next, 8, "a smaller id moves nothing");
+        super::bump_next_id_past(&mut next, u64::MAX);
+        assert_eq!(next, u64::MAX, "the largest id must not wrap or panic");
+    }
+
     use spec::spec;
 
     /// PR #2660 fix30 (fix28 audit S2, the controller's half): the rename a
