@@ -6358,11 +6358,11 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** the exit code or the `hook.log` line of the real hook (`hooks/bound/011`).
 - **Platform coverage:** mac+linux+windows.
 
-##### hooks/bound/011 — A status-only Claude Code hook whose stdin never closes ends with exit 0 at its stdin deadline and logs `outcome=stdin_timeout` (issue #874).
+##### hooks/bound/011 — A status-only Claude Code hook whose stdin sends nothing and never closes is dropped at its 2 s stdin deadline: exit 0 and `outcome=stdin_timeout` in `hook.log` (issue #874).
 - **Layer:** L2 subprocess (the built `dot-agent-deck hook --agent claude-code` run with the budget overrides; no PTY, no agent, no daemon).
 - **Agent:** none; the child's stdin is held open and nothing is written to it.
 - **Asserts:** exit code 0 (never 2) in under 2.5 s, with the test's own 20 s guard that kills a hung hook; a single `hook.log` line next to the `DOT_AGENT_DECK_LOG` path with `outcome=stdin_timeout`, `exit=0` and no command text.
-- **Does not assert:** the exact stdin deadline, or what a payload that arrives before the deadline does (`hooks/bound/014`).
+- **Does not assert:** the exact stdin deadline (the test shortens it, `STATUS_HOOK_STDIN_WAIT` is 2 s), or what a payload that arrives before the deadline does (`hooks/bound/014`).
 - **Platform coverage:** mac+linux.
 
 ##### hooks/bound/012 — A daemon that accepts the connection and never reads cannot hold a status-only hook; the hook exits 0 and logs `write_failed` (issue #874).
@@ -11276,7 +11276,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/connect/001 — Upgrade-and-connect choices render the attached daemon without repeated consent.
 - **Layer:** L2 (lane 1, real connect and remote TUI under portable-pty, SSH shell shim, real daemon).
 - **Agent:** three synthetic cat stand-ins in the live cases.
-- **Asserts:** y at Upgrade and connect installs; live restart question names all agents and roles; Enter connects to the old daemon with preserved live work and renders its upgrade-team tab with lead and coder cards; r connects to a different successor at the installed build and renders its empty dashboard; neither asks a second remote handshake question and the shared outcome is visible.
+- **Asserts:** y at Upgrade and connect installs; live restart question names all agents and roles; Enter connects to the old daemon with preserved live work and renders its upgrade-team tab with an `Orchestrator` card (the start role `lead`) and a `coder` card; r connects to a different successor at the installed build and renders its empty dashboard; neither asks a second remote handshake question and the shared outcome is visible.
 - **Does not assert:** private shared-function routing, independently compiled releases, SSH authentication, real-agent work or desktop UI.
 - **Platform coverage:** linux+mac.
 
@@ -14145,7 +14145,7 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 ##### scheduler/live/006 — A scheduled orchestration's panes are titled by role in an attached TUI, live and after a reattach (issue #222).
 - **Layer:** L2 (real TUI driven via PTY against a `daemon serve` it attaches to by socket; observed on the rendered vt100 grid). The daemon holds one schedule whose `working_dir` defines an orchestration `team` with an `orchestrator` and a `coder` role.
 - **Agent:** none — both roles run `cat`.
-- **Asserts:** after `RunNow`, selecting the `team · team-repo` tab shows `orchestrator` and `coder` and nothing titled `sched-…`; after quitting that TUI and attaching a new one to the same daemon, the same tab shows the same role titles.
+- **Asserts:** after `RunNow`, selecting the `team · team-repo` tab, then clicking its `Orchestrator` card (the start role `orchestrator`) and its `coder` card in turn, shows each role's pane titled by the role and nothing titled `sched-…`; after quitting that TUI and attaching a new one to the same daemon, the same tab shows the same role titles.
 - **Does not assert:** what the orchestrator was handed (`scheduler/spawn/002`); a real agent; the desktop's titles.
 - **Platform coverage:** mac+linux.
 

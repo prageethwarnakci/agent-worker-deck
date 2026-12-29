@@ -69,11 +69,14 @@ fn tools_present() -> bool {
 
 /// An offline `gh`: `gh api repos/{owner}/{repo}/issues/<n>` prints the file
 /// named by `PRD_STUB_ISSUE`, and every call is appended to `PRD_STUB_LOG` so a
-/// test can prove the issue was, or was not, consulted. With `PRD_STUB_HINT`
+/// test can prove the issue was, or was not, consulted, together with the
+/// `GH_REPO` the call ran under (empty when none), so a script that drops its
+/// `GH_REPO=` prefix and falls back to gh's default repository shows in the log.
+/// With `PRD_STUB_HINT`
 /// set, a successful call also prints that text on stderr, as gh 2.105.0 does
 /// when it detects an agent.
 const GH_STUB: &str = r#"#!/usr/bin/env bash
-echo "gh $*" >> "$PRD_STUB_LOG"
+echo "gh $* [GH_REPO=${GH_REPO:-}]" >> "$PRD_STUB_LOG"
 case "${1:-} ${2:-}" in
   "api repos/{owner}/{repo}/issues/"*)
     if [ -z "${PRD_STUB_ISSUE:-}" ]; then
@@ -192,6 +195,9 @@ impl Sandbox {
             .current_dir(&self.repo)
             .env("PATH", path)
             .env("PRD_STUB_LOG", &self.log)
+            // The script must set the repository itself; one inherited from
+            // the machine running the test must not stand in for that.
+            .env_remove("GH_REPO")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -345,8 +351,10 @@ fn prd_skills_005_a_stray_prd_file_does_not_shadow_the_issue() {
         "{text}"
     );
     assert!(
-        sb.calls().contains("gh api repos/{owner}/{repo}/issues/42"),
-        "the issue must be read even with a file in the checkout: {}",
+        sb.calls().contains(
+            "gh api repos/{owner}/{repo}/issues/42 [GH_REPO=prageethwarnakci/agent-worker-deck]"
+        ),
+        "the issue must be read, under this repository's GH_REPO, even with a file in the checkout: {}",
         sb.calls()
     );
 }

@@ -15,7 +15,8 @@
 //! 4. The other turned-off jobs keep their gate: `nix` and every job of the
 //!    docs site, stale and main-red workflows carry the upstream-only gate, and
 //!    `build-macos` stays off on pull requests.
-//! 5. The release repository (`src/repo_identity.rs`) is not upstream.
+//! 5. The release repository (`src/repo_identity.rs`) is this repository's own
+//!    slug, so upstream's and any other slug are refused.
 //! 6. Every workflow file is one already known here, so that a sync cannot add
 //!    or rename one unseen. A new file is added to `KNOWN_WORKFLOWS` once it
 //!    has been checked.
@@ -36,11 +37,11 @@ pub const NAME: &str = "fork-declined-items";
 
 pub const SUMMARY: &str = "What this repository removed or turned off stays that way: no \
      `.mcp.json`, Windows, desktop app, docs site, stale, main-red and `nix` jobs gated off, \
-     `build-macos` off on pull requests, a release repository that is not upstream, and no workflow \
+     `build-macos` off on pull requests, a release repository that is this repository's own, and no workflow \
      file this repository does not know. Workflows \
      disabled only in GitHub's settings are not visible to it.";
 
-const UPSTREAM_SLUG: &str = "vfarcic/dot-agent-deck";
+const OWN_SLUG: &str = "prageethwarnakci/agent-worker-deck";
 
 /// The `if:` condition that turns a job off here.
 const UPSTREAM_GATE: &str = "github.repository == 'vfarcic/dot-agent-deck'";
@@ -133,7 +134,7 @@ fn check_workflows(root: &Path, failures: &mut Vec<String>) {
         match docs {
             Ok(docs) => {
                 for doc in &docs {
-                    check_jobs(file, doc, failures);
+                    check_jobs(root, file, doc, failures);
                 }
             }
             Err(e) => failures.push(format!("cannot read {WORKFLOW_DIR}/{file}: {e}")),
@@ -141,17 +142,22 @@ fn check_workflows(root: &Path, failures: &mut Vec<String>) {
     }
 }
 
-fn check_jobs(file: &str, doc: &Yaml, failures: &mut Vec<String>) {
+fn check_jobs(root: &Path, file: &str, doc: &Yaml, failures: &mut Vec<String>) {
     let Some(jobs) = doc["jobs"].as_hash() else {
         return;
     };
     for (id, job) in jobs {
         let Some(id) = id.as_str() else { continue };
-        let condition = job["if"].as_str().unwrap_or_default();
+        // A bare `if: false` is a YAML boolean, not a string.
+        let condition = match &job["if"] {
+            Yaml::String(s) => s.as_str(),
+            Yaml::Boolean(false) => "false",
+            _ => "",
+        };
 
         let kind = if is_windows_job(id, job) {
             Some("Windows job")
-        } else if is_desktop_job(id, job) {
+        } else if is_desktop_job(root, id, job) {
             Some("desktop app job")
         } else if OFF_WORKFLOWS.contains(&file) || OFF_JOBS.contains(&(file, id)) {
             Some("turned-off job")
@@ -187,21 +193,71 @@ fn is_windows_job(id: &str, job: &Yaml) -> bool {
     names_windows(id)
         || any_string(&job["runs-on"], &names_windows)
         || any_string(&job["strategy"], &names_windows)
+        || runner_cannot_be_read(job)
+}
+
+/// A `runs-on` that a file does not settle, so it may reach Windows: an
+/// expression over inputs, variables, job outputs or `fromJSON`, or a matrix
+/// key whose matrix is itself an expression.
+fn runner_cannot_be_read(job: &Yaml) -> bool {
+    any_string(&job["runs-on"], &|s| {
+        let s = s.to_ascii_lowercase();
+        s.contains("${{")
+            && ([
+                "fromjson", "inputs.", "vars.", "needs.", "env.", "github.", "secrets.",
+            ]
+            .iter()
+            .any(|source| s.contains(source))
+                || (s.contains("matrix.")
+                    && any_string(&job["strategy"]["matrix"], &|m| m.contains("${{"))))
+    })
 }
 
 fn names_windows(s: &str) -> bool {
     s.to_ascii_lowercase().contains("windows")
 }
 
-fn is_desktop_job(id: &str, job: &Yaml) -> bool {
+/// What a command line or script that builds the desktop bundle contains.
+const DESKTOP_BUILD_MARKERS: &[&str] = &["tauri build", "tauri bundle", "bundle:app"];
+
+fn builds_desktop(line: &str) -> bool {
+    !line.trim_start().starts_with('#')
+        && DESKTOP_BUILD_MARKERS
+            .iter()
+            .any(|marker| line.contains(marker))
+}
+
+fn is_desktop_job(root: &Path, id: &str, job: &Yaml) -> bool {
     id.starts_with("desktop")
         || job["steps"].as_vec().is_some_and(|steps| {
-            steps
-                .iter()
-                .filter_map(|step| step["run"].as_str())
-                .flat_map(str::lines)
-                .any(|line| !line.trim_start().starts_with('#') && line.contains("tauri build"))
+            steps.iter().any(|step| {
+                step["uses"]
+                    .as_str()
+                    .is_some_and(|uses| uses.to_ascii_lowercase().contains("tauri-action"))
+                    || step["run"].as_str().is_some_and(|run| {
+                        run.lines().any(|line| {
+                            builds_desktop(line) || runs_desktop_build_script(root, line)
+                        })
+                    })
+            })
         })
+}
+
+/// Whether `line` runs a script of this checkout that itself builds the
+/// desktop bundle.
+fn runs_desktop_build_script(root: &Path, line: &str) -> bool {
+    if line.trim_start().starts_with('#') {
+        return false;
+    }
+    line.split_whitespace()
+        .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
+        .filter(|word| word.ends_with(".sh") && !word.contains("${{") && !word.starts_with('/'))
+        .filter_map(|word| {
+            let word = word.strip_prefix("./").unwrap_or(word);
+            let word = word.trim_start_matches("../");
+            std::fs::read_to_string(root.join(word)).ok()
+        })
+        .any(|script| script.lines().any(builds_desktop))
 }
 
 fn any_string(node: &Yaml, pred: &dyn Fn(&str) -> bool) -> bool {
@@ -219,6 +275,9 @@ fn any_string(node: &Yaml, pred: &dyn Fn(&str) -> bool) -> bool {
 /// GitHub reads a value with any text outside a single `${{ }}`, a trailing
 /// newline included, as a non-empty string, which is always true. So a value
 /// holding `${{` counts only when it is exactly one wrapper.
+///
+/// A term that is the constant `false`, bare, in parentheses or in `${{ }}`,
+/// turns the job off whatever `wanted` is.
 fn requires(condition: &str, wanted: &str) -> bool {
     let expr = if condition.contains("${{") {
         match condition
@@ -252,9 +311,27 @@ fn requires(condition: &str, wanted: &str) -> bool {
         }
     }
     terms.push(&expr[start..]);
-    terms
-        .iter()
-        .any(|term| term.split_whitespace().collect::<Vec<_>>().join(" ") == wanted)
+    terms.iter().any(|term| {
+        term.split_whitespace().collect::<Vec<_>>().join(" ") == wanted || is_constant_false(term)
+    })
+}
+
+/// `false`, `(false)`, `((false))` and `${{ false }}`, in any spacing.
+fn is_constant_false(term: &str) -> bool {
+    let mut term = term.trim();
+    loop {
+        let inner = term
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .or_else(|| {
+                term.strip_prefix("${{")
+                    .and_then(|rest| rest.strip_suffix("}}"))
+            });
+        match inner {
+            Some(inner) => term = inner.trim(),
+            None => return term == "false",
+        }
+    }
 }
 
 fn check_release_repository(root: &Path, failures: &mut Vec<String>) {
@@ -283,10 +360,10 @@ fn check_release_repository(root: &Path, failures: &mut Vec<String>) {
         .map(|(slug, _)| slug)
         .collect();
     match slugs.as_slice() {
-        [slug] if slug.eq_ignore_ascii_case(UPSTREAM_SLUG) => failures.push(format!(
-            "{SEAM} points the release repository at upstream ({slug}): {POINTER}"
+        [slug] if slug.eq_ignore_ascii_case(OWN_SLUG) => {}
+        [slug] => failures.push(format!(
+            "{SEAM} points the release repository at `{slug}`, not at `{OWN_SLUG}`: {POINTER}"
         )),
-        [_] => {}
         _ => failures.push(format!(
             "{SEAM}: expected one `derive_repo_identity!(\"<owner>/<repo>\")` line, found {}, so \
              the release repository is unchecked",
@@ -447,6 +524,102 @@ mod tests {
     }
 
     #[test]
+    fn a_runner_that_a_file_does_not_settle_counts_as_windows() {
+        for body in [
+            "    runs-on: ${{ fromJSON(needs.plan.outputs.runners) }}\n",
+            "    runs-on: ${{ inputs.runner }}\n",
+            "    runs-on: ${{ vars.RUNNER }}\n",
+            "    strategy:\n      matrix:\n        os: ${{ fromJSON(needs.plan.outputs.os) }}\n    runs-on: ${{ matrix.os }}\n",
+        ] {
+            assert_one_failure(&job("ci.yml", "portable", body), "Windows job");
+            let body = format!("{}{body}", gated());
+            assert_eq!(job("ci.yml", "portable", &body), Vec::<String>::new());
+        }
+        let listed = "    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n    runs-on: ${{ matrix.os }}\n";
+        assert!(job("ci.yml", "test", listed).is_empty());
+    }
+
+    #[test]
+    fn a_step_that_builds_the_desktop_bundle_indirectly_must_be_gated() {
+        let script = (
+            "scripts/bundle-desktop.sh",
+            "#!/bin/sh\n# not tauri build\npnpm tauri build --bundles app\n",
+        );
+        for (run, uses) in [
+            ("      - run: ./scripts/bundle-desktop.sh --release\n", true),
+            ("      - run: bash \"scripts/bundle-desktop.sh\"\n", true),
+            ("      - run: pnpm bundle:app\n", false),
+            ("      - run: cargo tauri bundle\n", false),
+            ("      - uses: tauri-apps/tauri-action@v0\n", false),
+        ] {
+            let jobs = |gate: &str| format!("jobs:\n  package:\n{gate}    steps:\n{run}");
+            let files = |gate: &str| {
+                let mut files = vec![(".github/workflows/release.yml", jobs(gate))];
+                if uses {
+                    files.push((script.0, script.1.to_string()));
+                }
+                let files: Vec<(&str, &str)> =
+                    files.iter().map(|(a, b)| (*a, b.as_str())).collect();
+                run_files(&files)
+            };
+            assert_one_failure(&files(""), "desktop app job");
+            assert_eq!(files(&gated()), Vec::<String>::new(), "{run}");
+        }
+        // A script that only mentions the build in a comment is not one.
+        let quiet = run_files(&[
+            (
+                ".github/workflows/ci.yml",
+                "jobs:\n  test:\n    steps:\n      - run: scripts/quiet.sh\n",
+            ),
+            ("scripts/quiet.sh", "# tauri build\nls\n"),
+        ]);
+        assert!(quiet.is_empty(), "got {quiet:?}");
+    }
+
+    fn run_files(files: &[(&str, &str)]) -> Vec<String> {
+        run(tree(files).path())
+    }
+
+    #[test]
+    fn a_constant_false_condition_reads_as_off() {
+        for condition in [
+            "false",
+            "(false)",
+            "((false))",
+            "${{ false }}",
+            "${{false}}",
+            "${{ (false) }}",
+            "false && github.event_name == 'push'",
+            "needs.changes.outputs.x == 'true' && (false)",
+        ] {
+            assert!(requires(condition, UPSTREAM_GATE), "{condition}");
+            assert!(requires(condition, NOT_ON_PULL_REQUEST), "{condition}");
+        }
+        for condition in [
+            "true",
+            "(true)",
+            "falsey",
+            "${{ !false }}",
+            "false || x",
+            "x || false",
+        ] {
+            assert!(!requires(condition, UPSTREAM_GATE), "{condition}");
+        }
+    }
+
+    #[test]
+    fn a_job_turned_off_by_if_false_passes() {
+        for condition in ["false", "(false)", "${{ false }}"] {
+            let body = format!("    if: {condition}\n    runs-on: windows-latest\n");
+            assert_eq!(job("ci.yml", "portable", &body), Vec::<String>::new());
+        }
+        let on = "    if: true\n    runs-on: windows-latest\n";
+        assert_one_failure(&job("ci.yml", "portable", on), "Windows job");
+        let macos = job("ci.yml", "build-macos", "    if: false\n");
+        assert!(macos.is_empty(), "got {macos:?}");
+    }
+
+    #[test]
     fn a_windows_matrix_entry_also_offers_removing_the_leg() {
         let matrixed = "    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    runs-on: ${{ matrix.os }}\n";
         assert_one_failure(
@@ -476,9 +649,12 @@ mod tests {
                 &format!("derive_repo_identity!(\"{slug}\");\n"),
             )
         };
-        assert!(seam("owner/agent-worker-deck").is_empty());
-        assert_one_failure(&seam(UPSTREAM_SLUG), "at upstream");
-        assert_one_failure(&seam("VFarcic/Dot-Agent-Deck"), "at upstream");
+        assert!(seam(OWN_SLUG).is_empty());
+        assert!(seam("PrageethWarnakCI/Agent-Worker-Deck").is_empty());
+        assert_one_failure(&seam("vfarcic/dot-agent-deck"), "not at");
+        assert_one_failure(&seam("VFarcic/Dot-Agent-Deck"), "not at");
+        assert_one_failure(&seam("someone-else/agent-worker-deck"), "not at");
+        assert_one_failure(&seam("owner/agent-worker-deck"), "not at");
     }
 
     #[test]

@@ -144,7 +144,7 @@ fn provenance_003_outside_status_events_cannot_drive_a_spawned_panes_card() {
     deck.wait_until_grid_then_hold(
         "outside running cannot change the card",
         Duration::from_millis(500),
-        |grid| grid.contains("Needs Input") && !grid.contains("Thinking"),
+        |grid| orchestrator_card_shows(grid, "Needs Input") && !grid.contains("Thinking"),
     );
 
     // Reading to EOF is an ingestion barrier: the absence below is checked
@@ -168,7 +168,7 @@ fn provenance_003_outside_status_events_cannot_drive_a_spawned_panes_card() {
     deck.wait_until_grid_then_hold(
         "forged SessionStart cannot retire or rename the card",
         Duration::from_millis(500),
-        |grid| grid.contains("Needs Input") && !grid.contains("FORGED-318"),
+        |grid| orchestrator_card_shows(grid, "Needs Input") && !grid.contains("FORGED-318"),
     );
     assert!(
         !sub.snapshot()
