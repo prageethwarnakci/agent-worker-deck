@@ -195,7 +195,7 @@ report is neither. Before fixing a red your change did not cause, check whether 
 fixes it (`gh pr list --search '<test name>'`); if one does, name that PR in your report and leave
 the red to it.
 If the only fix or quarantine for such a red lies in a file your mode does not own (a red test
-under tests/ met in code mode, say), do not make it in this PR, and do not merge this PR while that
+under tests/ met in code mode, say), do not make it in this PR, and do not report this PR as done while that
 red stands: report the red, your diagnosis and the file the remedy needs, so the dispatcher can
 start a unit that owns it. Say in your report that this is what you did.
 
@@ -326,7 +326,7 @@ No changelog fragment: no user-observable change (CLAUDE.md rule 19).
 ### 5. Finishing
 
 - **code**: stop at the PR once CI is green and report its number, head SHA and CI state. The unit does not delegate the review round and does not merge: the interactive session takes the PR through `/issue-queue`'s "Bug-fix units review, fix and merge their own PR", steps 1 to 5, with two adaptations. A cleanup PR closes no issue, so step 5 checks only that the PR reads `MERGED`. And its class re-check reads: if review shows the change alters behaviour, or would need a changelog fragment, a `.breaking.md` or a `PROTOCOL_VERSION` bump, back the change out of the PR or hold the PR for the user and say why. The merge goes through `/merge-pr` (`.claude/skills/merge-pr/SKILL.md`), whose step 1 holds the PR to CLAUDE.md rule 32's conditions and ask cases, whatever files it touches, and stops and reports when one applies; never `--auto` and never `--admin`. A `DENY_PATHS` file or a review-and-merge skill the PR changed is named in the report.
-- **tests**: stop at the PR like the other modes; the session reviews it and holds it for a person, and the unit does not merge or arm auto-merge even when the PR is approved.
+- **tests**: stop at the PR like the other modes; the session reviews it and holds it for a person, and the unit does not merge or arm auto-merge, whatever it is later told.
 - **instructions**: finishes as the code mode does, a PR that changes `CLAUDE.md` included. `CLAUDE.md` is on `DENY_PATHS`, but that does not decide the merge: `/merge-pr`'s step 1 does, as it does for every PR, so a change to what rule 32 asks about (one that widens what agents may do, or loosens an "always ask" case or a merge condition, for example) is held for the user with its reason in the report. The unit names `CLAUDE.md`, with any other sensitive file, in its report.
 
 ## Step 7: close the finished units
