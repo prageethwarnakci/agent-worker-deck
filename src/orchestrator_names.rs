@@ -112,6 +112,8 @@ pub(crate) struct OrchestratorLetters {
 struct Store {
     dir: TrustedDir,
     _lock: std::fs::File,
+    /// Whose letters these are, for a warning: `orchestrator` or `dispatcher`.
+    what: &'static str,
 }
 
 impl Store {
@@ -119,7 +121,16 @@ impl Store {
         crate::platform::fsperm::create_owner_only_dir(state_dir)?;
         let dir = TrustedDir::anchor(state_dir)?.child(folder, true)?;
         let lock = lock_named_within(&dir, STORE_LOCK, wait)?;
-        Ok(Self { dir, _lock: lock })
+        let what = if folder == DISPATCHER_STORE_DIR {
+            "dispatcher"
+        } else {
+            "orchestrator"
+        };
+        Ok(Self {
+            dir,
+            _lock: lock,
+            what,
+        })
     }
 
     /// The entries on file, none when there is no file yet. `None` when the
@@ -137,14 +148,14 @@ impl Store {
         let written = serde_json::to_string(entries)
             .map_err(io::Error::other)
             .and_then(|text| write_replacing(&self.dir, STORE_FILE, &text));
-        written.inspect_err(warn).is_ok()
+        written.inspect_err(|error| warn(self.what, error)).is_ok()
     }
 }
 
 /// A failure to keep the letters is logged and otherwise ignored: they still
 /// hold while this TUI runs.
-fn warn(error: &io::Error) {
-    tracing::warn!(%error, "could not keep the orchestrator letters");
+fn warn(what: &str, error: &io::Error) {
+    tracing::warn!(%error, "could not keep the {what} letters");
 }
 
 /// Orchestrator letters, in memory.
@@ -178,7 +189,7 @@ impl OrchestratorLetters {
 
     fn store(&self) -> Option<Store> {
         Store::open(self.state_dir.as_deref()?, STORE_DIR, self.lock_wait)
-            .inspect_err(warn)
+            .inspect_err(|error| warn("orchestrator", error))
             .ok()
     }
 
@@ -400,7 +411,7 @@ impl DispatcherLetters {
             DISPATCHER_STORE_DIR,
             self.lock_wait,
         )
-        .inspect_err(warn)
+        .inspect_err(|error| warn("dispatcher", error))
         .ok()
     }
 
@@ -424,6 +435,24 @@ impl DispatcherLetters {
         }
     }
 
+    /// The daemon's full listing at attach: `live` are the panes it has, on the
+    /// daemon process `daemon`. A line of that process for a pane not among
+    /// them was closed while no TUI watched, so it is removed. The lines of
+    /// other daemon processes stay.
+    pub(crate) fn reconcile(&mut self, daemon: &str, live: &HashSet<String>) {
+        let Some(store) = self.store() else {
+            return;
+        };
+        let Some(mut entries) = store.read() else {
+            return;
+        };
+        let before = entries.len();
+        entries.retain(|entry| entry.daemon.as_deref() != Some(daemon) || live.contains(&entry.id));
+        if entries.len() != before {
+            store.write(&entries);
+        }
+    }
+
     /// The label of each pane in `open`, in `open`'s order: `Dispatcher`, or
     /// `Dispatcher(B)` with two or more open. A pane that holds a letter keeps
     /// it while it is among those open; a new one takes the lowest letter no
@@ -443,12 +472,10 @@ impl DispatcherLetters {
             .collect();
         for pane in &closed {
             self.held.remove(pane);
-            if let Some(daemon) = self.daemons.get(pane) {
-                self.gone.push((pane.clone(), daemon.clone()));
+            if let Some(daemon) = self.daemons.remove(pane) {
+                self.gone.push((pane.clone(), daemon));
             }
         }
-        self.daemons
-            .retain(|pane, _| unique.contains(&pane.as_str()));
         if !closed.is_empty()
             || self.dirty
             || unique.iter().any(|pane| !self.held.contains_key(*pane))
@@ -467,7 +494,10 @@ impl DispatcherLetters {
 
     /// Give each of `open` its letter, and bring the file in step. The file is
     /// locked from before it is read until after it is written, and what it
-    /// says of an open pane wins over memory, so TUIs sharing it agree.
+    /// says of an open pane wins over memory. A line is removed only for a pane
+    /// closed here, and the letter of any other line on a daemon process this
+    /// TUI is on counts as taken: a dispatcher another TUI started, which this
+    /// one may not know yet, keeps its letter.
     fn assign(&mut self, open: &[&str]) {
         self.dirty = false;
         let store = self.store();
@@ -491,6 +521,21 @@ impl DispatcherLetters {
                     .is_some_and(|letter| taken.insert(*letter))
             })
             .collect();
+        // Those remembered on this daemon process and not open here keep theirs.
+        let attached: HashSet<&String> = self.daemons.values().collect();
+        taken.extend(
+            stored
+                .iter()
+                .flatten()
+                .filter(|entry| {
+                    !open.contains(&entry.id.as_str())
+                        && entry.daemon.as_ref().is_some_and(|d| attached.contains(d))
+                        && !self.gone.iter().any(|(pane, daemon)| {
+                            *pane == entry.id && Some(daemon) == entry.daemon.as_ref()
+                        })
+                })
+                .map(|entry| entry.letter),
+        );
         for pane in unlettered {
             let free = (0..).find(|free| !taken.contains(free)).unwrap_or(0);
             taken.insert(free);
@@ -514,19 +559,16 @@ impl DispatcherLetters {
                 })
             })
             .collect();
-        // Every line of a daemon process this TUI has dispatchers on is one of
-        // those open now; the lines of other daemon processes stay, oldest
-        // first, up to the cap.
-        let attached: HashSet<&String> = self.daemons.values().collect();
+        // Every line stays, oldest first, up to the cap, but those of a pane
+        // closed here and the ones this TUI writes afresh.
         let mut entries: Vec<Entry> = stored
             .clone()
             .unwrap_or_default()
             .into_iter()
             .filter(|entry| {
-                !entry
-                    .daemon
-                    .as_ref()
-                    .is_some_and(|daemon| attached.contains(daemon))
+                !mine
+                    .iter()
+                    .any(|new| new.id == entry.id && new.daemon == entry.daemon)
                     && !self.gone.iter().any(|(pane, daemon)| {
                         *pane == entry.id && Some(daemon) == entry.daemon.as_ref()
                     })
@@ -787,6 +829,92 @@ mod tests {
         assert_eq!(
             restarted.names(&panes(&["2", "3", "4"])),
             ["Dispatcher(B)", "Dispatcher(C)", "Dispatcher(A)"]
+        );
+        let d = || Some("d".to_string());
+        assert_eq!(
+            dispatcher_file(&dir),
+            [
+                ("2".to_string(), 1, d()),
+                ("3".to_string(), 2, d()),
+                ("4".to_string(), 0, d())
+            ],
+            "the fourth pane is saved too"
+        );
+    }
+
+    /// Two TUIs on one daemon process: Y opens pane 3 as C; X, which does not
+    /// know pane 3, opens pane 4. X takes neither C nor pane 3's line, and
+    /// after Y restarts pane 3 still reads C.
+    #[test]
+    fn a_tui_that_does_not_know_a_dispatcher_leaves_its_letter() {
+        let dir = state();
+        let mut x = dispatchers_at(&dir);
+        let mut y = dispatchers_at(&dir);
+        for tui in [&mut x, &mut y] {
+            tui.seen_on("1", "d");
+            tui.seen_on("2", "d");
+            tui.names(&panes(&["1", "2"]));
+        }
+        y.seen_on("3", "d");
+        assert_eq!(
+            y.names(&panes(&["1", "2", "3"])),
+            ["Dispatcher(A)", "Dispatcher(B)", "Dispatcher(C)"]
+        );
+
+        x.seen_on("4", "d");
+        assert_eq!(
+            x.names(&panes(&["1", "2", "4"])),
+            ["Dispatcher(A)", "Dispatcher(B)", "Dispatcher(D)"]
+        );
+        let d = || Some("d".to_string());
+        assert_eq!(
+            dispatcher_file(&dir),
+            [
+                ("3".to_string(), 2, d()),
+                ("1".to_string(), 0, d()),
+                ("2".to_string(), 1, d()),
+                ("4".to_string(), 3, d())
+            ],
+            "pane 3's line is still there"
+        );
+
+        let mut restarted = dispatchers_at(&dir);
+        for pane in ["1", "2", "3", "4"] {
+            restarted.seen_on(pane, "d");
+        }
+        assert_eq!(
+            restarted.names(&panes(&["1", "2", "3", "4"])),
+            [
+                "Dispatcher(A)",
+                "Dispatcher(B)",
+                "Dispatcher(C)",
+                "Dispatcher(D)"
+            ]
+        );
+    }
+
+    /// A pane the daemon's listing at attach no longer has was closed while no
+    /// TUI watched: its line goes and its letter is free. Another daemon
+    /// process's lines stay.
+    #[test]
+    fn a_listing_at_attach_frees_the_letters_of_panes_that_are_gone() {
+        let dir = state();
+        let mut elsewhere = dispatchers_at(&dir);
+        elsewhere.seen_on("1", "other");
+        elsewhere.names(&panes(&["1"]));
+        let mut first = dispatchers_at(&dir);
+        first.seen_on("1", "d");
+        first.seen_on("2", "d");
+        first.names(&panes(&["1", "2"]));
+
+        let mut next = dispatchers_at(&dir);
+        next.reconcile("d", &["1".to_string()].into_iter().collect());
+        assert_eq!(
+            dispatcher_file(&dir),
+            [
+                ("1".to_string(), 0, Some("other".to_string())),
+                ("1".to_string(), 0, Some("d".to_string()))
+            ]
         );
     }
 

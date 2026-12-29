@@ -2366,7 +2366,8 @@ struct UiState {
     /// The letter each open orchestrator holds, for its card's title.
     orchestrator_letters: OrchestratorLetters,
     /// Issue #37: the letter each open dispatcher holds, for its card's
-    /// label. A pool of its own, kept in memory only and keyed by pane id.
+    /// label. A pool of its own, saved so that it survives quitting the
+    /// terminal UI, and keyed by pane id plus daemon process.
     dispatcher_letters: DispatcherLetters,
     /// The open orchestration tabs, in tab order. The main loop takes them
     /// from the [`TabManager`] before each frame.
@@ -21588,6 +21589,15 @@ pub fn run_tui(
         ui.orchestrator_letters
             .reconcile(|| embedded.live_orchestrations());
         let hydrated = hydrated.into_panes();
+        // Issue #37: the panes the daemon lists now are the ones whose saved
+        // dispatcher letters stay.
+        if let Some(daemon) = hydrated
+            .first()
+            .and_then(|h| h.incarnation.as_deref().map(str::to_string))
+        {
+            let live: HashSet<String> = hydrated.iter().map(|h| h.pane_id.clone()).collect();
+            ui.dispatcher_letters.reconcile(&daemon, &live);
+        }
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         hydrated_panes = hydrated;
         // Let startup-recovery tests change the subscriber's process after

@@ -26,9 +26,9 @@ Before you start: the project directory is a git repository with at least one co
 
 ### How a dispatcher's card reads
 
-In the TUI, a dispatcher's card reads `ClaudeCode · my-project · Dispatcher`, so you can tell it from the agents beside it. With two or more open the labels are `Dispatcher(A)`, `Dispatcher(B)` and so on (orchestrators are lettered separately), each keeping its letter until its pane closes, and a lone dispatcher reads plain `Dispatcher`. The letters also keep their place when you quit and reopen the TUI while the dispatchers keep running: if three are open as `(A)`, `(B)` and `(C)` and you close the first, the others still read `(B)` and `(C)` after you reopen the TUI, and the next dispatcher you open takes `(A)`. A narrow card gives up the agent type first, then the end of the name (its first three columns stay), then the word `Dispatcher`, so the name and the letter stay longest.
+A dispatcher's card reads `ClaudeCode · my-project · Dispatcher`. With two or more open they read `Dispatcher(A)`, `Dispatcher(B)` and so on (orchestrators are lettered separately), and each keeps its letter until you close it. Letters survive quitting and reopening the TUI, not a restart of the deck itself.
 
-A dispatcher that another client starts while your TUI is open gets its label the next time you [detach and reopen the TUI](session-management.md#resuming-sessions). A dispatcher whose conversation is resumed keeps its label, but a plain agent that your saved workspace starts in its place does not read `Dispatcher`.
+A dispatcher another client starts shows its label after you [detach and reopen the TUI](session-management.md#resuming-sessions). A resumed dispatcher may get a different letter.
 
 ## Start a unit
 

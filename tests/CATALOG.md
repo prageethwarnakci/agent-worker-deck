@@ -10265,7 +10265,7 @@ without depending on the config struct API.
 ##### dispatch/card-label/012 — Dispatcher letters keep their place when the real TUI is closed and reopened.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_label_012_letters_survive_closing_and_reopening_the_tui`).
 - **Agent:** none; shell stand-ins, three started over the attach socket and a fourth opened from the TUI's own form.
-- **Asserts:** three dispatchers read `(A)`, `(B)` and `(C)` (in some order); one holding a letter other than the last is stopped from outside and the TUI is closed and reopened on the same running daemon: the other two read the same letters, and a dispatcher opened from the form takes the freed letter.
+- **Asserts:** three dispatchers read `(A)`, `(B)` and `(C)` (in some order); the TUI is closed, then the dispatcher holding `A` is stopped from outside, and the TUI is opened again on the same running daemon: the other two read the letters they held, and a dispatcher opened from the form takes the freed `(A)`.
 - **Does not assert:** which dispatcher takes which letter first, or a daemon restart.
 - **Platform coverage:** mac+linux.
 
