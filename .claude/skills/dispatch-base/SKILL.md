@@ -20,7 +20,7 @@ This is where the base step for **every** dispatch in this repo is defined: an a
 
 **Once before the first dispatch of a batch, never between two.** A batch is every unit dispatched for one request: one ad-hoc ask, or one queue run. Updating mid-batch splits it across two bases, and the units already started keep the old one. A later, separate request is a new batch and runs this again.
 
-A dispatching skill may say otherwise for its own flow. `/issue-queue` re-runs it before every dispatch when its non-feature units merge their own PRs, because there the loop itself moves `main` between dispatches; that exception, and why, is in its step 0.
+A dispatching skill may say otherwise for its own flow. `/issue-queue` re-runs it before every dispatch when the interactive session merges the units' PRs as they report, because there the loop itself moves `main` between dispatches; that exception, and why, is in its step 0.
 
 **An ad-hoc task and its report follow `/issue-queue` on problems the unit finds**: the task never tells the unit to file a follow-up (its step 8), and `merge-pr`'s check runs before you offer the PR for a merge (its step 9).
 

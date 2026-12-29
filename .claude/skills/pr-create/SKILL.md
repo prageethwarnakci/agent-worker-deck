@@ -10,7 +10,7 @@ Owns one arc: **committed work on a branch â†’ a PR that is green, reviewed, and
 
 Out of scope on purpose:
 
-- **Merging.** Nothing here merges or arms auto-merge; it hands off. [CLAUDE.md rule 8](../../../CLAUDE.md): nobody merges their own unapproved PR, and agents never arm auto-merge. An approved PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by an agent whose task says to merge, or by a person.
+- **Merging.** Nothing here merges or arms auto-merge; it hands off. [CLAUDE.md rule 8](../../../CLAUDE.md): nobody merges their own unapproved PR, and agents never arm auto-merge. An approved PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by the interactive session, or by a person; a dispatched unit never merges.
 - **Closing the issue.** `Closes #<n>` in the PR body does it on merge.
 - **Implementation.** If a finding needs a code change, make it; if it needs a decision you cannot make, say so on the thread.
 
@@ -146,7 +146,7 @@ Push fixes **before** requesting review (step 2). Greptile does not re-review â€
 
 Run [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from this work, and finish what it sends back. Then report and stop: PR URL, check status, what you left out and which exception applies to each ("Fix what you found in this PR", above), each finding and what you did about it (with `unanswered-findings.sh`'s final `UNANSWERED_COUNT=` and the unresolved-thread count, both taken after the last `wait-reviews.sh`), each red you met and whether it was fixed or quarantined, and whether an automated review was obtained at all.
 
-When your task says to take the PR to merged, do it through [`/merge-pr`](../merge-pr/SKILL.md) once it is approved, never by arming auto-merge ("Out of scope", above); otherwise stop at the PR.
+A dispatched unit stops at the PR and reports its number, head SHA and CI state: it never merges. The interactive session takes the PR through [`/merge-pr`](../merge-pr/SKILL.md) once CLAUDE.md rule 32's conditions hold, never by arming auto-merge ("Out of scope", above).
 
 ## Reference
 

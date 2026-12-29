@@ -487,7 +487,7 @@ Constraints:
 - KNOW WHAT A PUSH COSTS. This repo has no ruleset on main, so a push dismisses
   no approval by itself, but it moves the head: the reviewer and auditor records
   for the old head no longer cover the PR, and a person's approval was given to
-  code that has since changed, which hands work back to a person who had finished. Run `gh pr view <n> --json reviews`
+  code that has since changed, which hands work back to a person who had finished. Run `gh pr view <n> --repo prageethwarnakci/agent-worker-deck --json reviews`
   before EVERY push, not once per session, and if an approval exists, name whose
   it is when you ask. Re-running it is the only thing that catches an approval
   that landed between your last push and this one — and that approval is exactly
