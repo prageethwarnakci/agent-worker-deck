@@ -6358,11 +6358,11 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** the exit code or the `hook.log` line of the real hook (`hooks/bound/011`).
 - **Platform coverage:** mac+linux+windows.
 
-##### hooks/bound/011 — A status-only Claude Code hook whose stdin sends nothing and never closes is dropped at its 2 s stdin deadline: exit 0 and `outcome=stdin_timeout` in `hook.log` (issue #874).
+##### hooks/bound/011 — A status-only Claude Code hook whose stdin sends nothing and never closes is dropped at its stdin deadline: exit 0 and `outcome=stdin_timeout` in `hook.log` (issue #874).
 - **Layer:** L2 subprocess (the built `dot-agent-deck hook --agent claude-code` run with the budget overrides; no PTY, no agent, no daemon).
 - **Agent:** none; the child's stdin is held open and nothing is written to it.
 - **Asserts:** exit code 0 (never 2) in under 2.5 s, with the test's own 20 s guard that kills a hung hook; a single `hook.log` line next to the `DOT_AGENT_DECK_LOG` path with `outcome=stdin_timeout`, `exit=0` and no command text.
-- **Does not assert:** the exact stdin deadline (the test shortens it, `STATUS_HOOK_STDIN_WAIT` is 2 s), or what a payload that arrives before the deadline does (`hooks/bound/014`).
+- **Does not assert:** the shipped deadline (the test shortens it to 300 ms, `STATUS_HOOK_STDIN_WAIT` is 2 s), or what a payload that arrives before the deadline does (`hooks/bound/014`).
 - **Platform coverage:** mac+linux.
 
 ##### hooks/bound/012 — A daemon that accepts the connection and never reads cannot hold a status-only hook; the hook exits 0 and logs `write_failed` (issue #874).

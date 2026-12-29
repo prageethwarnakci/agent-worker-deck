@@ -9,9 +9,16 @@
 //!
 //! 1. `.mcp.json` is absent.
 //! 2. Windows jobs stay off: a job whose id contains `windows`, or whose
-//!    `runs-on` or `strategy` names Windows, carries the upstream-only gate.
+//!    `runs-on` or `strategy` names Windows, carries the upstream-only gate. A
+//!    `runs-on` that a file does not settle (an expression over inputs,
+//!    variables, job outputs or `fromJSON`, or a matrix key whose matrix is an
+//!    expression) counts as possibly Windows.
 //! 3. Desktop app jobs and release bundles stay off: a job whose id starts with
-//!    `desktop`, or which runs `tauri build`, carries the same gate.
+//!    `desktop`, or which builds the bundle, carries the same gate. A build is
+//!    seen through `tauri build`, `tauri bundle`, `bundle:app`, `tauri-action`
+//!    and a `.sh` file named on a `run:` line, read relative to the repository
+//!    root. A script run from a step's other working directory, a script run by
+//!    another script and a composite action are not followed.
 //! 4. The other turned-off jobs keep their gate: `nix` and every job of the
 //!    docs site, stale and main-red workflows carry the upstream-only gate, and
 //!    `build-macos` stays off on pull requests.
@@ -276,6 +283,11 @@ fn any_string(node: &Yaml, pred: &dyn Fn(&str) -> bool) -> bool {
 /// newline included, as a non-empty string, which is always true. So a value
 /// holding `${{` counts only when it is exactly one wrapper.
 ///
+/// A value is read the way GitHub reads it: a string that is not a `${{ }}`
+/// wrapper is itself the expression, so a YAML-quoted `false` is the constant
+/// false. A string literal inside the expression (`'false'`, or
+/// `${{ 'false' }}`) is a non-empty string and is true, so it is not off.
+///
 /// A term that is the constant `false`, bare, in parentheses or in `${{ }}`,
 /// turns the job off whatever `wanted` is.
 fn requires(condition: &str, wanted: &str) -> bool {
@@ -362,7 +374,9 @@ fn check_release_repository(root: &Path, failures: &mut Vec<String>) {
     match slugs.as_slice() {
         [slug] if slug.eq_ignore_ascii_case(OWN_SLUG) => {}
         [slug] => failures.push(format!(
-            "{SEAM} points the release repository at `{slug}`, not at `{OWN_SLUG}`: {POINTER}"
+            "{SEAM} points the release repository at `{slug}`, not at `{OWN_SLUG}`: if this \
+             repository was renamed, `OWN_SLUG` in xtask/linkage-check/src/fork_declined_items.rs \
+             is what changes"
         )),
         _ => failures.push(format!(
             "{SEAM}: expected one `derive_repo_identity!(\"<owner>/<repo>\")` line, found {}, so \
@@ -602,6 +616,8 @@ mod tests {
             "${{ !false }}",
             "false || x",
             "x || false",
+            "'false'",
+            "${{ 'false' }}",
         ] {
             assert!(!requires(condition, UPSTREAM_GATE), "{condition}");
         }
@@ -612,6 +628,16 @@ mod tests {
         for condition in ["false", "(false)", "${{ false }}"] {
             let body = format!("    if: {condition}\n    runs-on: windows-latest\n");
             assert_eq!(job("ci.yml", "portable", &body), Vec::<String>::new());
+        }
+        // A YAML-quoted false is the string `false`, which GitHub reads as the
+        // expression false. A string literal inside the expression is true.
+        for quoted in ["'false'", "\"false\""] {
+            let body = format!("    if: {quoted}\n    runs-on: windows-latest\n");
+            assert_eq!(job("ci.yml", "portable", &body), Vec::<String>::new());
+        }
+        for literal in ["\"'false'\"", "${{ 'false' }}"] {
+            let body = format!("    if: {literal}\n    runs-on: windows-latest\n");
+            assert_one_failure(&job("ci.yml", "portable", &body), "Windows job");
         }
         let on = "    if: true\n    runs-on: windows-latest\n";
         assert_one_failure(&job("ci.yml", "portable", on), "Windows job");
