@@ -95,8 +95,10 @@ pub struct HydratedPane {
     pub on_demand_instance: bool,
     /// Issue #37: the authoring kind the daemon recorded for this agent
     /// ([`crate::agent_pty::AgentRecord::authoring_kind`]), which says whether
-    /// its card is a dispatcher's. `None` for every other agent, and from a
-    /// daemon predating the field.
+    /// its card is a dispatcher's. `None` for an agent started with no
+    /// authoring kind, and from a daemon predating the field; a schedule
+    /// author or a deck installer carries its own kind, which is not a
+    /// dispatcher's.
     pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
 }
 

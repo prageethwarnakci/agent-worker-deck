@@ -26,7 +26,7 @@ use crate::worktree::KeptWorktree;
 // latter under an alias so both coexist: `Action` = the UI dispatch action,
 // `KbAction` = a remappable keybinding action (MoveDown, Help, …).
 use crate::keybindings::{Action as KbAction, KeybindingConfig};
-use crate::orchestrator_names::{OrchestratorLetters, OrchestratorSeat};
+use crate::orchestrator_names::{DispatcherLetters, OrchestratorLetters, OrchestratorSeat};
 use crate::palette;
 use crate::pane::{AgentSpawnOptions, PaneController, PaneError, RenameOutcome};
 use crate::project_config::{OrchestrationConfig, load_project_config};
@@ -2367,7 +2367,7 @@ struct UiState {
     orchestrator_letters: OrchestratorLetters,
     /// Issue #37: the letter each open dispatcher holds, for its card's
     /// label. A pool of its own, kept in memory only and keyed by pane id.
-    dispatcher_letters: OrchestratorLetters,
+    dispatcher_letters: DispatcherLetters,
     /// The open orchestration tabs, in tab order. The main loop takes them
     /// from the [`TabManager`] before each frame.
     orchestration_tab_panes: Vec<crate::tab::OrchestrationTabPanes>,
@@ -3293,9 +3293,7 @@ impl UiState {
             rename_text: String::new(),
             display_names: HashMap::new(),
             orchestrator_letters: OrchestratorLetters::default(),
-            dispatcher_letters: OrchestratorLetters::in_memory(
-                crate::orchestrator_names::DISPATCHER,
-            ),
+            dispatcher_letters: DispatcherLetters::default(),
             orchestration_tab_panes: Vec::new(),
             daemon_role_names: HashMap::new(),
             pane_authoring_kinds: HashMap::new(),
@@ -4534,11 +4532,15 @@ pub struct HydrationPartition {
 /// Seed startup hydration's card for `h`, learned from the daemon process
 /// that accepted its attach
 /// ([`crate::state::AppState::seed_hydrated_session_learned`]).
-fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
+///
+/// Answers whether it seeded: `false` when another agent has replaced the
+/// listed one on its pane, in which case the listing describes nothing the pane
+/// runs now.
+fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) -> bool {
     // PRD #1790 PR C (journal/restore/159): the listing can be older than
     // another agent its daemon has since started in the pane, which stands.
     if st.hydrated_agent_replaced(&h.pane_id, &h.agent_id, &h.incarnation) {
-        return;
+        return false;
     }
     // PRD #1790 PR C (journal/restore/167): or newer than one the stream drew
     // there, whose successor's start has not been applied; the listed agent
@@ -4560,17 +4562,22 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
         h.restore_warning.as_deref(),
         &h.incarnation,
     );
+    true
 }
 
 /// What startup hydration records in the UI's pane maps for `h`: the name its
 /// card and its pane go by (the daemon's, else the agent's id) and, for a
-/// dispatcher, that its card reads `Dispatcher` (issue #37).
-fn remember_hydrated_names(ui: &mut UiState, h: &HydratedPane) {
+/// dispatcher, that its card reads `Dispatcher` (issue #37). The kind is
+/// written only when `seeded` ([`seed_hydrated_card`]): a listing of an agent
+/// the pane no longer runs says nothing of the one that runs there now.
+fn remember_hydrated_names(ui: &mut UiState, h: &HydratedPane, seeded: bool) {
     let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
     ui.pane_display_names
         .insert(h.pane_id.clone(), display_name.clone());
     ui.pane_names.insert(h.pane_id.clone(), display_name);
-    ui.note_pane_authoring_kind(&h.pane_id, h.authoring_kind);
+    if seeded {
+        ui.note_pane_authoring_kind(&h.pane_id, h.authoring_kind);
+    }
 }
 
 /// Journal/restore/189: whether startup hydration's listing `h` comes from a
@@ -20960,6 +20967,7 @@ pub fn run_tui(
     let mut tick: u64 = 0;
     let mut ui = UiState::new(config, keybindings);
     ui.orchestrator_letters = OrchestratorLetters::persisted_at(crate::config::state_dir());
+    ui.dispatcher_letters = DispatcherLetters::persisted_at(crate::config::state_dir());
     ui.forecasts_live = true;
     // PRD #385: where a pane selection is copied to. Created here so the
     // native clipboard, once opened at the first copy, lives as long as the
@@ -21345,8 +21353,8 @@ pub fn run_tui(
                 // in `apply_event` lets a post-reconnect `SessionStart` from
                 // the same agent remap onto the seeded card instead of a
                 // second card appearing beside the hydrated one.
-                seed_hydrated_card(st, h);
-                remember_hydrated_names(&mut ui, h);
+                let seeded = seed_hydrated_card(st, h);
+                remember_hydrated_names(&mut ui, h, seeded);
                 if let Some(dir) = h.cwd.clone() {
                     ui.pane_metadata.insert(
                         h.pane_id.clone(),
@@ -22509,6 +22517,7 @@ pub fn run_tui(
             clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
             ui.orchestration_tab_panes = tab_manager.orchestration_tab_panes();
             note_orchestrations_seen(&mut ui, pane.as_ref());
+            note_dispatchers_seen(&mut ui, pane.as_ref());
             draw_frame(
                 &mut terminal,
                 &mut ui,
@@ -25254,6 +25263,19 @@ fn note_orchestrations_seen(ui: &mut UiState, pane: &dyn PaneController) {
     }
 }
 
+/// Tell the dispatcher letters which daemon process each dispatcher pane is on.
+fn note_dispatchers_seen(ui: &mut UiState, pane: &dyn PaneController) {
+    let panes: Vec<String> = ui.pane_authoring_kinds.keys().cloned().collect();
+    for id in panes {
+        if let Some(daemon) = pane
+            .pane_incarnation(&id)
+            .and_then(|incarnation| incarnation.as_deref().map(str::to_string))
+        {
+            ui.dispatcher_letters.seen_on(&id, &daemon);
+        }
+    }
+}
+
 /// The team `id` was closed, so its orchestrator's letter is free again.
 fn release_orchestrator_letter(ui: &mut UiState, id: Option<String>) {
     if let Some(id) = id {
@@ -25321,7 +25343,8 @@ fn orchestrator_seats(state: &AppState, ui: &mut UiState) -> HashMap<String, Orc
 /// after its name: `Dispatcher`, or `Dispatcher(B)` while two or more are open.
 ///
 /// A dispatcher counts while its pane has a card, and keeps its letter until
-/// the card goes. A pane that is also an orchestrator seat is left out, since
+/// the card goes, a TUI restart in between included (the letters are saved by
+/// pane id and daemon process). A pane that is also an orchestrator seat is left out, since
 /// its card shows the seat, and so takes no letter.
 fn dispatcher_labels(
     state: &AppState,
@@ -25340,12 +25363,9 @@ fn dispatcher_labels(
         .map(|(pane, _)| pane)
         .filter(|pane| with_card.contains(pane.as_str()) && !seats.contains_key(pane.as_str()))
         .collect();
-    // Pane ids are numbers, mostly: the shorter is the older.
-    open.sort_by_key(|pane| (pane.len(), pane.as_str()));
-    let keys: Vec<String> = open
-        .iter()
-        .map(|pane| format!("{}{pane}", crate::orchestrator_names::LOOSE_PREFIX))
-        .collect();
+    // The same order as the panes are laid out in: the first to open takes `A`.
+    open.sort_by(|a, b| crate::pane::cmp_pane_ids(a, b));
+    let keys: Vec<String> = open.iter().map(|pane| (*pane).clone()).collect();
     let names = ui.dispatcher_letters.names(&keys);
     open.into_iter().cloned().zip(names).collect()
 }
@@ -48997,7 +49017,7 @@ mod tests {
 
         let dispatcher = record("1", Some(AuthoringKind::Dispatcher));
         seed_hydrated_card(&mut state, &dispatcher);
-        remember_hydrated_names(&mut ui, &dispatcher);
+        remember_hydrated_names(&mut ui, &dispatcher, true);
         assert_eq!(
             ui.pane_authoring_kinds.get("1"),
             Some(&AuthoringKind::Dispatcher)
@@ -49015,7 +49035,7 @@ mod tests {
         ] {
             let other = record(pane, kind);
             seed_hydrated_card(&mut state, &other);
-            remember_hydrated_names(&mut ui, &other);
+            remember_hydrated_names(&mut ui, &other, true);
             assert!(!ui.pane_authoring_kinds.contains_key(pane), "{kind:?}");
         }
         assert_eq!(
@@ -49025,9 +49045,119 @@ mod tests {
         );
 
         // The daemon hands pane `1` to an agent that is not a dispatcher.
-        remember_hydrated_names(&mut ui, &record("1", None));
+        remember_hydrated_names(&mut ui, &record("1", None), true);
         assert!(ui.pane_authoring_kinds.is_empty());
         assert!(dispatcher_labels(&state, &mut ui, &HashMap::new()).is_empty());
+    }
+
+    /// Scenario: another agent has replaced the one a startup listing names on
+    /// pane `1`. A stale listing that says dispatcher must not label the plain
+    /// agent that runs there now; and once the New agent form has opened a
+    /// dispatcher on that pane, a stale listing that says plain must not clear
+    /// it.
+    #[test]
+    #[spec("dispatch/card-label/010")]
+    fn card_label_010_a_stale_listing_does_not_change_which_agent_is_a_dispatcher() {
+        use crate::authoring_seeds::AuthoringKind;
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        let mut state = AppState::default();
+        state.register_pane("1".into());
+        // The stream shows `a-2`, started after the listed `a-1`.
+        state.apply_event(
+            serde_json::from_value(serde_json::json!({
+                "session_id": "streamed-conversation", "agent_type": "claude_code",
+                "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
+                "pane_id": "1", "agent_id": "a-2",
+            }))
+            .unwrap(),
+        );
+
+        let mut stale = hydrated("1", "a-1", None, None);
+        stale.authoring_kind = Some(AuthoringKind::Dispatcher);
+        let seeded = seed_hydrated_card(&mut state, &stale);
+        assert!(!seeded, "premise: a-2 replaced the listed a-1 on pane 1");
+        remember_hydrated_names(&mut ui, &stale, seeded);
+        assert!(
+            !ui.pane_authoring_kinds.contains_key("1"),
+            "a stale dispatcher listing must not label the plain agent now on the pane"
+        );
+
+        // The form opens a dispatcher on the pane; a stale plain listing follows.
+        ui.note_pane_authoring_kind("1", Some(AuthoringKind::Dispatcher));
+        let mut plain = hydrated("1", "a-1", None, None);
+        plain.authoring_kind = None;
+        let seeded = seed_hydrated_card(&mut state, &plain);
+        assert!(!seeded, "premise: the listing is still stale");
+        remember_hydrated_names(&mut ui, &plain, seeded);
+        assert_eq!(
+            ui.pane_authoring_kinds.get("1"),
+            Some(&AuthoringKind::Dispatcher),
+            "a stale plain listing must not clear a dispatcher the form just opened"
+        );
+    }
+
+    /// Scenario: open dispatchers on panes 1, 2 and 3, which read `(A)`, `(B)`
+    /// and `(C)`, close the first, and start the deck again on the same daemon
+    /// process. Panes 2 and 3 still read `(B)` and `(C)`, and a dispatcher
+    /// opened afterwards takes the free `(A)`.
+    #[test]
+    #[spec("dispatch/card-label/011")]
+    fn card_label_011_dispatcher_letters_keep_their_place_across_a_restart() {
+        let dir = crate::test_temp::tempdir().expect("a private state directory");
+        let deck = |panes: &[&str]| {
+            let mut state = AppState::default();
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            ui.dispatcher_letters = DispatcherLetters::persisted_at(dir.path().to_path_buf());
+            for pane in panes {
+                add_dispatcher_card(&mut state, &mut ui, pane, &format!("proj-{pane}"));
+                ui.dispatcher_letters.seen_on(pane, "daemon-1");
+            }
+            (state, ui)
+        };
+        let labels = |state: &AppState, ui: &mut UiState| {
+            let mut labels: Vec<(String, String)> = dispatcher_labels(state, ui, &HashMap::new())
+                .into_iter()
+                .collect();
+            labels.sort();
+            labels
+        };
+        let pair = |pane: &str, label: &str| (pane.to_string(), label.to_string());
+
+        let (mut state, mut ui) = deck(&["1", "2", "3"]);
+        assert_eq!(
+            labels(&state, &mut ui),
+            [
+                pair("1", "Dispatcher(A)"),
+                pair("2", "Dispatcher(B)"),
+                pair("3", "Dispatcher(C)")
+            ]
+        );
+        // The first closes: its card and its kind go.
+        state
+            .sessions
+            .retain(|_, session| session.pane_id.as_deref() != Some("1"));
+        ui.pane_authoring_kinds.remove("1");
+        assert_eq!(
+            labels(&state, &mut ui),
+            [pair("2", "Dispatcher(B)"), pair("3", "Dispatcher(C)")]
+        );
+
+        // The deck starts again: nothing but the file remembers the letters.
+        let (mut state, mut ui) = deck(&["2", "3"]);
+        assert_eq!(
+            labels(&state, &mut ui),
+            [pair("2", "Dispatcher(B)"), pair("3", "Dispatcher(C)")]
+        );
+        add_dispatcher_card(&mut state, &mut ui, "4", "proj-4");
+        ui.dispatcher_letters.seen_on("4", "daemon-1");
+        assert_eq!(
+            labels(&state, &mut ui),
+            [
+                pair("2", "Dispatcher(B)"),
+                pair("3", "Dispatcher(C)"),
+                pair("4", "Dispatcher(A)")
+            ]
+        );
     }
 
     /// Scenario: register an orchestrator seat, then forget the placements of a

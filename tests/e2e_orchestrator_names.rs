@@ -442,3 +442,75 @@ fn card_label_004_a_dispatcher_started_before_the_tui_attached_is_labelled() {
         "the stopped dispatcher's card must not come back:\n{grid}"
     );
 }
+
+/// Scenario: Start three dispatcher stand-ins on one daemon and attach the real TUI: they read `Dispatcher(A)`, `Dispatcher(B)` and `Dispatcher(C)`. Close the TUI, stop the one holding `A` from outside, and attach again to the same running daemon: the other two read the letters they held before, and a dispatcher opened from the form takes the free `Dispatcher(A)`.
+#[spec("dispatch/card-label/012")]
+#[test]
+fn card_label_012_letters_survive_closing_and_reopening_the_tui() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let scratch = common::harness_tempdir().expect("scratch tempdir");
+    let state_dir = scratch.path().join("state");
+
+    let names = ["alpha-proj", "beta-proj", "gamma-proj"];
+    let ids: Vec<String> = names
+        .iter()
+        .map(|name| start_dispatcher(&daemon, name))
+        .collect();
+    let deck = attach_tui(&daemon, &state_dir);
+    let letters_of = |deck: &TuiDeck| -> Vec<Option<String>> {
+        let grid = deck.snapshot_grid();
+        names.iter().map(|name| label_of(&grid, name)).collect()
+    };
+    let all_lettered = |letters: &[Option<String>]| {
+        let mut shown: Vec<&str> = letters.iter().flatten().map(String::as_str).collect();
+        shown.sort_unstable();
+        shown == ["Dispatcher(A)", "Dispatcher(B)", "Dispatcher(C)"]
+    };
+    let lettered = common::wait_until(WAIT, || all_lettered(&letters_of(&deck)));
+    let before = letters_of(&deck);
+    assert!(
+        lettered,
+        "the three dispatchers must read Dispatcher(A), (B) and (C), but they read {before:?}; \
+         grid:\n{}",
+        deck.snapshot_grid()
+    );
+    leave_pane_input(&deck);
+    quit(deck);
+
+    // The one holding `A` closes while no TUI is open.
+    let a = before
+        .iter()
+        .position(|label| label.as_deref() == Some("Dispatcher(A)"))
+        .expect("one holds A");
+    stop_agent(&daemon, &ids[a]);
+
+    let deck = attach_tui(&daemon, &state_dir);
+    let expected: Vec<Option<String>> = before
+        .iter()
+        .enumerate()
+        .map(|(index, label)| if index == a { None } else { label.clone() })
+        .collect();
+    let kept = common::wait_until(WAIT, || letters_of(&deck) == expected);
+    assert!(
+        kept,
+        "after the TUI reopens the two left must keep their letters {expected:?}, but they read \
+         {:?}; grid:\n{}",
+        letters_of(&deck),
+        deck.snapshot_grid()
+    );
+
+    // A new dispatcher takes the letter that is free.
+    open_dispatcher_from_form(&deck, "delta-proj");
+    assert!(
+        common::wait_until(WAIT, || label_of(&deck.snapshot_grid(), "delta-proj")
+            .as_deref()
+            == Some("Dispatcher(A)")),
+        "the new dispatcher must take the free Dispatcher(A); grid:\n{}",
+        deck.snapshot_grid()
+    );
+    assert_eq!(
+        letters_of(&deck),
+        expected,
+        "and the two older ones keep theirs"
+    );
+}

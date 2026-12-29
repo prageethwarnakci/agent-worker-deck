@@ -20,9 +20,10 @@
 //!
 //! A dispatcher's card is labelled the same way (issue #37): `Dispatcher`, or
 //! `Dispatcher(A)`, `Dispatcher(B)`, ... with two or more open. Its letters
-//! are a pool of their own ([`OrchestratorLetters::in_memory`]), kept only
-//! while the TUI runs and keyed by pane id, so each pane keeps its letter
-//! until its card goes.
+//! are a pool of their own ([`DispatcherLetters`]), kept in a folder of their
+//! own beside the orchestrators', keyed by pane id and the daemon process the
+//! pane is on, so each pane keeps its letter until its card goes, across a TUI
+//! restart too.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -39,9 +40,10 @@ const NAME: &str = "Orchestrator";
 /// The word a dispatcher's card label opens with.
 pub(crate) const DISPATCHER: &str = "Dispatcher";
 
-/// The folder under the state directory the letters are kept in, and the files
-/// in it.
+/// The folders under the state directory the letters are kept in, and the files
+/// in them.
 const STORE_DIR: &str = "orchestrator-letters";
+const DISPATCHER_STORE_DIR: &str = "dispatcher-letters";
 const STORE_FILE: &str = "letters.json";
 const STORE_LOCK: &str = "letters.lock";
 
@@ -91,12 +93,9 @@ struct Entry {
     daemon: Option<String>,
 }
 
-/// The letter each orchestrator holds, as an index: `0` is `A`. The same
-/// letters label another kind of pane when [`Self::in_memory`] names its word.
+/// The letter each orchestrator holds, as an index: `0` is `A`.
 #[derive(Debug)]
 pub(crate) struct OrchestratorLetters {
-    /// The word every title opens with: `Orchestrator`, or a dispatcher's.
-    word: &'static str,
     /// Open orchestrators, and those remembered but not here.
     held: HashMap<String, usize>,
     /// The daemon process each orchestration was last seen on.
@@ -116,9 +115,9 @@ struct Store {
 }
 
 impl Store {
-    fn open(state_dir: &Path, wait: Duration) -> io::Result<Self> {
+    fn open(state_dir: &Path, folder: &str, wait: Duration) -> io::Result<Self> {
         crate::platform::fsperm::create_owner_only_dir(state_dir)?;
-        let dir = TrustedDir::anchor(state_dir)?.child(STORE_DIR, true)?;
+        let dir = TrustedDir::anchor(state_dir)?.child(folder, true)?;
         let lock = lock_named_within(&dir, STORE_LOCK, wait)?;
         Ok(Self { dir, _lock: lock })
     }
@@ -151,7 +150,14 @@ fn warn(error: &io::Error) {
 /// Orchestrator letters, in memory.
 impl Default for OrchestratorLetters {
     fn default() -> Self {
-        Self::in_memory(NAME)
+        Self {
+            held: HashMap::new(),
+            daemons: HashMap::new(),
+            state_dir: None,
+            restamp: false,
+            released: HashSet::new(),
+            lock_wait: Duration::ZERO,
+        }
     }
 }
 
@@ -165,30 +171,13 @@ impl OrchestratorLetters {
         }
     }
 
-    /// Letters for titles that open with `word`, kept in memory only: a
-    /// separate pool, so another kind's titles take none of an
-    /// orchestrator's letters. Its keys are the ones of an orchestrator with
-    /// no instance id: [`LOOSE_PREFIX`] and a pane id, which a title keeps
-    /// only while its pane is among those asked for.
-    pub(crate) fn in_memory(word: &'static str) -> Self {
-        Self {
-            word,
-            held: HashMap::new(),
-            daemons: HashMap::new(),
-            state_dir: None,
-            restamp: false,
-            released: HashSet::new(),
-            lock_wait: Duration::ZERO,
-        }
-    }
-
     /// Whether the orchestrator `key` has been given a letter.
     pub(crate) fn holds(&self, key: &str) -> bool {
         self.held.contains_key(key)
     }
 
     fn store(&self) -> Option<Store> {
-        Store::open(self.state_dir.as_deref()?, self.lock_wait)
+        Store::open(self.state_dir.as_deref()?, STORE_DIR, self.lock_wait)
             .inspect_err(warn)
             .ok()
     }
@@ -224,9 +213,9 @@ impl OrchestratorLetters {
         open.iter()
             .map(|key| match self.held.get(key) {
                 Some(letter) if unique.len() > 1 => {
-                    format!("{}({})", self.word, letter_name(*letter))
+                    format!("{NAME}({})", letter_name(*letter))
                 }
-                _ => self.word.to_string(),
+                _ => NAME.to_string(),
             })
             .collect()
     }
@@ -374,6 +363,184 @@ impl OrchestratorLetters {
     }
 }
 
+/// The letter each dispatcher pane holds, as an index: `0` is `A`. A pool of
+/// its own: a dispatcher takes none of the orchestrators' letters, nor gives
+/// one back.
+///
+/// A pane is known by its id and the daemon process it is on, since pane ids
+/// repeat from one daemon process to the next. A pane whose daemon process is
+/// not known yet keeps its letter in memory only.
+#[derive(Debug, Default)]
+pub(crate) struct DispatcherLetters {
+    /// The letter of each open dispatcher pane.
+    held: HashMap<String, usize>,
+    /// The daemon process each open dispatcher pane was seen on.
+    daemons: HashMap<String, String>,
+    /// Panes closed here whose line may still be on file.
+    gone: Vec<(String, String)>,
+    /// A pane's daemon process became known since the file was last written.
+    dirty: bool,
+    state_dir: Option<PathBuf>,
+    lock_wait: Duration,
+}
+
+impl DispatcherLetters {
+    /// Letters kept under `state_dir`, as well as in memory.
+    pub(crate) fn persisted_at(state_dir: PathBuf) -> Self {
+        Self {
+            state_dir: Some(state_dir),
+            lock_wait: LOCK_WAIT,
+            ..Self::default()
+        }
+    }
+
+    fn store(&self) -> Option<Store> {
+        Store::open(
+            self.state_dir.as_deref()?,
+            DISPATCHER_STORE_DIR,
+            self.lock_wait,
+        )
+        .inspect_err(warn)
+        .ok()
+    }
+
+    /// The dispatcher pane `pane` is on the daemon process `daemon`.
+    pub(crate) fn seen_on(&mut self, pane: &str, daemon: &str) {
+        if daemon.len() > DAEMON_ID_MAX {
+            return;
+        }
+        match self.daemons.get(pane).map(String::as_str) {
+            Some(seen) if seen == daemon => {}
+            known => {
+                // Another daemon process names its panes afresh: what this id
+                // held belonged to another pane.
+                if known.is_some() {
+                    self.held.remove(pane);
+                }
+                self.daemons.insert(pane.to_string(), daemon.to_string());
+                // A letter held in memory is waiting to be saved.
+                self.dirty |= self.held.contains_key(pane);
+            }
+        }
+    }
+
+    /// The label of each pane in `open`, in `open`'s order: `Dispatcher`, or
+    /// `Dispatcher(B)` with two or more open. A pane that holds a letter keeps
+    /// it while it is among those open; a new one takes the lowest letter no
+    /// open pane holds. A pane given twice is one.
+    pub(crate) fn names(&mut self, open: &[String]) -> Vec<String> {
+        let mut unique: Vec<&str> = Vec::new();
+        for pane in open {
+            if !unique.contains(&pane.as_str()) {
+                unique.push(pane);
+            }
+        }
+        let closed: Vec<String> = self
+            .held
+            .keys()
+            .filter(|pane| !unique.contains(&pane.as_str()))
+            .cloned()
+            .collect();
+        for pane in &closed {
+            self.held.remove(pane);
+            if let Some(daemon) = self.daemons.get(pane) {
+                self.gone.push((pane.clone(), daemon.clone()));
+            }
+        }
+        self.daemons
+            .retain(|pane, _| unique.contains(&pane.as_str()));
+        if !closed.is_empty()
+            || self.dirty
+            || unique.iter().any(|pane| !self.held.contains_key(*pane))
+        {
+            self.assign(&unique);
+        }
+        open.iter()
+            .map(|pane| match self.held.get(pane) {
+                Some(letter) if unique.len() > 1 => {
+                    format!("{DISPATCHER}({})", letter_name(*letter))
+                }
+                _ => DISPATCHER.to_string(),
+            })
+            .collect()
+    }
+
+    /// Give each of `open` its letter, and bring the file in step. The file is
+    /// locked from before it is read until after it is written, and what it
+    /// says of an open pane wins over memory, so TUIs sharing it agree.
+    fn assign(&mut self, open: &[&str]) {
+        self.dirty = false;
+        let store = self.store();
+        let stored = store.as_ref().and_then(Store::read);
+        let on_this_daemon = |entry: &Entry, daemons: &HashMap<String, String>| {
+            entry.daemon.is_some() && daemons.get(&entry.id) == entry.daemon.as_ref()
+        };
+        for entry in stored.iter().flatten() {
+            if open.contains(&entry.id.as_str()) && on_this_daemon(entry, &self.daemons) {
+                self.held.insert(entry.id.clone(), entry.letter);
+            }
+        }
+        let mut taken = HashSet::new();
+        let unlettered: Vec<&str> = open
+            .iter()
+            .copied()
+            .filter(|pane| {
+                !self
+                    .held
+                    .get(*pane)
+                    .is_some_and(|letter| taken.insert(*letter))
+            })
+            .collect();
+        for pane in unlettered {
+            let free = (0..).find(|free| !taken.contains(free)).unwrap_or(0);
+            taken.insert(free);
+            self.held.insert(pane.to_string(), free);
+        }
+        let Some(store) = &store else {
+            if self.state_dir.is_none() {
+                self.gone.clear();
+            }
+            let excess = self.gone.len().saturating_sub(STORE_CAP);
+            self.gone.drain(..excess);
+            return;
+        };
+        let mine: Vec<Entry> = open
+            .iter()
+            .filter_map(|pane| {
+                Some(Entry {
+                    id: pane.to_string(),
+                    letter: *self.held.get(*pane)?,
+                    daemon: Some(self.daemons.get(*pane)?.clone()),
+                })
+            })
+            .collect();
+        // Every line of a daemon process this TUI has dispatchers on is one of
+        // those open now; the lines of other daemon processes stay, oldest
+        // first, up to the cap.
+        let attached: HashSet<&String> = self.daemons.values().collect();
+        let mut entries: Vec<Entry> = stored
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| {
+                !entry
+                    .daemon
+                    .as_ref()
+                    .is_some_and(|daemon| attached.contains(daemon))
+                    && !self.gone.iter().any(|(pane, daemon)| {
+                        *pane == entry.id && Some(daemon) == entry.daemon.as_ref()
+                    })
+            })
+            .collect();
+        let excess = entries.len().saturating_sub(STORE_CAP);
+        entries.drain(..excess);
+        entries.extend(mine);
+        if stored.as_ref() == Some(&entries) || store.write(&entries) {
+            self.gone.clear();
+        }
+    }
+}
+
 /// The letter of a lettered title, in its brackets: `(B)`. `None` for any other
 /// name, one that only starts like a lettered title included.
 pub(crate) fn letter_mark(name: &str) -> Option<&str> {
@@ -513,19 +680,38 @@ mod tests {
         assert_eq!(fit_word(DISPATCHER, "", 0), None);
     }
 
-    /// Dispatcher panes have a pool of their own, keyed by pane id: they take
-    /// none of the orchestrators' letters, nor give any back.
+    fn dispatchers_at(state: &tempfile::TempDir) -> DispatcherLetters {
+        DispatcherLetters::persisted_at(state.path().to_path_buf())
+    }
+
+    fn panes(ids: &[&str]) -> Vec<String> {
+        keys(ids)
+    }
+
+    fn dispatcher_file(state: &tempfile::TempDir) -> Vec<(String, usize, Option<String>)> {
+        let path = state.path().join(DISPATCHER_STORE_DIR).join(STORE_FILE);
+        let text = std::fs::read_to_string(path).expect("the dispatcher letters file");
+        serde_json::from_str::<Vec<Entry>>(&text)
+            .expect("the file parses")
+            .into_iter()
+            .map(|entry| (entry.id, entry.letter, entry.daemon))
+            .collect()
+    }
+
+    /// Dispatcher panes have a pool of their own, in a folder of their own:
+    /// they take none of the orchestrators' letters, nor give any back.
     #[test]
     fn dispatcher_letters_are_a_pool_of_their_own() {
         let dir = state();
         let mut orchestrators = at(&dir);
-        let mut dispatchers = OrchestratorLetters::in_memory(DISPATCHER);
-        let pane = |id: &str| format!("{LOOSE_PREFIX}{id}");
+        let mut dispatchers = dispatchers_at(&dir);
+        dispatchers.seen_on("1", "d");
+        dispatchers.seen_on("2", "d");
 
-        assert_eq!(dispatchers.names(&[pane("1")]), ["Dispatcher"]);
+        assert_eq!(dispatchers.names(&panes(&["1"])), ["Dispatcher"]);
         assert_eq!(orchestrators.names(&keys(&["x"])), ["Orchestrator"]);
         assert_eq!(
-            dispatchers.names(&[pane("1"), pane("2")]),
+            dispatchers.names(&panes(&["1", "2"])),
             ["Dispatcher(A)", "Dispatcher(B)"]
         );
         assert_eq!(
@@ -537,28 +723,118 @@ mod tests {
             [("x".to_string(), 0), ("y".to_string(), 1)],
             "a dispatcher's letter is never saved with the orchestrators'"
         );
+        assert_eq!(
+            dispatcher_file(&dir),
+            [
+                ("1".to_string(), 0, Some("d".to_string())),
+                ("2".to_string(), 1, Some("d".to_string()))
+            ]
+        );
     }
 
     /// A pane keeps its letter while it is among the open ones, a lone one
     /// still holds its own, and the lowest free letter goes to the next.
     #[test]
     fn a_dispatcher_keeps_its_letter_until_its_pane_goes() {
-        let mut dispatchers = OrchestratorLetters::in_memory(DISPATCHER);
-        let pane = |id: &str| format!("{LOOSE_PREFIX}{id}");
+        let mut dispatchers = DispatcherLetters::default();
 
-        dispatchers.names(&[pane("1"), pane("2")]);
-        assert_eq!(dispatchers.names(&[pane("2")]), ["Dispatcher"]);
-        assert!(!dispatchers.holds(&pane("1")), "freed with its pane");
-        assert!(dispatchers.holds(&pane("2")), "the lone one still holds B");
+        dispatchers.names(&panes(&["1", "2"]));
+        assert_eq!(dispatchers.names(&panes(&["2"])), ["Dispatcher"]);
+        assert!(!dispatchers.held.contains_key("1"), "freed with its pane");
         assert_eq!(
-            dispatchers.names(&[pane("2"), pane("3")]),
+            dispatchers.names(&panes(&["2", "3"])),
             ["Dispatcher(B)", "Dispatcher(A)"]
         );
-        // A key given twice is one dispatcher.
+        // A pane given twice is one dispatcher.
         assert_eq!(
-            dispatchers.names(&[pane("3"), pane("3")]),
+            dispatchers.names(&panes(&["3", "3"])),
             ["Dispatcher", "Dispatcher"]
         );
+    }
+
+    /// Open d1(A), d2(B), d3(C), close d1 and restart the TUI: d2 stays B and
+    /// d3 stays C, and a dispatcher opened afterwards takes the free `A`.
+    #[test]
+    fn dispatcher_letters_survive_a_restart() {
+        let dir = state();
+        let all = panes(&["1", "2", "3"]);
+        let mut first = dispatchers_at(&dir);
+        for pane in &all {
+            first.seen_on(pane, "d");
+        }
+        assert_eq!(
+            first.names(&all),
+            ["Dispatcher(A)", "Dispatcher(B)", "Dispatcher(C)"]
+        );
+        first.names(&panes(&["2", "3"]));
+        assert_eq!(
+            dispatcher_file(&dir),
+            [
+                ("2".to_string(), 1, Some("d".to_string())),
+                ("3".to_string(), 2, Some("d".to_string()))
+            ],
+            "the closed pane's line is gone"
+        );
+
+        let mut restarted = dispatchers_at(&dir);
+        for pane in ["2", "3", "4"] {
+            restarted.seen_on(pane, "d");
+        }
+        assert_eq!(
+            restarted.names(&panes(&["2", "3"])),
+            ["Dispatcher(B)", "Dispatcher(C)"]
+        );
+        assert_eq!(
+            restarted.names(&panes(&["2", "3", "4"])),
+            ["Dispatcher(B)", "Dispatcher(C)", "Dispatcher(A)"]
+        );
+    }
+
+    /// Pane ids repeat from one daemon process to the next, so a line saved
+    /// for another daemon process gives its pane id no letter.
+    #[test]
+    fn a_saved_letter_belongs_to_its_daemon_process() {
+        let dir = state();
+        let mut first = dispatchers_at(&dir);
+        first.seen_on("1", "old");
+        first.seen_on("2", "old");
+        first.names(&panes(&["1", "2"]));
+
+        let mut next = dispatchers_at(&dir);
+        next.seen_on("2", "new");
+        next.seen_on("3", "new");
+        assert_eq!(
+            next.names(&panes(&["2", "3"])),
+            ["Dispatcher(A)", "Dispatcher(B)"]
+        );
+        let on_file = dispatcher_file(&dir);
+        assert!(on_file.contains(&("2".to_string(), 0, Some("new".to_string()))));
+        assert!(
+            on_file.contains(&("2".to_string(), 1, Some("old".to_string()))),
+            "the other daemon process's line stays: {on_file:?}"
+        );
+    }
+
+    /// A pane whose daemon process is not known is lettered in memory and not
+    /// saved; its line is written once the daemon process is known.
+    #[test]
+    fn a_pane_is_saved_once_its_daemon_process_is_known() {
+        let dir = state();
+        let mut letters = dispatchers_at(&dir);
+        assert_eq!(
+            letters.names(&panes(&["1", "2"])),
+            ["Dispatcher(A)", "Dispatcher(B)"]
+        );
+        assert!(
+            !dir.path()
+                .join(DISPATCHER_STORE_DIR)
+                .join(STORE_FILE)
+                .exists()
+        );
+        letters.seen_on("1", "d");
+        letters.seen_on("2", "d");
+        letters.names(&panes(&["1", "2"]));
+        assert_eq!(dispatcher_file(&dir).len(), 2);
     }
 
     #[test]
@@ -777,7 +1053,7 @@ mod tests {
     }
 
     fn hold(state: &tempfile::TempDir) -> Store {
-        Store::open(state.path(), LOCK_WAIT).unwrap()
+        Store::open(state.path(), STORE_DIR, LOCK_WAIT).unwrap()
     }
 
     #[test]

@@ -10196,7 +10196,7 @@ without depending on the config struct API.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_label_002_letters_stay_with_their_pane_until_it_closes`).
 - **Agent:** none; shell stand-ins, two started over the attach socket before the TUI attaches and a third opened from the TUI's own form.
 - **Asserts:** two dispatchers read `Dispatcher(A)` and `Dispatcher(B)`; when another client stops the one holding `A`, its card goes and the other reads plain `Dispatcher`; a dispatcher then opened from the form reads `Dispatcher(A)` while the older one reads `Dispatcher(B)` again.
-- **Does not assert:** which of the first two takes `A`, which follows the card order; letters across a TUI restart; letters past `Z`.
+- **Does not assert:** which of the first two takes `A`, which follows the card order; letters across a TUI restart (`dispatch/card-label/012`); letters past `Z`.
 - **Platform coverage:** mac+linux.
 
 ##### dispatch/card-label/003 — Dispatchers and orchestrators are lettered apart.
@@ -10210,7 +10210,7 @@ without depending on the config struct API.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_label_004_a_dispatcher_started_before_the_tui_attached_is_labelled`).
 - **Agent:** none; shell stand-ins started over the attach socket while no TUI is open.
 - **Asserts:** across three attaches to one running daemon, a lone dispatcher reads `Dispatcher`, two read `Dispatcher(A)` and `Dispatcher(B)`, and the one left after the first is stopped reads `Dispatcher` again, its stopped neighbour's card gone.
-- **Does not assert:** which dispatcher takes which letter after a restart, or a dispatcher started while the TUI is attached.
+- **Does not assert:** which dispatcher takes which letter (`dispatch/card-label/012` does); or a dispatcher started while the TUI is attached.
 - **Platform coverage:** mac+linux.
 
 ##### dispatch/card-label/005 — A dispatcher's card reads `Dispatcher` after its name, and no other card does.
@@ -10224,7 +10224,7 @@ without depending on the config struct API.
 - **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
 - **Agent:** none.
 - **Asserts:** one dispatcher reads plain `Dispatcher`, two read `(A)` and `(B)`, a third `(C)` and moves neither; after the first closes the others keep their letters, a new one takes `A`, and the one left of three reads plain; a pane with no card takes no letter; and one orchestrator reads plain `Orchestrator` while two read `(A)` and `(B)`, none of it moving a dispatcher's letter.
-- **Does not assert:** the attached TUI (`dispatch/card-label/002`, `dispatch/card-label/003`), or letters kept across a TUI restart, which are not kept.
+- **Does not assert:** the attached TUI (`dispatch/card-label/002`, `dispatch/card-label/003`), or letters kept across a TUI restart (`dispatch/card-label/011`, `dispatch/card-label/012`).
 - **Platform coverage:** all.
 
 ##### dispatch/card-label/007 — A narrow card keeps a dispatcher's name, then its letter.
@@ -10247,6 +10247,27 @@ without depending on the config struct API.
 - **Asserts:** a hydrated pane whose record says dispatcher is remembered and its card is labelled; one with no kind, a schedule author or a deck installer is not; and a pane id the daemon hands to an agent with no kind afterwards is forgotten.
 - **Does not assert:** the attach (`dispatch/card-label/003`, `dispatch/card-label/004`), or a dispatcher another client starts while the TUI is attached, which is not known until the next hydration.
 - **Platform coverage:** all.
+
+##### dispatch/card-label/010 — A stale hydration listing does not change which agent is a dispatcher.
+- **Layer:** Fast (`src/ui.rs`, `seed_hydrated_card` and `remember_hydrated_names` on a replaced agent).
+- **Agent:** none.
+- **Asserts:** when another agent has replaced the listed one on its pane, a stale dispatcher listing does not mark the plain agent now there as a dispatcher, and a stale plain listing does not clear a dispatcher the New agent form just opened there.
+- **Does not assert:** the names a stale listing still writes, which it always did, or the attached TUI.
+- **Platform coverage:** all.
+
+##### dispatch/card-label/011 — Dispatcher letters keep their place across a TUI restart.
+- **Layer:** Fast (`src/ui.rs`, `dispatcher_labels` with letters saved in a temporary state directory).
+- **Agent:** none.
+- **Asserts:** with dispatchers on panes 1, 2 and 3 reading `(A)`, `(B)` and `(C)` and the first closed, a fresh deck on the same state directory and daemon process shows 2 as `(B)` and 3 as `(C)`, and a new pane 4 takes `(A)`.
+- **Does not assert:** the attached TUI (`dispatch/card-label/012`), a different daemon process (`src/orchestrator_names.rs` tests), or letters past `Z`.
+- **Platform coverage:** all.
+
+##### dispatch/card-label/012 — Dispatcher letters keep their place when the real TUI is closed and reopened.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_orchestrator_names.rs`, `card_label_012_letters_survive_closing_and_reopening_the_tui`).
+- **Agent:** none; shell stand-ins, three started over the attach socket and a fourth opened from the TUI's own form.
+- **Asserts:** three dispatchers read `(A)`, `(B)` and `(C)` (in some order); one holding a letter other than the last is stopped from outside and the TUI is closed and reopened on the same running daemon: the other two read the same letters, and a dispatcher opened from the form takes the freed letter.
+- **Does not assert:** which dispatcher takes which letter first, or a daemon restart.
+- **Platform coverage:** mac+linux.
 
 ### Session restore
 
