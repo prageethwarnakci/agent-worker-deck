@@ -6,8 +6,10 @@
 #
 # Usage: filed-issues.sh <pr-number>
 #
-# Run it from inside the repository checkout: `gh` resolves {owner}/{repo} from
-# the git remote. It prints one KEY=value record per line:
+# Every `gh` call below runs with GH_REPO=prageethwarnakci/agent-worker-deck, so
+# an inherited GH_REPO or the git remote cannot change which repository is read;
+# {owner}/{repo} resolves to that repository. It prints one KEY=value record per
+# line:
 #
 #   SINCE=<UTC time>     when the branch began: the oldest commit of the base
 #                        branch that the PR's commits build on, or the PR's
@@ -50,19 +52,19 @@ trap 'rm -rf "$tmp"' EXIT
 
 # list <endpoint> <name>: every page of a list endpoint, as one array.
 list() {
-  gh api "repos/{owner}/{repo}/$1" --paginate >"$tmp/$2.raw" 2>/dev/null &&
+  GH_REPO=prageethwarnakci/agent-worker-deck gh api "repos/{owner}/{repo}/$1" --paginate >"$tmp/$2.raw" 2>/dev/null &&
     jq -s 'add // []' "$tmp/$2.raw" >"$tmp/$2.json" 2>/dev/null ||
     die "cannot read $1"
 }
 
-gh pr view "$pr" --json url,title,body,headRefName,baseRefOid,headRefOid,closingIssuesReferences >"$tmp/pr.json" 2>/dev/null ||
+GH_REPO=prageethwarnakci/agent-worker-deck gh pr view "$pr" --json url,title,body,headRefName,baseRefOid,headRefOid,closingIssuesReferences >"$tmp/pr.json" 2>/dev/null ||
   die "cannot read pull request #$pr"
 slug=$(jq -re '.url | capture("github\\.com/(?<slug>[^/]+/[^/]+)/pull/").slug' "$tmp/pr.json" 2>/dev/null) ||
   die "cannot tell the repository from pull request #$pr's url"
 range=$(jq -re '"\(.baseRefOid)...\(.headRefOid)"' "$tmp/pr.json" 2>/dev/null) ||
   die "cannot read pull request #$pr's commits"
 # Not pulls/<n>/commits, which stops at 250 however it is paginated.
-gh api "repos/{owner}/{repo}/compare/$range?per_page=100" --paginate >"$tmp/commits.raw" 2>/dev/null &&
+GH_REPO=prageethwarnakci/agent-worker-deck gh api "repos/{owner}/{repo}/compare/$range?per_page=100" --paginate >"$tmp/commits.raw" 2>/dev/null &&
   jq -se 'if (map(.commits | length) | add) == .[0].total_commits then map(.commits[]) else error("truncated") end' \
     "$tmp/commits.raw" >"$tmp/commits.json" 2>/dev/null ||
   die "cannot read pull request #$pr's commits"
@@ -81,7 +83,7 @@ bases=${since#* }
 since=${since%% *}
 [ "$since" != null ] || die "pull request #$pr has no commits"
 for sha in $bases; do
-  at=$(gh api "repos/{owner}/{repo}/commits/$sha" --jq .commit.committer.date 2>/dev/null) && [ -n "$at" ] ||
+  at=$(GH_REPO=prageethwarnakci/agent-worker-deck gh api "repos/{owner}/{repo}/commits/$sha" --jq .commit.committer.date 2>/dev/null) && [ -n "$at" ] ||
     die "cannot read commit $sha"
   # Both are UTC in one fixed format, so the string order is the time order.
   if [[ "$at" < "$since" ]]; then since=$at; fi

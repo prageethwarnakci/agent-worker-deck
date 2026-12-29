@@ -48,6 +48,10 @@ if ! command -v gh >/dev/null 2>&1; then
   exit 0
 fi
 
+# Name the repository, so an inherited GH_REPO or a clone's `upstream` remote
+# cannot make `gh` answer with another repository's pull request.
+export GH_REPO=prageethwarnakci/agent-worker-deck
+
 # `authorAssociation` is NOT a `gh pr view --json` field — it exists only on the
 # REST endpoint, queried separately below. Fork detection uses
 # `isCrossRepository` rather than comparing repo names, which is what GitHub
@@ -256,7 +260,7 @@ if [ "${awaiting:-0}" != "0" ] && [ "${awaiting:-unknown}" != "unknown" ]; then
   gh api "repos/{owner}/{repo}/actions/runs?head_sha=${head_sha}" \
     --jq ".workflow_runs[] | select(.conclusion == \"action_required\" or .status == \"action_required\") | \"\(.id)\t\(.name | ${JQ_ONE_LINE})\"" 2>/dev/null |
     emit_block || true
-  emit APPROVE_WITH "gh api --method POST repos/{owner}/{repo}/actions/runs/<run_id>/approve"
+  emit APPROVE_WITH "gh api --method POST repos/prageethwarnakci/agent-worker-deck/actions/runs/<run_id>/approve"
 fi
 
 # Issue #1256: which automated review apps have finished on this head, as
@@ -296,6 +300,6 @@ fi
 # A finished review, or a green `Greptile Review` check-run, is NOT the review.
 inline=$(gh api "repos/{owner}/{repo}/pulls/${pr}/comments" --paginate --jq '.[].id' 2>/dev/null | wc -l | tr -d ' ')
 emit INLINE_REVIEW_COMMENTS "${inline:-unknown}"
-emit READ_INLINE_WITH "gh api repos/{owner}/{repo}/pulls/${pr}/comments --paginate"
+emit READ_INLINE_WITH "gh api repos/prageethwarnakci/agent-worker-deck/pulls/${pr}/comments --paginate"
 
 emit SUCCESS true
