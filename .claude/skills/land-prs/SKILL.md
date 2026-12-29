@@ -47,15 +47,15 @@ For each PR, also read its unresolved thread count (GraphQL `reviewThreads { isR
 
 | Bucket | Test | Action |
 |---|---|---|
-| Ready | [`merge-pr`](../merge-pr/SKILL.md#1-right-before-the-merge)'s step 1 finds every CLAUDE.md rule 32 condition met and no ask case applying, 0 unresolved, every failing or pending **non-required** check explained, and [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from its work passed | merge (Step 3) |
+| Ready | no review by an `OWNER`, `MEMBER` or `COLLABORATOR` stands at `CHANGES_REQUESTED` (that PR is "Changes requested" instead), [`merge-pr`](../merge-pr/SKILL.md#1-right-before-the-merge)'s step 1 finds every CLAUDE.md rule 32 condition met and no ask case applying, 0 unresolved, every failing or pending **non-required** check explained, and [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from its work passed | merge (Step 3) |
 | Unfinished | [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from its work sends it back, or its step 1 stops on a finding or a failing check that a change can fix | Step 6, as a finding that needs code |
 | Needs your decision | [`merge-pr`](../merge-pr/SKILL.md#1-right-before-the-merge)'s step 1 stops on a CLAUDE.md rule 32 ask case (for example an author who is not the owner or the owner's agents, a protocol or `.breaking.md` change, a release-flow change, or a change that widens what agents or CI may do), or on a merge condition that cannot be met unattended | tell the user which one; do not merge (Step 6) |
 | Conflicting | `mergeable: CONFLICTING` | resolve (Step 4), then re-review |
-| Needs review | `REVIEW_REQUIRED`, green, 0 unresolved | request review (Step 5) |
+| Needs review | green, 0 unresolved, and no `reviewer` and `auditor` record for the current head | delegate the review round (Step 5) |
 | Checks running | a required check pending | wait, then re-bucket |
 | Unresolved threads | any unresolved thread | Step 6 |
 | Failing CI | a required check failed | Step 6 |
-| Changes requested | `CHANGES_REQUESTED` | Step 6 |
+| Changes requested | a review by an `OWNER`, `MEMBER` or `COLLABORATOR` stands at `CHANGES_REQUESTED` (latest review per author) | Step 6 |
 
 **A non-required check is not a formality.** `UNSTABLE` in `mergeStateStatus` means one is failing, and GitHub will merge past it. Read why before merging: on 2026-09-27 #1363's advisory `desktop-driver` failure was the only sign that merging it would re-break the desktop build (Step 3, "`main` also moves under you"). Merge past a failing or pending non-required check only once you can say it is unrelated to this PR — the same failure on `main`, a known flake re-run green — and say so in the report. **"Unrelated" clears this PR, not the red** (CLAUDE.md rule 6): a flake that re-ran green is still a red with no owner unless it is already quarantined or an open PR fixes it. So give it one **before** you merge past it — hand it to a unit or to the user (Step 6) — and name the owner in the report. The PR itself does not wait for that fix to land: the red is not on its required path, and holding every PR behind every flake is how a backlog stops moving. CLAUDE.md rule 8 covers the same trap for auto-merge.
 
@@ -161,28 +161,19 @@ Several PRs can share one worktree: switch between detached heads, but finish (c
 
 **If an edit is refused by the permission classifier,** stop on that PR, leave the merge in progress, and tell the user which file and what the resolution would be. Do not reach the same edit by another tool.
 
-## Step 5 — Get approvals re-cast
+## Step 5 — Get the review round done
 
-Before a PR is offered to `merge-pr`, the review and audit step must have left the record that skill's step 1 reads: the `reviewer` and `auditor` findings files in the root checkout's `.dot-agent-deck/` (`review-pr<n>*.md`, `audit-pr<n>*.md`), each stating the head SHA it covered, or a collaborator's comment on the PR naming that head SHA. Without it `merge-pr` stops.
+Before a PR is offered to `merge-pr`, the review and audit step must have left the record that skill's step 1 reads: the `reviewer` and `auditor` findings files in the root checkout's `.dot-agent-deck/` (`review-pr<n>-<head-sha-short>.md`, `audit-pr<n>-<head-sha-short>.md`), each stating the head SHA it covered, or a collaborator's comment on the PR reporting both the reviewer's and the auditor's verdict for that head SHA. Without it `merge-pr` stops. The review round is the delegated `reviewer` and `auditor` passes (CLAUDE.md rule 8), both on the current head, and the delegating task names those two files in the root checkout's `.dot-agent-deck/` (CLAUDE.md rule 27).
 
-The approving actor is the agent reviewer, `pr-review-batch.yml` (CLAUDE.md rule 8). Its mechanics decide how to call it:
 
-- **It only votes on a PR whose required checks have all concluded.** Dispatching it right after a push produces `skip #<n>: required context '…' has not concluded` and no vote. Wait for CI first.
-- **Its runs go one at a time, and every dispatch queues** (`queue: max`, issue #2506), so dispatching once per PR in a burst no longer cancels any of them; they run in order. One sweep is still the cheaper way to cover many PRs, because each queued run pays its own selection and setup jobs. After CI is green on every PR you need reviewed, dispatch **one sweep**:
 
-  ```bash
-  gh workflow run pr-review-batch.yml --repo prageethwarnakci/agent-worker-deck -f dry_run=false
-  ```
 
   Keep `-f dry_run=false`: a manual dispatch defaults to a dry run that casts no vote (CLAUDE.md rule 8). With `pr_number` set it reviews one PR; dispatch those one at a time, each after the previous run finishes.
-- **Its agent reviews run one after another**, even within a sweep: the matrix starts three legs at a time (`max-parallel: 3`), but each leg's `agent` job waits on one repository-wide group in `pr-review.lock.yml`. A sweep over many PRs takes a few minutes per PR.
-- A sweep also covers PRs you are not landing. That is its normal job — an approval is not a merge, and the exclusions are still yours to hold.
-- **For a stack, review bottom-up one PR at a time** (`pr_number=<n>`), each after the previous review has finished and the previous PR has merged: an upper PR's review is wasted if its base draws a change request. A small loop that waits for CI, dispatches the review, waits for it, and merges, through [`merge-pr`](../merge-pr/SKILL.md#1-right-before-the-merge) step 1 like every other merge, only when the PR reads `MERGEABLE` with no unresolved thread, a clean `merge-tree` against `main` and an overlap check (Step 3) that lists nothing — stopping at the first PR that does not — keeps this unattended without ever merging past a problem.
+- **For a stack, review bottom-up one PR at a time** (`pr_number=<n>`), each after the previous review has finished and the previous PR has merged: an upper PR's review is wasted if its base draws a change request. Work through the stack one PR at a time, as steps you perform and judge yourself, not as a script: wait for CI, delegate the two passes, wait for them, then take the PR through [`merge-pr`](../merge-pr/SKILL.md#1-right-before-the-merge) step 1 like every other merge, merging only when the PR reads `MERGEABLE` with no unresolved thread, a clean `merge-tree` against `main` and an overlap check (Step 3) that lists nothing, and stopping at the first PR that does not. Rule 32's ask cases need your judgment on each PR.
 - **Wait for CI on the PR's current head SHA, not for `gh pr checks <n> --repo prageethwarnakci/agent-worker-deck` to read green.** Right after a push it can still report the previous head's results, and a review dispatched then skips the PR (`required context 'build' has not concluded`). Read the head with `gh pr view <n> --repo prageethwarnakci/agent-worker-deck --json headRefOid` and wait for `gh run list --repo prageethwarnakci/agent-worker-deck --commit <sha> --workflow ci.yml` to report `completed` first.
 - **Every push brings a fresh Qodo review**, including a push that only merges `main` in. Its new findings land as threads and block the reviewer's vote, so after each push run `GH_REPO=prageethwarnakci/agent-worker-deck .claude/skills/pr-create/wait-reviews.sh <n>` and answer what it raised ([`pr-create`](../pr-create/SKILL.md) steps 3 and 4) before expecting a vote.
-- **An `INSUFFICIENT` is retried once, automatically.** The next sweep that finds an independent review covering that head reviews it again (issue #1629), so dispatch one more sweep before treating it as stuck. A second `INSUFFICIENT` at the same head is final for the sweep: read its `reasons`, and for a large PR dispatch a focused pass (`-f pr_number=<n> -f focus_unreviewed=true -f dry_run=false`); otherwise it goes to Step 6.
 
-When a vote arrives, go back to Step 3. A `REQUEST_CHANGES` from the reviewer goes to Step 6.
+When both passes have returned, go back to Step 3. A finding that needs code goes to Step 6.
 
 ## Step 6 — What needs someone else
 

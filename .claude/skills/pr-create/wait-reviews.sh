@@ -5,8 +5,9 @@
 #
 # Usage: wait-reviews.sh [--no-wait] <pr-number>
 #
-# Run it from inside the repository checkout: `gh` resolves {owner}/{repo} from
-# the git remote. It prints one KEY=value record per line, once it has decided:
+# Callers set GH_REPO (or run it from inside the repository checkout): `gh`
+# resolves {owner}/{repo} from GH_REPO, else from the git remote. It prints
+# one KEY=value record per line, once it has decided:
 #
 #   HEAD=<sha>                 the head commit the verdict is about
 #   DONE=<name> <url>          that reviewer has finished; <url> is its evidence

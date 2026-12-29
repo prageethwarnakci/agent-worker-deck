@@ -484,11 +484,10 @@ Constraints:
     without say-so. Report every change you would have made as instructions for
     the author instead. This includes a conflict resolution: keep it local, use
     it to verify, and describe it in your report.
-- KNOW WHAT A PUSH COSTS. This repo's ruleset sets
-  dismiss_stale_reviews_on_push: true, and it dismisses EVERY approving review,
-  not just yours. With required_approving_review_count: 1, pushing to a PR that
-  someone already approved silently drops it back below the merge bar and hands
-  work back to a person who had finished. Run `gh pr view <n> --json reviews`
+- KNOW WHAT A PUSH COSTS. This repo has no ruleset on main, so a push dismisses
+  no approval by itself, but it moves the head: the reviewer and auditor records
+  for the old head no longer cover the PR, and a person's approval was given to
+  code that has since changed, which hands work back to a person who had finished. Run `gh pr view <n> --json reviews`
   before EVERY push, not once per session, and if an approval exists, name whose
   it is when you ask. Re-running it is the only thing that catches an approval
   that landed between your last push and this one — and that approval is exactly
