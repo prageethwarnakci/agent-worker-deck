@@ -10,7 +10,7 @@ Owns one arc: **committed work on a branch → a PR that is green, reviewed, and
 
 Out of scope on purpose:
 
-- **Merging.** Nothing here merges or arms auto-merge; it hands off. [CLAUDE.md rule 8](../../../CLAUDE.md): nobody merges their own unapproved PR, and agents never arm auto-merge. An approved PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by the interactive session, or by a person; a dispatched unit never merges.
+- **Merging.** Nothing here merges or arms auto-merge; it hands off. [CLAUDE.md rule 8](../../../CLAUDE.md): nobody merges their own unapproved PR, and agents never arm auto-merge. A PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by the interactive session, or by a person, once rule 32 holds; a dispatched unit never merges.
 - **Closing the issue.** `Closes #<n>` in the PR body does it on merge.
 - **Implementation.** If a finding needs a code change, make it; if it needs a decision you cannot make, say so on the thread.
 
