@@ -86,7 +86,7 @@ Proceed with closure? (yes/no)
 
 No branch and no commit.
 
-1. **Post the closure comment.** Write it to `<tree>/.dot-agent-deck/prd-[number]-comment.md` with your file-writing tool and post it with `gh issue comment [number] --repo prageethwarnakci/agent-worker-deck --body-file '<tree>/.dot-agent-deck/prd-[number]-comment.md'`, the same absolute path in both ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments"). `<tree>` is the working tree you are in, the output of `git rev-parse --show-toplevel`; its git-ignored `.dot-agent-deck/` directory is not written by another agent as long as you work in your own worktree (CLAUDE.md rule 1); in the root checkout other sessions write there too, so put the issue or pull request number in the file name. The template:
+1. **Post the closure comment.** Write it to `<tree>/.dot-agent-deck/prd-[number]-comment.md` with your file-writing tool and post it with `gh issue comment [number] --repo prageethwarnakci/agent-worker-deck --body-file '<tree>/.dot-agent-deck/prd-[number]-comment.md'`, the same absolute path in both ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md), "Comments"). `<tree>` is the working tree you are in, the output of `git rev-parse --show-toplevel`; its git-ignored `.dot-agent-deck/` directory is not written by another agent as long as you work in your own worktree (CLAUDE.md rule 1); in the root checkout other sessions write there too, so name the file for the issue, the pull request or the branch. The template:
 
    ```markdown
    ### PRD closed — [YYYY-MM-DD]

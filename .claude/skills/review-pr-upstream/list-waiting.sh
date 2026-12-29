@@ -18,17 +18,18 @@
 #
 # Output: KEY=value prelude, then one compact JSON object per in-scope PR
 # (JSON Lines), then WAITING_COUNT=<n> and SUCCESS=true. TRUNCATED=true plus a
-# MESSAGE= means a search hit its limit. A MESSAGE= on its own, right after
-# ME=, is a note about the account's teams and appears only when it matters: the
-# repository's owner is an organization (or its type could not be read) and the
-# teams could not be read, or no team of it is visible to this token, so a
-# request made to one of the account's teams may be missing from the queue.
+# MESSAGE= means a search hit its limit. A MESSAGE= about the account's teams
+# appears only when it matters: the repository's owner is not read as a person
+# (an organization, or a type that could not be read as User) and the teams
+# could not be read, or no team of it is visible to this token, so a request
+# made to one of the account's teams may be missing from the queue. It comes
+# right after ME=, or after TEAMS_READ=failed when the teams could not be read.
 # When the teams could not be read, TEAMS_READ=failed is printed before the
 # note and the run ends with SUCCESS=false in place of SUCCESS=true, so a
-# reader that checks only SUCCESS does not call the queue complete. A
-# repository owned by a person has no teams and gets no note, so a normal run
-# there prints REPO, ME, the JSON lines, WAITING_COUNT and SUCCESS=true and
-# nothing else. On any failed read,
+# reader that checks only SUCCESS does not call the queue complete. When the
+# owner type was read as User, there are no teams and no note, and the run, unless
+# it fails with ERROR=true, prints REPO, ME, the JSON lines, WAITING_COUNT and
+# SUCCESS=true and nothing else. On any failed read,
 # including a repository that does not exist or cannot be seen, ERROR=true plus
 # a MESSAGE=, no WAITING_COUNT and no SUCCESS, exit 0 — never a bare non-zero a
 # caller has to interpret.
@@ -49,8 +50,11 @@ repo_arg="${1:-vfarcic/dot-agent-deck}"
 # as one of its own options (gh repo view -b/x checks the current checkout's
 # repository instead), and a part made only of dots is a path, not a name.
 dots_re='(^|/)[.]+(/|$)'
-[[ "$repo_arg" =~ ^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$ ]] &&
-  [[ ! "$repo_arg" =~ $dots_re ]] ||
+valid_repo() {
+  [[ "$1" =~ ^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$ ]] &&
+    [[ ! "$1" =~ $dots_re ]]
+}
+valid_repo "$repo_arg" ||
   fail "The argument is not owner/name. Usage: list-waiting.sh [owner/name]"
 
 command -v gh >/dev/null 2>&1 || fail "GitHub CLI (gh) is required: https://cli.github.com/"
@@ -61,14 +65,20 @@ me="$(gh api user --jq .login)" && [ -n "$me" ] ||
 
 # A search in a repository that does not exist, or that this account cannot see,
 # answers [] and succeeds, so without this read a mistyped name would end as an
-# empty queue with SUCCESS=true. Only the owner/name shape checked above is
-# echoed back.
+# empty queue with SUCCESS=true. The argument is echoed back only after the
+# owner/name check above; the name GitHub answers with is echoed back only when
+# it passes the same check, and otherwise a fixed message without it is printed.
 resolved="$(gh repo view "$repo_arg" --json nameWithOwner --jq .nameWithOwner)" && [ -n "$resolved" ] ||
   fail "Could not read the repository ${repo_arg}: it does not exist, this account cannot see it, or GitHub did not answer"
 # A renamed or transferred repository still resolves under its old name; the
 # search below might not, and would end as an empty queue.
-[ "$(printf '%s' "$resolved" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$repo_arg" | tr '[:upper:]' '[:lower:]')" ] ||
-  fail "The repository ${repo_arg} is now named ${resolved}: run list-waiting.sh ${resolved}"
+if [ "$(printf '%s' "$resolved" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$repo_arg" | tr '[:upper:]' '[:lower:]')" ]; then
+  if valid_repo "$resolved"; then
+    fail "The repository ${repo_arg} is now named ${resolved}: run list-waiting.sh ${resolved}"
+  else
+    fail "The repository ${repo_arg} is now named something else, and GitHub's answer is not an owner/name: look it up by hand"
+  fi
+fi
 
 owner="${repo_arg%%/*}"
 name="${repo_arg##*/}"
@@ -92,11 +102,13 @@ echo "ME=${me}"
 # note. gh's own errors are not shown, because the note says what to do.
 # When the teams could not be read, the run also prints TEAMS_READ=failed and
 # ends with SUCCESS=false.
-# If the owner's type cannot be read, treat the owner as an organization.
+# The owner is treated as a person only when its type was read and is User;
+# anything else (a failed read, an empty or null answer, Organization) is
+# treated as an organization.
 team_keys=""
 teams_failed=""
 if ! owner_type="$(gh api "users/${owner}" --jq .type 2>/dev/null)"; then
-  owner_type="Organization"
+  owner_type=""
 fi
 if teams_raw="$(gh api --paginate 'user/teams?per_page=100' 2>/dev/null)" &&
   team_slugs="$(printf '%s' "$teams_raw" | jq -r --arg owner "$owner" '
@@ -110,13 +122,13 @@ if teams_raw="$(gh api --paginate 'user/teams?per_page=100' 2>/dev/null)" &&
     team_keys="${team_keys}${owner}/${slug}"$'\n'
   done <<<"$team_slugs"
   if [ -z "$team_keys" ]; then
-    # No team of the owner is visible. That matters only if the owner is an
-    # organization; if its type cannot be read, treat it as one.
-    if [ "$owner_type" = "Organization" ]; then
+    # No team of the owner is visible. That matters unless the owner was read
+    # as a person.
+    if [ "$owner_type" != "User" ]; then
       echo "MESSAGE=No team of ${owner} is visible to this token, so a PR waiting on a team of ${owner} may be missing from the queue (a token with the read:org scope can see them)"
     fi
   fi
-elif [ "$owner_type" = "Organization" ]; then
+elif [ "$owner_type" != "User" ]; then
   teams_failed=1
   echo "TEAMS_READ=failed"
   echo "MESSAGE=The account's teams could not be read (a token with the read:org scope can read them), so a PR waiting on a team of ${owner} may be missing from the queue"
