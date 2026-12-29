@@ -87,9 +87,10 @@ cli_smoke() {
   echo "   init + validate OK in sandbox project"
 }
 
-# Prints up (the daemon answered), down (the connection failed, so nothing
-# listens) or unknown (no answer within the status timeout, which does not show
-# that the daemon stopped).
+# Prints up (the daemon answered), unknown (no answer within the status
+# timeout, which does not show that the daemon stopped) or down (any other
+# `daemon status` failure: nothing listening, but also a transport or protocol
+# error after connecting, which does not show that the daemon stopped either).
 daemon_state() {
   local err
   if err="$("$BIN" daemon status 2>&1 >/dev/null)"; then

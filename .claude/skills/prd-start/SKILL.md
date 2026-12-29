@@ -108,7 +108,7 @@ bash .claude/skills/prd-start/prd-source.sh [issue-id]
 
 Then act on exactly one outcome, and report it with the evidence (commit SHAs, `file:line` on `origin/main`, PR numbers):
 
-- **Fully landed, or obsolete or superseded**: close it with `/prd-close`, giving that evidence as the reason, and **stop**: no readiness check and no implementation. That is a closing comment and `gh issue close --repo prageethwarnakci/agent-worker-deck`.
+- **Fully landed, or obsolete or superseded**: close it with `/prd-close`, giving that evidence as the reason, and **stop**: no readiness check and no implementation. That is a closing comment and `gh issue close <n> --repo prageethwarnakci/agent-worker-deck`.
 - **Partly landed**: record what landed before starting: post a `### PRD progress — YYYY-MM-DD` comment naming each landed milestone and its evidence ([`issue-prd.md`](issue-prd.md)). Then continue with the readiness check below for what remains, and start from there.
 - **Still needed**: continue with the readiness check below.
 

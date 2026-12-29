@@ -139,7 +139,7 @@ if ! gh_err=$(mktemp); then
   exit 1
 fi
 trap 'rm -f "$gh_err"' EXIT
-if ! issue=$(gh api "repos/prageethwarnakci/agent-worker-deck/issues/${n}" 2>"$gh_err"); then
+if ! issue=$(GH_REPO=prageethwarnakci/agent-worker-deck gh api "repos/{owner}/{repo}/issues/${n}" 2>"$gh_err"); then
   echo "SOURCE=none"
   echo "REASON=$(flatten "gh could not read issue #${n}: $(cat "$gh_err")")"
   exit 1
