@@ -4160,7 +4160,7 @@ fn init_logging_from_env() {
             // The default is `deck.log` in the owner-only state directory, never
             // a predictable name in a world-writable `/tmp`. An explicit value
             // is still used verbatim.
-            let is_default = log_val.is_empty() || log_val == "1";
+            let is_default = dot_agent_deck::logging::is_default_log_value(&log_val);
             let log_path = if is_default {
                 dot_agent_deck::platform::paths::state_debug_log_path()
             } else {
@@ -4199,11 +4199,7 @@ fn init_logging_from_env() {
                         .with_writer(dot_agent_deck::logging::RotatingLogWriter::new(
                             log_path.clone(),
                             // An explicit path is the user's own file: no rotation.
-                            if is_default {
-                                dot_agent_deck::logging::DECK_LOG_MAX_BYTES
-                            } else {
-                                u64::MAX
-                            },
+                            dot_agent_deck::logging::max_bytes_for(is_default),
                             log_file,
                         ))
                         .with_ansi(false)
@@ -4233,7 +4229,8 @@ fn init_logging_from_env() {
 /// exact log path. Applies only to the default `state_dir()`-derived path —
 /// `init_logging_from_env`'s explicit `DOT_AGENT_DECK_LOG=<path>` branch is
 /// user-specified and stays on the unhardened open, matching how the rest of
-/// this fix draws that line.
+/// this fix draws that line. `hook_log::open_append` opens with the same flags:
+/// change both together.
 #[cfg(unix)]
 fn open_deck_log_file(log_path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
