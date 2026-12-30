@@ -151,6 +151,22 @@ fn orchestration_dispatch_008_the_contained_link_and_path_keep_the_checkout_out(
             .expect("the contained deck resolves"),
         "a lookup by name through the contained PATH directory must reach the contained deck"
     );
+    // Agent text names the installed command, so that name must reach the same
+    // contained deck.
+    #[cfg(unix)]
+    {
+        let installed = common::contained_deck_path_dir()
+            .join(format!("agent-worker-deck{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(
+            installed
+                .canonicalize()
+                .expect("the installed-name PATH entry resolves"),
+            contained
+                .canonicalize()
+                .expect("the contained deck resolves"),
+            "a lookup of `agent-worker-deck` through the contained PATH directory must reach the contained deck"
+        );
+    }
     assert_ne!(
         common::contained_deck_path_dir(),
         contained.parent().unwrap(),
