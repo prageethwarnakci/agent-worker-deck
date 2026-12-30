@@ -20,6 +20,9 @@ use spec::spec;
 use std::fs;
 use std::time::Duration;
 
+/// [`ENV`]'s doorbell re-ring schedule.
+const RE_RING: Duration = Duration::from_secs(30);
+
 const ENV: &[(&str, &str)] = &[
     ("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "30000"),
     ("DOT_AGENT_DECK_INBOX_WAKE_STALL_AFTER_MS", "100"),
@@ -121,6 +124,16 @@ fn wait_hold(f: &Fixture, reason: &str) {
         "card must project {reason}, got {}; bytes {:?}",
         f.snapshot(),
         f.input()
+    );
+}
+
+/// Wait until the daemon holds none of this agent's messages as waiting to be
+/// taken, which is what the doorbell rings for.
+fn wait_collected(f: &Fixture) {
+    assert!(
+        common::wait_until(WAIT, || f.snapshot()["inbox"]["queued"] == 0),
+        "the delivered mail is still queued: {}",
+        f.snapshot()
     );
 }
 
@@ -1087,12 +1100,16 @@ fn absent_holds(f: Fixture, reason: &str) {
 #[test]
 fn probe_047_submit_and_clear_recover_suspension_but_do_not_grant_empty() {
     for submit in [false, true] {
+        // Issue #61: `ENV`'s 30 s re-ring schedule stays. Shorter than the
+        // composer takes to fetch, it rang a message a second time and left
+        // that line unsubmitted, which suspends the doorbell.
         let mut env = ENV.to_vec();
         env.extend_from_slice(&[
-            ("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "200"),
             ("DOT_AGENT_DECK_TEST_DOORBELL_PAUSE_PANE", "live-segments"),
             ("DOT_AGENT_DECK_TEST_DOORBELL_PAUSE_DIR", "ring-barriers"),
         ]);
+        // Before the daemon starts, so its age is never more than this.
+        let started = std::time::Instant::now();
         let f = Fixture::with_env("claude", &env);
         f.hook_event("session_start");
         f.hook_event("idle");
@@ -1100,6 +1117,9 @@ fn probe_047_submit_and_clear_recover_suspension_but_do_not_grant_empty() {
         // attempt. Deliver a control before arming it for the next message.
         let control = f.enqueue();
         delivered(&f, &control);
+        // While the control is outstanding, the next message waits for the
+        // control's re-ring instead of ringing at once.
+        wait_collected(&f);
         let root = f.daemon.home.join("ring-barriers");
         fs::create_dir_all(&root).unwrap();
         let budget = inbox::InterleaveBudget::start(&root);
@@ -1136,8 +1156,29 @@ fn probe_047_submit_and_clear_recover_suspension_but_do_not_grant_empty() {
         wait_hold(&f, "uncertain_input");
         f.stable(&first);
         drop(budget);
+        // The user's clear leaves the original to its re-ring. Run the
+        // doorbell's policy clock past the schedule for that one ring, and put
+        // the clock back while the ring is held after its line, so no further
+        // one can follow.
+        if !submit {
+            for marker in ["after-line.reached", "after-line.release"] {
+                let _ = fs::remove_file(root.join(marker));
+            }
+            fs::write(root.join("after-line.armed"), "").unwrap();
+            let past = started.elapsed() + 2 * RE_RING;
+            fs::write(root.join("clock-ms"), past.as_millis().to_string()).unwrap();
+        }
         let mut human = f.connect();
         human.write(if submit { "\r" } else { "\x15" });
+        if !submit {
+            assert!(
+                common::wait_until(WAIT, || root.join("after-line.reached").exists()),
+                "the user's clear must let the original be rung again: {:?}",
+                f.input()
+            );
+            fs::remove_file(root.join("clock-ms")).unwrap();
+            fs::write(root.join("after-line.release"), "").unwrap();
+        }
         let id = if submit {
             assert!(
                 common::wait_until(WAIT, || handovers(&f)
@@ -1145,6 +1186,7 @@ fn probe_047_submit_and_clear_recover_suspension_but_do_not_grant_empty() {
                     .any(|r| r.to_string().contains(&original))),
                 "the user's own submit must hand over the original mail"
             );
+            wait_collected(&f);
             f.enqueue()
         } else {
             original

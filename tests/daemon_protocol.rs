@@ -312,6 +312,17 @@ async fn read_until_contains(s: &mut UnixStream, marker: &[u8]) -> Vec<u8> {
     );
 }
 
+/// Wait until the `/bin/sh` behind `s` runs what it is typed. The marker is
+/// computed by the shell, so the echo of the typed line cannot match it.
+///
+/// Issue #56: a resize test sent its resize while the shell was still starting,
+/// and on macOS `stty size` then read the size from before the resize. Why is
+/// not established.
+async fn wait_for_shell(s: &mut UnixStream) {
+    write_frame(s, KIND_STREAM_IN, b"echo \"SHELL-UP-$((6*7))\"\n").await;
+    read_until_contains(s, b"SHELL-UP-42").await;
+}
+
 async fn stream_contains_within(s: &mut UnixStream, marker: &[u8], timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut acc = Vec::new();
@@ -4070,6 +4081,8 @@ async fn resize_propagates_to_pty() {
     // protocol op reached the daemon's PTY.
     let server = start_server().await;
     let id = start_agent(&server, "/bin/sh").await;
+    let mut a = connect_attach(&server, &id).await;
+    wait_for_shell(&mut a).await;
 
     let mut s = UnixStream::connect(&server.path).await.unwrap();
     write_request(
@@ -4084,13 +4097,17 @@ async fn resize_propagates_to_pty() {
     .await;
     let resp = read_response(&mut s).await;
     assert!(resp.ok, "resize failed: {:?}", resp.error);
+    assert_eq!(
+        (resp.applied_rows, resp.applied_cols),
+        (Some(50), Some(200)),
+        "the daemon must report the size it applied"
+    );
 
     // Use a command-substitution marker so the value `50 200` only appears
     // in the shell's *output*, not in the line echoed back from the input
     // (which contains the literal `$(stty size)` text). Reading until we
     // see `DIM=50 200` therefore proves the resize ioctl actually
     // propagated to the slave side of the PTY.
-    let mut a = connect_attach(&server, &id).await;
     write_frame(&mut a, KIND_STREAM_IN, b"echo \"DIM=$(stty size)\"\n").await;
     let acc = read_until_contains(&mut a, b"DIM=50 200").await;
     let out = String::from_utf8_lossy(&acc);
@@ -4158,6 +4175,8 @@ async fn resize_zero_rows_or_cols_returns_err() {
 async fn assert_resize_clamps(rows: u16, cols: u16, expected_rows: u16, expected_cols: u16) {
     let server = start_server().await;
     let id = start_agent(&server, "/bin/sh").await;
+    let mut a = connect_attach(&server, &id).await;
+    wait_for_shell(&mut a).await;
 
     let mut s = UnixStream::connect(&server.path).await.unwrap();
     write_request(
@@ -4177,7 +4196,6 @@ async fn assert_resize_clamps(rows: u16, cols: u16, expected_rows: u16, expected
         resp.error
     );
 
-    let mut a = connect_attach(&server, &id).await;
     write_frame(&mut a, KIND_STREAM_IN, b"echo \"DIM=$(stty size)\"\n").await;
     let marker = format!("DIM={expected_rows} {expected_cols}");
     let acc = read_until_contains(&mut a, marker.as_bytes()).await;
