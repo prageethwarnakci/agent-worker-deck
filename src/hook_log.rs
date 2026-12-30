@@ -253,22 +253,23 @@ pub fn hook_log_path() -> PathBuf {
 /// one. A symlink or anything else is left for the open to refuse. Two hooks
 /// rotating at once can replace `.1` with a nearly empty file and so lose up to
 /// `max` bytes of old lines; that is accepted for a best-effort log.
-pub(crate) fn rotate_if_full(path: &Path, max: u64) {
+pub(crate) fn rotate_if_full(path: &Path, max: u64) -> io::Result<()> {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
+        return Ok(());
     };
     if !(meta.file_type().is_file() && meta.len() >= max) {
-        return;
+        return Ok(());
     }
     let mut rotated = path.as_os_str().to_owned();
     rotated.push(".1");
     let rotated = PathBuf::from(rotated);
-    let _ = std::fs::rename(path, rotated);
+    std::fs::rename(path, rotated)
 }
 
 /// Open for append without following a symlink, without blocking on a FIFO
 /// and owner-only. `deck.log` reopens through this after a rotation; its
-/// startup open is `open_deck_log_file` in `src/main.rs`, with the same flags.
+/// startup open is `open_deck_log_file` in `src/main.rs`, with the same flags:
+/// change the flags in both places.
 pub(crate) fn open_append(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).append(true);
@@ -285,7 +286,7 @@ pub(crate) fn open_append(path: &Path) -> io::Result<File> {
 /// Rotate when full, then append `line` with one `write(2)`, so lines from
 /// parallel hook processes never interleave. Swallows every error.
 fn append_best_effort(path: &Path, line: &str, max_bytes: u64) {
-    rotate_if_full(path, max_bytes);
+    let _ = rotate_if_full(path, max_bytes);
     if let Ok(mut file) = open_append(path) {
         // One call on purpose: `write_all` could split the line in two.
         let _ = file.write(line.as_bytes());
