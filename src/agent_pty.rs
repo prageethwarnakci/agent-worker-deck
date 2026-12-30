@@ -29790,6 +29790,7 @@ mod spawn_tests {
                 background: None,
                 background_revision: None,
                 input_held: None,
+                model: None,
             }),
             spawned_at_ms: None,
             cli_name: None,
@@ -32056,6 +32057,7 @@ mod spawn_tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
         let driver = match asks {
@@ -32938,6 +32940,7 @@ mod spawn_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         let (report, _) = pending.await.unwrap();
         assert_eq!(
@@ -33803,6 +33806,7 @@ mod spawn_tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
         editor
@@ -36046,6 +36050,7 @@ mod spawn_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         for kind in [
             crate::event::EventType::SessionStart,
@@ -36115,6 +36120,7 @@ mod spawn_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         for kind in [
             crate::event::EventType::SessionStart,

@@ -37,9 +37,9 @@ expression: text
         │  o                  Open pull request                                                               │         
         │  u / Ctrl+u         Upgrade (update badge)          W / H           What's new: list / dismiss      │         
         │  U                  Upgrade all daemons                                                             │         
-        │  a / c              Restart notice: list / dismiss                                                  │         
+        │  a / c              Restart notice: list / dismiss  Cards                                           │         
         │  I / X              Interrupted work: list / hide                                                   │         
-        │  PageUp / PageDown  Scroll focused pane                                                             │         
+        │  PageUp / PageDown  Scroll focused pane             b               Show / hide agent badge         │         
         │  v                  Copy mode (select & copy)                                                       │         
         │  F1                 Toggle this help                                                                │         
         │  [Close]                                                                                            │         

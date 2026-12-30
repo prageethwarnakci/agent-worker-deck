@@ -33,6 +33,13 @@ struct ClaudeCodeHookInput {
     // unexpected `source` shape, not just lose the field.
     #[serde(default, deserialize_with = "lenient_string")]
     source: Option<String>,
+    // Issue #12: Claude Code names the model on `SessionStart`, which can omit
+    // it, and from 2.1.345 on events such as `PreToolUse`, `PostToolUse`,
+    // `Stop` and `SubagentStop` too (inside a subagent, the subagent's). Codex
+    // names it on every hook. Lenient as `source` is: an unexpected shape costs
+    // the model only.
+    #[serde(default, deserialize_with = "lenient_string")]
+    model: Option<String>,
     // Issue #714: named for the same reason as `source`, and lenient for the
     // same reason. `error` and `last_assistant_message` ride Claude Code's
     // `StopFailure`; `transcript_path` rides every Claude and Codex event (the
@@ -129,6 +136,9 @@ pub(crate) struct OpenCodeHookInput {
     // files every later session in a folder under the folder's first one.
     #[serde(default, deserialize_with = "lenient_string")]
     agent_session: Option<String>,
+    // Issue #12: the root session's model, as the deck's plugin learned it.
+    #[serde(default, deserialize_with = "lenient_string")]
+    model: Option<String>,
     #[serde(flatten)]
     _extra: HashMap<String, Value>,
 }
@@ -163,6 +173,9 @@ struct AntigravityHookInput {
     /// succeeded.
     #[serde(default, deserialize_with = "lenient_string")]
     error: Option<String>,
+    /// Issue #12: the conversation's model, on every captured event.
+    #[serde(default, deserialize_with = "lenient_string")]
+    model_name: Option<String>,
 }
 
 /// PRD #211: an Antigravity hook payload as the [`AgentEvent`] the deck
@@ -230,6 +243,7 @@ fn antigravity_hook_event(input: &str) -> Option<AgentEvent> {
                 .flatten(),
             tool_use_id: tool_events.then(|| tool("id")).flatten(),
             prompt,
+            model: payload.model_name,
             ..Default::default()
         },
         AgentType::Antigravity,
@@ -2715,6 +2729,7 @@ fn producer_event(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 
@@ -3065,6 +3080,7 @@ fn build_event_typed_with_version(
         turn_id,
         subagent_id,
         reason,
+        model,
         _extra: extra,
     } = input;
 
@@ -3418,6 +3434,8 @@ fn build_event_typed_with_version(
         live_target: None,
         background: None,
         background_revision: None,
+        // Issue #12: a subagent's model is not the card's.
+        model: model.filter(|_| !from_subagent),
     };
     if let Some(mut question) = question {
         question.subagent_id = subagent_id_for_question;
@@ -3846,7 +3864,15 @@ pub(crate) fn build_opencode_event_with_question(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
+    // Issue #12: a subagent's model is not the card's.
+    if !event
+        .metadata
+        .contains_key(crate::event::SUBAGENT_ID_METADATA_KEY)
+    {
+        event.model = input.model;
+    }
     // Issue #2893: the deck hands OpenCode a message as a prompt of its own,
     // the framing and then the message's blocks, which the plugin reports as
     // the turn's prompt. It is the deck's, not the user's: the daemon labels
@@ -3895,6 +3921,8 @@ pub struct AgentEventDetail {
     /// Issue #2944: the turn this `finished` ends was interrupted by the
     /// person ([`crate::event::TURN_INTERRUPTED_METADATA_KEY`]).
     pub interrupted: bool,
+    /// Issue #12: the model Pi's session runs, for the card's badge.
+    pub model: Option<String>,
 }
 
 /// Build the raw [`AgentEvent`] `dot-agent-deck agent-event` sends for a pane
@@ -3929,6 +3957,7 @@ pub fn build_agent_event_cli(
         );
     }
     let prompt = non_blank(detail.prompt);
+    let model = non_blank(detail.model).map(|m| truncate(&m, 120));
     let mut event = AgentEvent {
         session_id: format!("{pane_id}-session"),
         agent_type: AgentType::Pi,
@@ -3946,6 +3975,7 @@ pub fn build_agent_event_cli(
         live_target: None,
         background: None,
         background_revision: None,
+        model,
     };
     if let Some(id) = detail
         .agent_session
@@ -5839,6 +5869,7 @@ mod tests {
                 tool_detail: Some("touch a.txt\necho second line".into()),
                 agent_session: None,
                 interrupted: false,
+                model: None,
             },
         );
         assert_eq!(event.session_id, "pane-7-session");
@@ -5878,6 +5909,7 @@ mod tests {
                     tool_detail: None,
                     agent_session: None,
                     interrupted: false,
+                    model: None,
                 },
             );
             assert_eq!(event.user_prompt, None, "{event:?}");
@@ -5897,6 +5929,7 @@ mod tests {
                 tool_detail: None,
                 agent_session: None,
                 interrupted: false,
+                model: None,
             },
         );
         assert_eq!(
@@ -6004,6 +6037,7 @@ mod tests {
                 tool_detail: Some("\nsecond".into()),
                 agent_session: None,
                 interrupted: false,
+                model: None,
             },
         );
         assert!(event.cwd.is_none());

@@ -285,7 +285,7 @@ fn antigravity_notice_008_agy_typed_in_a_shell_does_not_count() {
     deck.wait_until_grid_then_hold(
         "shell-started Antigravity is identified without a notice",
         Duration::from_millis(500),
-        |grid| grid.contains("Antigravity ·") && !grid.contains(TITLE),
+        |grid| grid.contains("Antigravity (") && !grid.contains(TITLE),
     );
     assert_eq!(read_state(&path)["start_count"], 100);
 }

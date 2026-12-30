@@ -94,6 +94,7 @@ fn tool_start(pane_id: &str) -> AgentEvent {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 

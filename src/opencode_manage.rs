@@ -307,7 +307,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 13;
+const PLUGIN_TEMPLATE_REVISION: u32 = 14;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -358,6 +358,19 @@ globalThis[DAD_GUARD] = true;
 const DAD_TEMPLATE_REVISION = {revision};
 const BINARY_PATH = {binary_path_json};
 const knownSessions = new Map();
+// Raw session id -> the model its latest message or step named, for the card's
+// badge. A child's is kept under the child's id, which no report of the root
+// reads.
+const sessionModels = new Map();
+const noteModel = (sessionID, model) => {{
+  if (idFits(sessionID) && typeof model === "string" && model) {{
+    rememberBounded(sessionModels, sessionID, model.slice(0, 120));
+  }}
+}};
+const modelField = (sessionID) => {{
+  const model = sessionModels.get(sessionID);
+  return model ? {{ model }} : {{}};
+}};
 // Pending user messages, by message id, until their text part arrives: at most
 // MAX_PENDING_USER_MESSAGES, the oldest forgotten first (its prompt is then not
 // reported).
@@ -701,6 +714,7 @@ const sessionPayload = (event, directory) => {{
     // Issue #2495: the root session's own id, which `opencode --session`
     // resumes by; `session_id` is the folder's first session's.
     ...(typeof rawId === "string" && rawId && idFits(rawId) ? {{ agent_session: rawId }} : {{}}),
+    ...modelField(rawId),
     event: event?.type ?? "session.unknown",
     status: status.type,
     cwd,
@@ -1191,6 +1205,8 @@ const handleEvent = async (event, directory) => {
     eventType === "message.created" ||
     eventType === "message.updated"
   ) {
+    const info = event?.properties?.info;
+    noteModel(info?.sessionID, info?.modelID ?? info?.model?.modelID);
     recordUserMessage(event, directory);
     return;
   }
@@ -1318,6 +1334,7 @@ const reportTool = (eventName, sessionID, tool, args, callID, directory) => {
     session_id: sessionId,
     // Issue #2495: the root session's own id (see `sessionPayload`).
     ...(typeof sessionID === "string" && sessionID && idFits(sessionID) ? { agent_session: sessionID } : {}),
+    ...modelField(sessionID),
     event: eventName,
     tool_name: tool,
     tool_input: args,
@@ -1800,6 +1817,7 @@ const v2HandleEvent = async (event, ctx) => {
   } else if (type === "session.inbox.delivered" || type === "session.inbox.cancelled") {
     v2ForgetQueued(data);
   } else if (type === "session.step.started") {
+    noteModel(data.sessionID, data.model?.id);
     v2RecordStepStarted(data);
   } else if (type === "session.step.ended") {
     v2RecordStepEnded(data, false);
@@ -9024,6 +9042,65 @@ await send("session.status", { sessionID: "ses_second", status: { type: "idle" }
         );
     }
 
+    /// Scenario: OpenCode 1.x updates a root session's message and a
+    /// subagent's, each naming a model, and 2.x starts a step naming one. The
+    /// root's reports carry the root's model, and no event of the root's card
+    /// takes the subagent's (issue #12).
+    #[cfg(unix)]
+    #[test]
+    #[spec("dashboard/agent-badge/013")]
+    fn agent_badge_013_opencode_reports_the_root_sessions_model() {
+        let Some(payloads) = run_plugin_driver(
+            r#"
+const hooks = await plugin({ directory: "/work" });
+const send = (type, properties) => hooks.event({ event: { type, properties } });
+const message = (sessionID, modelID) => send("message.updated", { info: { id: "msg_" + sessionID, sessionID, role: "assistant", modelID } });
+await send("session.created", { sessionID: "root", info: { id: "root", directory: "/work" } });
+await message("root", "root-model");
+await send("session.status", { sessionID: "root", status: { type: "busy" } });
+await send("session.created", { sessionID: "child", info: { id: "child", parentID: "root", directory: "/work" } });
+await message("child", "child-model");
+await send("session.status", { sessionID: "child", status: { type: "busy" } });
+await send("session.status", { sessionID: "root", status: { type: "idle" } });
+"#,
+            &[],
+        ) else {
+            return;
+        };
+        let statuses: Vec<_> = payloads
+            .iter()
+            .filter(|p| p["event"] == "session.status" && p.get("subagent_id").is_none())
+            .collect();
+        assert_eq!(statuses.len(), 2, "{payloads:#?}");
+        assert!(
+            statuses.iter().all(|p| p["model"] == "root-model"),
+            "{payloads:#?}"
+        );
+        for payload in &payloads {
+            let event =
+                crate::hook::build_opencode_event(serde_json::from_value(payload.clone()).unwrap())
+                    .expect("every payload maps to an event");
+            assert_ne!(event.model.as_deref(), Some("child-model"), "{payload}");
+        }
+
+        let Some((payloads, _)) = run_v2_driver(
+            r#"
+await emit("session.created", { sessionID: "s1", location: { directory: "/work" } });
+await emit("session.step.started", { sessionID: "s1", assistantMessageID: "a1", agent: "build", model: { id: "step-model", providerID: "anthropic" }, started: 1 });
+await emit("session.execution.started", { sessionID: "s1" });
+await sleep(200);
+"#,
+        ) else {
+            return;
+        };
+        assert!(
+            payloads
+                .iter()
+                .any(|p| p["event"] == "session.status" && p["model"] == "step-model"),
+            "{payloads:#?}"
+        );
+    }
+
     /// Scenario: OpenCode 1.x compacts a session (the sequence measured on
     /// 1.19.5 for `POST /session/<id>/summarize`): the user message that asks
     /// for it carries a `compaction` part before the summary is written. The
@@ -10655,8 +10732,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            13,
-            "fdb2a982ce53d4cb18d6225b17d74ebbcc0ed43e02bc7af7bbd5277b6a311305",
+            14,
+            "b72dd70afc68320ba3411b6723626cff552e1542996cf64cfa176cc6ed722d9e",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

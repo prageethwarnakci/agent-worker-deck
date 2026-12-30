@@ -13758,6 +13758,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -15129,6 +15130,7 @@ mod tests {
                 background: None,
                 background_revision: None,
                 input_held: None,
+                model: None,
             };
             let json = serde_json::to_string(&snap).expect("SessionSnapshot serializes");
             let back: SessionSnapshot =
@@ -15183,6 +15185,7 @@ mod tests {
                 background: None,
                 background_revision: None,
                 input_held: None,
+                model: None,
             }),
             spawned_at_ms: None,
             cli_name: None,
@@ -16188,6 +16191,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         let payload = serde_json::to_vec(&BroadcastMsg::Event(event)).unwrap();
 

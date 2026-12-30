@@ -2809,6 +2809,9 @@ struct UiState {
     pull_request_launch: u64,
     /// PRD #1258 M3 — what the host overlay shows: the attached daemon's last
     /// answer, or that one is on its way.
+    /// Issue #12: the person hid the cards' agent badges. Shown at start, and
+    /// the choice is not saved.
+    agent_badge_hidden: bool,
     host_metrics: HostMetricsView,
     /// PRD #1258 M3 — when [`Self::host_metrics`] last received an answer, so the
     /// open overlay knows when to ask again (see [`poll_host_metrics`]). `None`
@@ -3393,6 +3396,7 @@ impl UiState {
             pending_last_command: None,
             last_command_reader: None,
             pull_request_launch: 0,
+            agent_badge_hidden: false,
             host_metrics: HostMetricsView::Loading,
             host_metrics_received_at: None,
             host_metrics_reader: None,
@@ -7466,6 +7470,9 @@ pub enum Action {
     /// daemon for its host sample. Reached from the dashboard `host_metrics`
     /// binding (default `m`).
     OpenHostMetrics,
+    /// Issue #12: show or hide the cards' agent badges (command-mode
+    /// `toggle_agent_badge` key, default `b`).
+    ToggleAgentBadge,
     /// PRD #385 M5: open copy mode on the focused pane (command-mode
     /// `copy_mode` key, default `v`).
     EnterCopyMode,
@@ -11714,6 +11721,10 @@ fn handle_normal_key(
     if pressed(KbAction::HostMetrics) {
         return Action::OpenHostMetrics;
     }
+    // Issue #12: the cards' agent badges (default `b`).
+    if kb.matches(KbAction::ToggleAgentBadge, &key) {
+        return Action::ToggleAgentBadge;
+    }
     // PRD #1666 §6.4: the selected card's deck messages waiting on Retry or
     // Cancel (default `i`). The dispatcher resolves the card.
     if kb.matches(KbAction::InboxAttention, &key) && total > 0 {
@@ -15604,6 +15615,15 @@ fn dispatch_action(
                 reader.request(DAEMON_REQUEST_TIMEOUT);
             }
         }
+        Action::ToggleAgentBadge => {
+            ui.agent_badge_hidden = !ui.agent_badge_hidden;
+            let shown = if ui.agent_badge_hidden {
+                "hidden"
+            } else {
+                "shown"
+            };
+            ui.status_message = Some((format!("Agent badge: {shown}"), std::time::Instant::now()));
+        }
         Action::CloseHostMetrics => {
             if ui.mode == UiMode::HostMetrics {
                 ui.mode = UiMode::Normal;
@@ -17909,6 +17929,7 @@ mod saved_restore_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -25295,6 +25316,7 @@ fn render_card_grid(
                 declared_agent_type,
                 now,
                 card_reads_observing(ui, observing_agents, session),
+                !ui.agent_badge_hidden,
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -30069,6 +30091,14 @@ fn render_help_overlay(
                 n(KbAction::DismissWhatsNew)
             )
         )),
+        // Issue #12: in this column for the same reason.
+        Line::from(""),
+        Line::styled("  Cards", cyan),
+        Line::from(""),
+        Line::from(format!(
+            "  {:<16}Show / hide agent badge",
+            n(KbAction::ToggleAgentBadge)
+        )),
     ];
 
     let column_width: u16 = 50;
@@ -32636,6 +32666,30 @@ fn render_ended_role_card(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Issue #12: the badge's words, `<type> (<model>)`, or the type alone when no
+/// model is known. The vendor's prefix is left off where the type already says
+/// whose model it is; OpenCode and Pi run any vendor's, so theirs stays.
+fn agent_badge_text(agent: &AgentType, model: Option<&str>) -> String {
+    let any_vendor = matches!(agent, AgentType::OpenCode | AgentType::Pi);
+    let model = model.map(|model| {
+        ["claude-", "gpt-", "gemini-", "llama-", "mistral-"]
+            .iter()
+            .filter(|_| !any_vendor)
+            .find_map(|prefix| {
+                model
+                    .get(..prefix.len())
+                    .filter(|head| head.eq_ignore_ascii_case(prefix))
+                    .map(|_| &model[prefix.len()..])
+            })
+            .unwrap_or(model)
+            .trim()
+    });
+    match model.filter(|model| !model.is_empty()) {
+        Some(model) => format!("{agent} ({model})"),
+        None => agent.to_string(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_session_card(
     frame: &mut Frame,
@@ -32668,6 +32722,8 @@ fn render_session_card(
     // Issue #33: whether this session's card reads `Observing`, as
     // [`card_reads_observing`] decides.
     observing: bool,
+    // Issue #12: whether the title carries the agent badge (the `b` toggle).
+    show_badge: bool,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -32750,10 +32806,20 @@ fn render_session_card(
     let label_after_badge = display_name
         .map(|name| format!(" · {name} "))
         .unwrap_or_else(|| format!(" · {id_display} "));
+    // Issue #12: a placeholder has no agent to name, so it has no badge.
+    // Without one the badge segment stays, empty: the narrow-card fitting
+    // below reads the segments by position.
+    let (badge, plain_badge, label_after_badge) = if show_badge && !is_placeholder {
+        let badge = agent_badge_text(&shown_agent_type, session.model().as_deref());
+        (badge, shown_agent_type.to_string(), label_after_badge)
+    } else {
+        let label = label_after_badge.trim_start().to_string();
+        (String::new(), String::new(), label)
+    };
     let title_segments: Vec<(String, Style)> = {
         let mut segs = vec![
             (format!(" {sel_prefix}{num_prefix}"), shortcut_style),
-            (format!("{shown_agent_type}"), badge_style),
+            (badge, badge_style),
             (label_after_badge, title_bold),
         ];
         // Issue #37: a dispatcher's label follows the name, ahead of the
@@ -32823,11 +32889,19 @@ fn render_session_card(
     // `flash_dot`'s `●` is ambiguous-width, so one column), so measuring in
     // columns left this budget as it was.
     let max_title = (area.width as usize).saturating_sub(badge_width + 2);
-    let title_width: usize = title_segments
-        .iter()
-        .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
-        .sum();
+    let width_of = |segments: &[(String, Style)]| -> usize {
+        segments
+            .iter()
+            .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+            .sum()
+    };
     let mut title_segments = title_segments;
+    // Issue #12: on a title that does not fit, the model gives way first, and
+    // what is left is fitted as a title without one.
+    if width_of(&title_segments) > max_title {
+        title_segments[1].0 = plain_badge;
+    }
+    let title_width = width_of(&title_segments);
     // Issue #2075: a question the agent is waiting on, and how long it has
     // waited — the desktop tile's badge, in the same words. It ends the title
     // where the whole title still fits beside it, and takes a row of its own
@@ -33255,9 +33329,11 @@ fn fit_lettered_title(segments: &mut [(String, Style)], name: &str, budget: usiz
         }
     };
     let lead_width = width(lead.as_str());
-    let typed = lead_width + width(agent.as_str()) + width(" · ");
+    // With no badge the name follows the card number directly (issue #12).
+    let separator = if agent.is_empty() { "· " } else { " · " };
+    let typed = lead_width + width(agent.as_str()) + width(separator);
     if let Some(short) = fit_lettered(name, room.saturating_sub(typed)) {
-        *label = format!(" · {}", spaced(short, typed));
+        *label = format!("{separator}{}", spaced(short, typed));
         return;
     }
     agent.clear();
@@ -34565,6 +34641,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 declared_agent_type,
                 now,
                 false,
+                true,
             );
         })
         .expect("TestBackend draw should succeed");
@@ -34641,6 +34718,7 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     now,
                     false,
+                    true,
                 );
             }
         })
@@ -43795,6 +43873,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         state.apply_event(event1.clone());
 
@@ -43820,6 +43899,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         state.apply_event(event2);
 
@@ -43891,6 +43971,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
 
@@ -43961,6 +44042,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         state.apply_event(event.clone());
 
@@ -44377,6 +44459,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
 
@@ -45384,6 +45467,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
         state
@@ -45428,6 +45512,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
 
@@ -45457,6 +45542,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
 
@@ -45487,6 +45573,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         state.apply_event(AgentEvent {
             session_id: "s2".to_string(),
@@ -45505,6 +45592,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
 
         let mut ui = default_ui();
@@ -45534,6 +45622,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         state.apply_event(AgentEvent {
             session_id: "s2".to_string(),
@@ -45552,6 +45641,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
 
         let mut ui = default_ui();
@@ -45583,6 +45673,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
 
         let mut ui = default_ui();
@@ -49019,6 +49110,7 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    true,
                 );
             })
             .unwrap();
@@ -49261,7 +49353,7 @@ mod tests {
     /// schedule author. The dispatcher's card reads `ClaudeCode · my-project ·
     /// Dispatcher` with no letter, and the others have nothing after their
     /// names. With its agent not yet identified, the dispatcher's card reads
-    /// `No agent · my-project · Dispatcher`.
+    /// `· my-project · Dispatcher`, with no agent badge.
     #[test]
     #[spec("dispatch/card-label/005")]
     fn card_label_005_a_dispatcher_card_reads_dispatcher_after_its_name() {
@@ -49308,9 +49400,86 @@ mod tests {
             .agent_type = AgentType::None;
         let drawn = drawn_deck(&state, &mut ui);
         assert!(
-            drawn.contains("No agent · my-project · Dispatcher "),
+            drawn.contains(" · my-project · Dispatcher ") && !drawn.contains("No agent · "),
             "{drawn}"
         );
+    }
+
+    /// Scenario: draw 40-column cards for a plain name, a lettered
+    /// orchestrator title and a dispatcher, each with and without a reported
+    /// model. The title rows are the same, so the model gives way to the name;
+    /// an 80-column card shows it.
+    #[test]
+    #[spec("dashboard/agent-badge/011")]
+    fn agent_badge_011_the_model_gives_way_on_a_narrow_card() {
+        let title = |name: &str, kind: Option<&str>, model: Option<&str>, width: u16| -> String {
+            let mut session = make_session(SessionStatus::Thinking);
+            session.recent_events.push_back(badge_model_event(model));
+            let name = name.to_string();
+            let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_session_card(
+                        frame,
+                        frame.area(),
+                        &session,
+                        0,
+                        false,
+                        Some(&name),
+                        kind,
+                        Some(1),
+                        CardDensity::Normal,
+                        UiMode::Normal,
+                        None,
+                        Utc::now(),
+                        false,
+                        true,
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..width).map(|x| buffer[(x, 0)].symbol()).collect()
+        };
+        for (name, kind) in [
+            ("worker", None),
+            ("Orchestrator(A)", None),
+            ("my-project", Some("Dispatcher")),
+        ] {
+            let narrow = title(name, kind, Some("claude-opus-4-1"), 40);
+            assert_eq!(narrow, title(name, kind, None, 40), "{name}");
+            assert!(!narrow.contains("opus"), "{narrow}");
+            let wide = title(name, kind, Some("claude-opus-4-1"), 80);
+            assert!(wide.contains("ClaudeCode (opus-4-1)"), "{wide}");
+        }
+        let plain = title("worker", None, Some("claude-opus-4-1"), 40);
+        assert!(plain.contains("ClaudeCode · worker"), "{plain}");
+    }
+
+    /// Scenario: word the badge for each agent type with a model that carries
+    /// its vendor's prefix. OpenCode and Pi keep the prefix; the others drop
+    /// it.
+    #[test]
+    #[spec("dashboard/agent-badge/012")]
+    fn agent_badge_012_opencode_and_pi_keep_the_vendor_prefix() {
+        let text = |agent| agent_badge_text(&agent, Some("gpt-5.1"));
+        assert_eq!(text(AgentType::OpenCode), "OpenCode (gpt-5.1)");
+        assert_eq!(text(AgentType::Pi), "Pi (gpt-5.1)");
+        assert_eq!(text(AgentType::Codex), "Codex (5.1)");
+        assert_eq!(
+            agent_badge_text(&AgentType::ClaudeCode, Some("claude-opus-4-1")),
+            "ClaudeCode (opus-4-1)"
+        );
+    }
+
+    fn badge_model_event(model: Option<&str>) -> crate::event::AgentEvent {
+        serde_json::from_value(serde_json::json!({
+            "session_id": "badge",
+            "agent_type": "claude_code",
+            "event_type": "thinking",
+            "timestamp": "2026-12-30T12:00:00Z",
+            "model": model,
+        }))
+        .expect("an AgentEvent")
     }
 
     /// Scenario: draw one dispatcher, then a second and a third, close the
@@ -49417,6 +49586,7 @@ mod tests {
                     None,
                     Utc::now(),
                     observing,
+                    true,
                 );
             })
             .unwrap();
@@ -49799,6 +49969,7 @@ mod tests {
                         None,
                         now,
                         false,
+                        true,
                     );
                 })
                 .unwrap();
@@ -49943,6 +50114,7 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    true,
                 );
             })
             .unwrap();
@@ -50270,6 +50442,7 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    true,
                 );
             })
             .unwrap();
@@ -50922,6 +51095,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
 
@@ -52442,6 +52616,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             };
             if subagent {
                 e.metadata.insert(
@@ -52591,6 +52766,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }
         }
 
@@ -52691,6 +52867,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         sessions.get_mut("orch-pane-real").unwrap().recent_events = real_events.clone();
         assert_eq!(
@@ -52725,6 +52902,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         sessions.get_mut("orch-pane-real").unwrap().recent_events = real_events.clone();
         assert_eq!(
@@ -65498,6 +65676,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         state.apply_event(event(EventType::SessionStart, HashMap::new()));
         state.apply_event(event(EventType::Idle, HashMap::new()));

@@ -912,6 +912,7 @@ fn rearm_context_with_pruned_file(deck: &TuiDeck, clear: bool, prune: bool) -> S
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     common::write_hook_line(
         deck.hook_socket_path(),

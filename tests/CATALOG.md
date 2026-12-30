@@ -3853,7 +3853,7 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 ##### dashboard/help/002 — Help overlay content matches the committed snapshot.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** `insta` file snapshot of the overlay buffer; the Ctrl+D row describes a bidirectional command-mode / pane-input toggle rather than the one-way destination `Command mode (dashboard)`; the dashboard shortcuts advertise the `m` host-metrics overlay, and the plain-letter commands list their `Ctrl` form after the letter (`m / Ctrl+m`, PR #1672).
+- **Asserts:** `insta` file snapshot of the overlay buffer; the Ctrl+D row describes a bidirectional command-mode / pane-input toggle rather than the one-way destination `Command mode (dashboard)`; the dashboard shortcuts advertise the `m` host-metrics overlay, one row advertises `b` for the agent badges, and the plain-letter commands list their `Ctrl` form after the letter (`m / Ctrl+m`, PR #1672).
 - **Does not assert:** dynamic content (none today).
 - **Platform coverage:** mac+linux+windows.
 
@@ -4033,6 +4033,99 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Agent:** none.
 - **Asserts:** WaitingForInput sticks until the matching `PostToolUse` or permission resolution.
 - **Does not assert:** other badges' precedence rules — covered separately as each is added.
+- **Platform coverage:** mac+linux.
+
+#### dashboard/agent-badge
+
+##### dashboard/agent-badge/001 — The badge is shown at start and a plain `b` in command mode hides and shows it on every card.
+- **Layer:** L2.
+- **Agent:** none.
+- **Asserts:** `ClaudeCode (Opus)` and `Codex (5.1-codex-mini)` with no key pressed; after `b`, `Agent badge: hidden`, type and model gone and cards kept; after a second `b`, `Agent badge: shown` and both back.
+- **Does not assert:** colours.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/002 — The card title follows the reported model.
+- **Layer:** L2.
+- **Agent:** none.
+- **Asserts:** vendor prefixes stripped in any case, a later model replaces, an event without one keeps it, blank draws no brackets, a long model is cut to 40, bidi and zero-width characters are removed.
+- **Does not assert:** terminal control characters, which the PTY parser consumes (see 007).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/003 — A placeholder card shows no badge.
+- **Layer:** L2.
+- **Agent:** none.
+- **Asserts:** an empty pane's title carries no `No agent ·` badge and no card reads `No agent (`.
+- **Does not assert:** the ended-role card.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/004 — `b` typed into a pane goes to the agent.
+- **Layer:** L2.
+- **Agent:** none.
+- **Asserts:** the typed text reaches the pane and the badge stays shown.
+- **Does not assert:** `b` in filter, rename or form fields.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/005 — A reconnecting TUI has the model and not the toggle.
+- **Layer:** L2.
+- **Agent:** none.
+- **Asserts:** a TUI shows the model from the snapshot, and after it hides the badge and detaches, a second TUI with the same HOME shows it again.
+- **Does not assert:** that no file records the choice outside HOME.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/006 — `model` is an optional field on events and snapshots.
+- **Layer:** pure-data.
+- **Agent:** none.
+- **Asserts:** it round-trips, an older payload parses, and an unset model is not sent.
+- **Does not assert:** interoperation with a previous release binary (the cross-version job).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/007 — The snapshot keeps the latest model, cleaned and bounded.
+- **Layer:** pure-data.
+- **Agent:** none.
+- **Asserts:** replacement, no clearing by an event without one, control, format and bidi characters and the title's `·` separator stripped, at most 40.
+- **Does not assert:** the vendor-prefix strip, which is display only (see 002).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/008 — The model survives snapshot hydration.
+- **Layer:** pure-data.
+- **Agent:** none.
+- **Asserts:** a session seeded from the wire snapshot keeps the model.
+- **Does not assert:** the card (see 005).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/009 — Claude Code and Codex hooks report the model.
+- **Layer:** subprocess.
+- **Agent:** none.
+- **Asserts:** the event emitted by `hook --agent claude-code` and `--agent codex` carries `model`; a non-string one does not lose the event, and a Claude Code subagent's model is not reported.
+- **Does not assert:** a real agent's payload, or the `wrap` path.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/010 — Antigravity hooks report the model.
+- **Layer:** subprocess.
+- **Agent:** none.
+- **Asserts:** a captured payload's `modelName` arrives as the event's `model`.
+- **Does not assert:** a real `agy`.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/011 — The model gives way to the name on a narrow card.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** at 40 columns, the title of a plain, a lettered and a dispatcher card is the same with a model as without; at 80 it shows the model.
+- **Does not assert:** colours.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/012 — OpenCode and Pi badges keep the vendor prefix.
+- **Layer:** pure-data.
+- **Agent:** none.
+- **Asserts:** the badge words keep the prefix for OpenCode and Pi and drop it for Claude Code and Codex.
+- **Does not assert:** the drawn card (see 002).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/013 — The OpenCode plugin reports the root session's model.
+- **Layer:** subprocess.
+- **Agent:** none.
+- **Asserts:** 1.x message and 2.x step models arrive on the root's status reports, and a subagent's model is on none of the root's events.
+- **Does not assert:** a real OpenCode.
 - **Platform coverage:** mac+linux.
 
 #### status/badge

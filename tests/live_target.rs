@@ -81,6 +81,7 @@ fn live_target_002_writability_survives_recent_event_eviction() {
         }),
         background: None,
         background_revision: None,
+        model: None,
     });
 
     for offset in 1..=51 {
@@ -101,6 +102,7 @@ fn live_target_002_writability_survives_recent_event_eviction() {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
     }
 

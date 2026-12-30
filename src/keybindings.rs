@@ -122,6 +122,8 @@ pub enum Action {
     WhatsNew,
     /// PRD #2905: dismiss the What's new hint without opening the list.
     DismissWhatsNew,
+    /// Issue #12: show or hide the cards' agent badges (command mode).
+    ToggleAgentBadge,
 }
 
 /// Static description of one action: which section it lives in, its config
@@ -487,6 +489,15 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "dismiss_whats_new",
         default: "H",
         description: "Dismiss the What's new hint",
+    },
+    // Issue #12: `b` is free in command mode. Last in canonical order, for the
+    // reason `host_metrics` is.
+    ActionSpec {
+        action: Action::ToggleAgentBadge,
+        section: Section::Dashboard,
+        name: "toggle_agent_badge",
+        default: "b",
+        description: "Show / hide agent badge",
     },
 ];
 

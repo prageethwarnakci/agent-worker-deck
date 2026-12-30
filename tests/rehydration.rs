@@ -335,6 +335,7 @@ fn drive_session_to_working(state: &mut AppState, session_id: &str, pane_id: &st
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     state.apply_event(mk(EventType::SessionStart, None, None, None));
     state.apply_event(mk(
@@ -3077,6 +3078,7 @@ fn live_005_post_reconnect_session_start_remaps_onto_seeded_card() {
         background: None,
         background_revision: None,
         input_held: None,
+        model: None,
     };
 
     // Hydration seeds the card from the snapshot; agent_id is minted on it so
@@ -3119,6 +3121,7 @@ fn live_005_post_reconnect_session_start_remaps_onto_seeded_card() {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     });
 
     let sessions: Vec<&SessionState> = state
@@ -3243,6 +3246,7 @@ async fn run_hostile_live_list_server(listener: UnixListener) {
                         background: None,
                         background_revision: None,
                         input_held: None,
+                        model: None,
                     }),
                     spawned_at_ms: None,
                     cli_name: None,
@@ -3967,6 +3971,7 @@ async fn live_017_reconnect_adopts_the_daemons_pane_generation_inner() {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
 
     // The daemon sees the whole history: the wrapper, Codex's announcement,

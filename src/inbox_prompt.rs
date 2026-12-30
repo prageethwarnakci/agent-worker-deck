@@ -1689,6 +1689,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -1777,6 +1778,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         let ids = DeckPromptIds {
             opened: vec![ID.into(), OTHER.into()],

@@ -128,13 +128,15 @@ The desktop tile and the TUI card show `✉N queued` for messages awaiting ackno
 
 *This section is about the TUI. The desktop app's rows are described on [Desktop app → Dashboard](desktop/dashboard.md#rows-and-columns).*
 
-- **Title row**: the card number, the agent type, the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot, the status and the [inbox line](#message-delivery).
+- **Title row**: the card number, the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it; on a card too narrow for the whole title, the model is left out first), the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot, the status and the [inbox line](#message-delivery).
 - **`Dir:`**: the working directory's basename.
 - **`Background:`**: [work left running after a turn](#work-left-running-after-a-turn).
 - **`Prmt:`**: the most recent prompt or prompts.
 - **Recent tool calls**: the last commands the agent ran.
 - **`Last:` and `Tools:`**: time since the last activity and the tool-call count, bottom right; narrow cards shorten them to `2m · 14`.
 - **Pull request**: bottom left, for example `#1234 ⊙ ✓ ◉` ([Pull request badge](#pull-request-badge)).
+
+The model appears once the agent has reported one. Claude Code reports it when a session starts and, from version 2.1.345, also on tool calls and when a turn ends, so after `/model` the card updates at the next of these; an older version keeps the old name until the next session start. OpenCode reports it from your first message. Codex shows none while the deck's Codex hooks are not trusted, or under `dot-agent-deck wrap` without them. Devin has not been seen to report one.
 
 | Density | Prompts shown | Recent tool calls shown |
 |---|---|---|

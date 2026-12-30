@@ -436,6 +436,9 @@ enum Commands {
         /// A short description of the tool call, e.g. its command or path.
         #[arg(long = "tool-detail", allow_hyphen_values = true)]
         tool_detail: Option<String>,
+        /// The model the session runs, shown in the card's badge (issue #12).
+        #[arg(long, allow_hyphen_values = true)]
+        model: Option<String>,
         /// Accepted and ignored. Pi extensions from before PRD #1666 pass it on
         /// every report to declare that they report every prompt; nothing reads
         /// that any more, so the flag does nothing.
@@ -3341,6 +3344,7 @@ fn main() -> ExitCode {
             prompt,
             tool_name,
             tool_detail,
+            model,
             _reports_prompts,
             turn_reply_stdin,
             _turn_reply_failed,
@@ -3396,6 +3400,7 @@ fn main() -> ExitCode {
                     tool_detail,
                     agent_session,
                     interrupted,
+                    model,
                 },
             );
             // Issue #318: present this pane's hook capability token.

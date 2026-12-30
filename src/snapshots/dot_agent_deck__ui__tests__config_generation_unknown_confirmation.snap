@@ -3,7 +3,7 @@ source: src/ui.rs
 expression: dialog
 ---
  agent-worker-deck — 1 agent(s)
-┏ ▸ 1 No agent · pane-config… ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● No agent ┓
+┏ ▸ 1 · pane-config… ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● No agent ┓
 ┃Dir:  project-on-the-daemon                                            ┃
 ┃Launch an agent to get started                                         ┃
 ┃                                                                       ┃

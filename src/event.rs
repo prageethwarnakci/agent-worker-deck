@@ -1449,6 +1449,13 @@ pub struct AgentEvent {
     /// shape as `background`, and stripped from producer frames the same way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_revision: Option<u64>,
+    /// Issue #12: the model the agent says it runs, as it named it, for the
+    /// card's badge. Additive optional, so no `PROTOCOL_VERSION` bump. Absent
+    /// means the event says nothing about the model, not that there is none.
+    /// Producer text: [`crate::state::AppState::apply_event`] cleans and cuts
+    /// it before a card keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// Issue #1678: background work an agent left running after its turn ended —
@@ -5760,6 +5767,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         let json = serde_json::to_string(&event).unwrap();
         // Both fields must appear on the wire when set…
@@ -5796,6 +5804,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         let json = serde_json::to_string(&event).unwrap();
         assert!(
@@ -6281,6 +6290,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         let json = serde_json::to_string(&event).expect("serialize");
         assert!(matches!(

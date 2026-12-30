@@ -39,6 +39,7 @@ fn prompt_event(prompt: &str, at: chrono::DateTime<Utc>) -> AgentEvent {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 

@@ -3155,6 +3155,7 @@ fn card_of(summary: &InboxSummary) -> crate::inbox_display::CardInbox {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     });
     state.apply_inbox_summary("p", "a", summary);
     state.sessions["gen-p"].card_inbox().unwrap_or_default()

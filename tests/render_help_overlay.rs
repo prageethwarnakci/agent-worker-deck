@@ -133,7 +133,7 @@ fn help_001_overlay_documents_canonical_shortcut_set() {
     );
 }
 
-/// Scenario: Render the default help overlay into a `TestBackend` buffer and snapshot its complete text. The Ctrl+D row must describe a bidirectional command-mode / pane-input toggle, and the dashboard shortcuts must advertise the `m` host-metrics overlay.
+/// Scenario: Render the default help overlay into a `TestBackend` buffer and snapshot its complete text. The Ctrl+D row must describe a bidirectional command-mode / pane-input toggle, and the dashboard shortcuts must advertise the `m` host-metrics overlay and the `b` agent-badge toggle.
 #[spec("dashboard/help/002")]
 #[test]
 fn help_002_overlay_documents_ctrl_d_toggle() {
@@ -146,6 +146,11 @@ fn help_002_overlay_documents_ctrl_d_toggle() {
     assert!(
         host_row.split_whitespace().any(|word| word == "m"),
         "help must show the default m host-metrics key\n{buf}"
+    );
+    assert!(
+        buf.lines()
+            .any(|row| row.contains("agent badge") && row.split_whitespace().any(|w| w == "b")),
+        "help must show the b agent-badge toggle\n{buf}"
     );
     insta::assert_snapshot!(buf);
     assert!(

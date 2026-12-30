@@ -196,6 +196,7 @@ export function buildAgentEventArgv(
 	detail: AgentEventDetail = {},
 	session?: string,
 	interrupted = false,
+	model?: string,
 ): string[] {
 	if (!isAgentEventType(type)) {
 		throw new Error(
@@ -229,6 +230,9 @@ export function buildAgentEventArgv(
 	// Issue #2944: only a turn's end can be one the person interrupted.
 	if (interrupted && type === "finished") {
 		argv.push(INTERRUPTED_FLAG);
+	}
+	if (nonBlankString(model) !== undefined) {
+		argv.push(`${MODEL_FLAG}=${model}`);
 	}
 	return argv;
 }
@@ -366,6 +370,8 @@ export interface AgentEventReport {
 	session?: string;
 	/** The person interrupted the turn this report ends (issue #2944). */
 	interrupted?: boolean;
+	/** The id of the model the session runs, for the card's badge. */
+	model?: string;
 }
 
 /**
@@ -391,6 +397,21 @@ export function settledInterrupted(event: unknown, latestReply: boolean): boolea
 export function replyInterrupted(event: unknown): boolean | undefined {
 	const message = asRecord(asRecord(event)?.message);
 	return message?.role === "assistant" ? message.stopReason === "aborted" : undefined;
+}
+
+/** The `agent-event` flag that names the model the session runs. */
+export const MODEL_FLAG = "--model";
+
+/**
+ * The id of the model `ctx` runs (`ctx.model.id`), or `undefined` when the
+ * context cannot say.
+ */
+export function modelIdOf(ctx: unknown): string | undefined {
+	try {
+		return nonBlankString((ctx as { model?: { id?: unknown } } | undefined)?.model?.id);
+	} catch {
+		return undefined;
+	}
 }
 
 /** The `agent-event` flag that carries Pi's own session id (issue #2495). */
@@ -518,6 +539,7 @@ export function reportArgvAt(
 	level: ReportLevel,
 	withSession = false,
 	withInterrupted = false,
+	withModel = false,
 ): string[] | null {
 	switch (level) {
 		case "detail":
@@ -526,6 +548,7 @@ export function reportArgvAt(
 				report.detail,
 				withSession ? report.session : undefined,
 				withInterrupted && report.interrupted === true,
+				withModel ? report.model : undefined,
 			);
 		case "lifecycle":
 			return isAgentState(report.type) ? buildAgentEventArgv(report.type) : null;
@@ -568,12 +591,14 @@ export function createReporter(run: (argv: string[], signal?: AbortSignal) => Pr
 	let level: ReportLevel = "detail";
 	let sessions = true;
 	let interrupts = true;
+	let models = true;
 	const send = async (report: AgentEventReport, signal?: AbortSignal): Promise<void> => {
 		let tried: ReportLevel | null = level;
 		let withSession = sessions && agentSessionId(report.session) !== undefined;
 		let withInterrupted = interrupts && report.interrupted === true;
+		let withModel = models && nonBlankString(report.model) !== undefined;
 		while (tried !== null) {
-			const argv = reportArgvAt(report, tried, withSession, withInterrupted);
+			const argv = reportArgvAt(report, tried, withSession, withInterrupted, withModel);
 			if (argv === null) {
 				return;
 			}
@@ -584,8 +609,13 @@ export function createReporter(run: (argv: string[], signal?: AbortSignal) => Pr
 			} catch (err) {
 				if (err instanceof DeckExecError && isUnsupportedFlagFailure(err.outcome)) {
 					// The newest flag is dropped first, for the rest of the
-					// session: the interrupt (issue #2944), then the session id
-					// (issue #2495).
+					// session: the model, the interrupt (issue #2944), then the
+					// session id (issue #2495).
+					if (withModel) {
+						withModel = false;
+						models = false;
+						continue;
+					}
 					if (withInterrupted) {
 						withInterrupted = false;
 						interrupts = false;

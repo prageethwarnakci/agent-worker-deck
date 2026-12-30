@@ -74,6 +74,7 @@ fn event(event_type: EventType) -> AgentEvent {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 

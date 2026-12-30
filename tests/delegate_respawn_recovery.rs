@@ -417,6 +417,7 @@ async fn session_start(cwd: &std::path::Path, pane_id: &str, agent_id: &str) -> 
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     dot_agent_deck::event::agent_event_line(
         &event,

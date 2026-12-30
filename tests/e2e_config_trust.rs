@@ -2501,6 +2501,7 @@ fn inject_event(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     let line = serde_json::to_string(&event).expect("serialize the synthetic event");
     common::write_hook_line(hook_socket, &line).expect("inject the synthetic event");

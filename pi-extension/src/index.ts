@@ -61,6 +61,7 @@ import {
 	piMessageText,
 	replyInterrupted,
 	resolveDeckBin,
+	modelIdOf,
 	sessionIdOf,
 	settledInterrupted,
 	spawnFailureMessage,
@@ -1712,6 +1713,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 			// cannot say sends the report without it.
 			decided.session = sessionIdOf(ctx);
 			decided.interrupted = wasInterrupted;
+			decided.model = modelIdOf(ctx);
 			await reporter.send(decided, ctx.signal);
 		});
 	};

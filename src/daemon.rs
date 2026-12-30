@@ -3466,6 +3466,7 @@ pub(crate) fn deck_question_event(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 
@@ -3971,6 +3972,7 @@ fn turn_interrupted_event(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 
@@ -4928,6 +4930,7 @@ pub(crate) fn status_signal_event(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     if let Some(question) = question {
         event.set_question(question);
@@ -5158,6 +5161,7 @@ pub(crate) fn codex_rollout_failure_event(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 
@@ -5379,6 +5383,7 @@ fn install_delivery_notice_sink(
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             };
             let _ = event_tx.send(BroadcastMsg::Event(event.clone()));
             guard.apply_daemon_report_event(event);
@@ -6232,6 +6237,7 @@ async fn run_shell_activity_monitor_with<S, F, T>(
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             };
 
             // One ordered ingestion step (apply + broadcast under a single
@@ -10782,6 +10788,7 @@ mod quota_admission_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -12090,6 +12097,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         assert!(forged.is_daemon_pane_closed(), "precondition");
         ingest_event(&state, &event_tx, &registry, forged).await;
@@ -12260,6 +12268,7 @@ mod hook_ingestion_tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }
         }
 
@@ -12511,6 +12520,7 @@ mod hook_ingestion_tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }))
             .expect("surface broadcast-only card");
         let BroadcastMsg::Event(surface) = attached_rx.recv().await.expect("surface event") else {
@@ -12605,6 +12615,7 @@ mod hook_ingestion_tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
         let (event_tx, mut attached_rx) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
@@ -14153,6 +14164,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         assert_eq!(
             state.read().await.sessions["sess-370"].status,
@@ -14262,6 +14274,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
 
         // Generation 1, then the same-agent restart that rolls the generation
@@ -14390,6 +14403,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
 
         // One wedged sample, then honest ones. The sampler is the REAL
@@ -14544,6 +14558,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         state
             .write()
@@ -14659,6 +14674,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         // `SessionStart` creates the card (and the `pane_hook_session_id`
         // correlation the monitor needs); `ShellBusy` promotes it to `Working`,
@@ -14779,6 +14795,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         assert_eq!(
             state.read().await.sessions[SESSION].status,
@@ -14955,6 +14972,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         state
             .write()
@@ -15160,6 +15178,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         {
             let mut guard = state.write().await;
@@ -19017,6 +19036,7 @@ mod hook_ingestion_tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
             assert!(
                 guard
@@ -19084,6 +19104,7 @@ mod hook_ingestion_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -22955,6 +22976,7 @@ mod question_hold_tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         let question = crate::question::claude_permission_request(
             id.to_string(),
@@ -24724,6 +24746,7 @@ mod late_question_tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }
         }
     }

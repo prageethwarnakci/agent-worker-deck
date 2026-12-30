@@ -608,6 +608,21 @@ describe("report levels for decks of every age", () => {
 		assert.equal(cli.calls.length, 2, "a detail report has nothing to send to such a deck");
 	});
 
+	test("a deck that predates --model drops it once and keeps the detail", async () => {
+		const cli = fakeCli(DETAIL_FLAGS);
+		const reporter = createReporter(cli.run);
+		const report = { ...lifecycle, model: "claude-opus-4-1" };
+		await reporter.send(report);
+		assert.equal(reporter.level(), "detail");
+		assert.deepEqual(cli.calls, [
+			["agent-event", "--type", "running", "--cwd=/w", "--model=claude-opus-4-1"],
+			["agent-event", "--type", "running", "--cwd=/w"],
+		]);
+		await reporter.send(report);
+		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "running", "--cwd=/w"]);
+		assert.equal(cli.calls.length, 3, "the model is not tried again");
+	});
+
 	test("a transient failure keeps the level and retries a lifecycle report bare", async () => {
 		const cli = fakeCli(DETAIL_FLAGS, { down: true });
 		const reporter = createReporter(cli.run);

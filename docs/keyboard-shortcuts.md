@@ -84,6 +84,7 @@ Command mode (press `Ctrl+D` first if you are typing in a pane).
 | `T` | Send the selected agent its [saved task](interrupted-work.md#send-saved-task) after a restart |
 | `y` / `n` | Approve / deny a permission request when the selected card shows **Needs Input** (otherwise `n` starts a new agent) |
 | `v` | Open [copy mode](#copy-mode) |
+| `b` | Hide or show the agent type and model on every card ([What a TUI card shows](session-management.md#what-a-tui-card-shows)) |
 | `I` / `X` | Open the [Interrupted work](interrupted-work.md) list / hide the row that counts its items |
 | `?` | Toggle the help overlay |
 
@@ -272,6 +273,7 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `interrupted_work` / `hide_interrupted_work` | `I` / `X` | Open the [Interrupted work](interrupted-work.md) list / hide its row |
 | `send_saved_task` | `T` | Send the selected agent its [saved task](interrupted-work.md#send-saved-task) |
 | `whats_new` / `dismiss_whats_new` | `W` / `H` | Open the What's new list (what changed since the version you ran before) / dismiss its footer hint |
+| `toggle_agent_badge` | `b` | Hide or show the agent type and model on every card |
 
 Not remappable, and working alongside your bindings: `Down` / `Up` for cards, `Tab` / `Shift+Tab` / `Left` / `Right` for tabs, `Ctrl+PageUp` / `Ctrl+PageDown`, `S` for Schedules, and `Ctrl+C`, which always opens the quit dialog from command mode.
 
