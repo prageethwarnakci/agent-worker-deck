@@ -5,8 +5,9 @@
 #
 # Usage: wait-reviews.sh [--no-wait] <pr-number>
 #
-# Callers set GH_REPO (or run it from inside the repository checkout): `gh`
-# resolves {owner}/{repo} from GH_REPO, else from the git remote. It prints
+# Every `gh` call below runs with GH_REPO=prageethwarnakci/agent-worker-deck, so
+# an inherited GH_REPO or the git remote cannot change which repository is
+# read; {owner}/{repo} resolves to that repository. It prints
 # one KEY=value record per line, once it has decided:
 #
 #   HEAD=<sha>                 the head commit the verdict is about
@@ -120,7 +121,7 @@ done
 
 # Read the PR's head and creation time. Only the first read may end the script.
 read_pr() {
-  if gh pr view "$pr" --json headRefOid,createdAt >"$tmp/pr.json" 2>/dev/null &&
+  if GH_REPO=prageethwarnakci/agent-worker-deck gh pr view "$pr" --json headRefOid,createdAt >"$tmp/pr.json" 2>/dev/null &&
     new_head=$(jq -re '.headRefOid' "$tmp/pr.json" 2>/dev/null) &&
     new_created=$(jq -re '.createdAt | fromdateiso8601' "$tmp/pr.json" 2>/dev/null); then
     return 0
@@ -144,7 +145,7 @@ confirm_pr() {
 fetch() {
   local name="$1" flatten="$2"
   shift 2
-  if gh "$@" >"$tmp/$name.raw" 2>/dev/null &&
+  if GH_REPO=prageethwarnakci/agent-worker-deck gh "$@" >"$tmp/$name.raw" 2>/dev/null &&
     jq -s "$flatten" "$tmp/$name.raw" >"$tmp/$name.json" 2>/dev/null; then
     return
   fi
@@ -164,7 +165,7 @@ since_for=
 read_since_head() {
   [ "$since_for" = "$head" ] && return
   since_for="$head"
-  since_head=$(gh api "repos/{owner}/{repo}/commits/$head" --jq .commit.committer.date 2>/dev/null) || since_head=
+  since_head=$(GH_REPO=prageethwarnakci/agent-worker-deck gh api "repos/{owner}/{repo}/commits/$head" --jq .commit.committer.date 2>/dev/null) || since_head=
   printf '%s\n' "$since_head" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' || since_head=
 }
 

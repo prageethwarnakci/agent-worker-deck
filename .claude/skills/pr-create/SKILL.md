@@ -1,6 +1,6 @@
 ---
 name: pr-create
-description: Take committed work from a branch to a verified pull request — push, open the PR, settle CI and the automated review, answer and resolve every finding, and hand off. Never merges and never arms auto-merge. Use when work on a branch is finished and needs to become a reviewed PR, whether or not a PRD started it.
+description: Take committed work from a branch to a verified pull request — push, open the PR, settle CI and the automated review, answer and resolve every finding, and hand off. Never merges (a `/pr-review-queue` unit on the user's say-so is the one exception, see Out of scope) and never arms auto-merge. Use when work on a branch is finished and needs to become a reviewed PR, whether or not a PRD started it.
 user-invocable: true
 ---
 
@@ -10,7 +10,7 @@ Owns one arc: **committed work on a branch → a PR that is green, reviewed, and
 
 Out of scope on purpose:
 
-- **Merging.** Nothing here merges or arms auto-merge; it hands off. A dispatched unit never merges its own PR (the owner's decision of 2026-12-29), and agents never arm auto-merge ([CLAUDE.md rule 8](../../../CLAUDE.md)). A PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by the interactive session, or by a person, once rule 32 holds.
+- **Merging.** Nothing here merges or arms auto-merge; it hands off. A dispatched unit never merges its own PR (the owner's decision of 2026-12-29; the one exception is a `/pr-review-queue` unit merging on the user's say-so typed in its own pane, and that merge goes through `merge-pr` step 1 as well), and agents never arm auto-merge ([CLAUDE.md rule 8](../../../CLAUDE.md)). A PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by the interactive session, or by a person, once rule 32 holds.
 - **Closing the issue.** `Closes #<n>` in the PR body does it on merge.
 - **Implementation.** If a finding needs a code change, make it; if it needs a decision you cannot make, say so on the thread.
 
@@ -26,7 +26,7 @@ This file is **project-local and owned by this repository** — it was forked ou
 
 **Before you fix a problem that is unrelated to the change, make the work on it visible to other agents** (issue #2978). A fix inside a PR about something else is hard to find, so another agent that meets the same problem may fix it again. A problem this PR introduced, one that is not on `main`, needs neither step.
 
-1. **Search the open issues and open PRs for it**, by the symptom and by the file or function at fault: `gh issue list --state open --limit 200 --search '<words>' --json number,title,labels,assignees` and `gh pr list --state open --limit 200 --search '<words>' --json number,title,headRefName`. A result count equal to the limit may be truncated: raise the limit or narrow the words, and search again before you conclude nobody has it. If an issue for it is claimed (it carries `in-progress`) or an open PR already fixes it, leave it to them, and name the problem, that PR and its issue, whichever exist, in the PR body and in your report. That is not a fourth exception: the problem is already being fixed. An issue this unit already holds the claim on is yours, not theirs.
+1. **Search the open issues and open PRs for it**, by the symptom and by the file or function at fault: `gh issue list --repo prageethwarnakci/agent-worker-deck --state open --limit 200 --search '<words>' --json number,title,labels,assignees` and `gh pr list --repo prageethwarnakci/agent-worker-deck --state open --limit 200 --search '<words>' --json number,title,headRefName`. A result count equal to the limit may be truncated: raise the limit or narrow the words, and search again before you conclude nobody has it. If an issue for it is claimed (it carries `in-progress`) or an open PR already fixes it, leave it to them, and name the problem, that PR and its issue, whichever exist, in the PR body and in your report. That is not a fourth exception: the problem is already being fixed. An issue this unit already holds the claim on is yours, not theirs.
 2. **Otherwise claim its issue, then fix it here.** Use the open issue the search found, or file one if there is none, and claim it as [`issue-claim`](../issue-claim/SKILL.md#claim)'s "Claim" section says, read-back included. Then fix the problem in this PR, with `Closes #<n>` in the PR body. The issue stays open and claimed until the PR merges, which is when another agent could start the same work. If you end up not fixing it here, release the claim as that skill's "Release" section says.
 
 For each problem you leave out under an exception, name it, its issue and which exception applies, in the PR body and in your report. An issue you filed and then fixed here gets `Closes #<n>` in the PR body. "It widens the PR", "it was optional" and "the task said to file it" are not exceptions. A red test follows CLAUDE.md rule 6 instead, which is stricter (step 1).
@@ -34,7 +34,7 @@ For each problem you leave out under an exception, name it, its issue and which 
 ## 1. Before the PR
 
 - **Run `cargo xtask affected-checks --run`** ([CLAUDE.md](../../../CLAUDE.md) rules 2 and 5, which say what it selects) — prefer it to piping the printed plan into a shell, which reports success when the helper itself fails to build or run. Then run the tests covering what you touched and **name them in the PR body** (CLAUDE.md rule 5 says how to find them).
-- **A red you met along the way is yours**, whoever caused it and even if it passed on a retry: after the isolation rerun, fix it in this PR or quarantine it, both as [CLAUDE.md rule 6](../../../CLAUDE.md) says, and **say in the PR body which, for each one**. Rerunning it until green and mentioning it is neither; `.claude/skills/verify-pr/SKILL.md` Phase 5 has the mechanics. Before fixing a red your change did not cause, check whether an open PR already fixes it (`gh pr list --search '<test name>'`); if one does, name that PR in the body and leave the red to it ([why both halves](../../../docs/develop/e2e-lanes.md#a-red-you-meet-is-yours)).
+- **A red you met along the way is yours**, whoever caused it and even if it passed on a retry: after the isolation rerun, fix it in this PR or quarantine it, both as [CLAUDE.md rule 6](../../../CLAUDE.md) says, and **say in the PR body which, for each one**. Rerunning it until green and mentioning it is neither; `.claude/skills/verify-pr/SKILL.md` Phase 5 has the mechanics. Before fixing a red your change did not cause, check whether an open PR already fixes it (`gh pr list --repo prageethwarnakci/agent-worker-deck --search '<test name>'`); if one does, name that PR in the body and leave the red to it ([why both halves](../../../docs/develop/e2e-lanes.md#a-red-you-meet-is-yours)).
 - **Changelog fragment**, only when a user can observe the change ([CLAUDE.md rule 19](../../../CLAUDE.md)); a semantic contract break gets its `.breaking.md` regardless (rule 12). Write it with the [`dot-ai-changelog-fragment`](../dot-ai-changelog-fragment/SKILL.md) skill; the types are in `pyproject.toml`. Release notes are built from these, not from PR labels.
 - **User docs** (CLAUDE.md rule 21): a user page under `docs/` the PR touches, and the changelog fragment, say what the user does, sees and configures; implementation detail and issue history go to `docs/develop/` or nowhere, fixed in this PR.
 - **Screenshots of a user-visible change** (issue #2438): when the PR changes what a user sees in the TUI or the desktop app, capture it now, so the body can show it (step 2). Take the images of every client that has the feature (CLAUDE.md rule 22), at the branch's head, **in both the light and the dark theme** (PR #2491): `cargo docs-screenshots --scenario <name> --out <a scratch directory>` writes both by default, named `<scene>-<client>-light.png` and `<scene>-<client>-dark.png`. A screenshot in one theme only is not enough: a change that reads well in one theme can be unreadable in the other, and the reviewer needs to see both. Never write them into `docs/img`: the agent-facing docs carry no screenshots, and the images committed there are the ones the landing page and `docs/installation.md` use. Look at each image before using it, the light ones as closely as the dark ones. A change with nothing to see (daemon internals, CI, tests, docs text) needs no screenshot and no sentence about it.
@@ -69,13 +69,13 @@ Pass both themes of every image, and only the images of the clients that have th
 | ![…light…](…/<scene>-desktop-light.png) | ![…dark…](…/<scene>-desktop-dark.png) |
 ```
 
-Then update the body with `gh pr edit <n> --body-file <file>`. When a later push changes what the screen shows, capture and upload again and replace the lines; a body showing an older state than the head is wrong.
+Then update the body with `gh pr edit <n> --repo prageethwarnakci/agent-worker-deck --body-file <file>`. When a later push changes what the screen shows, capture and upload again and replace the lines; a body showing an older state than the head is wrong.
 
 No maintainer review needs requesting, and a unit requests no bot review: the `pr-review-batch.yml` workflow is disabled in this repository, and the `reviewer` and `auditor` passes are delegated by the interactive session once the unit has stopped at the PR (CLAUDE.md rule 8). Stop once CI and the automated review have settled, you have pushed the fixes, and every finding is answered (step 4's two checks). A push of new commits makes earlier review results stale (for `gh pr update-branch`, see [`merge-pr`](../merge-pr/SKILL.md#the-overlap-check-before-a-merge)), so push the fixes before you report.
 
 ## 3. Settle CI and the automated review
 
-Wait for CI with `gh pr checks <n>`, and for the automated review apps with:
+Wait for CI with `gh pr checks <n> --repo prageethwarnakci/agent-worker-deck`, and for the automated review apps with:
 
 ```sh
 .claude/skills/pr-create/wait-reviews.sh <n>
@@ -85,12 +85,12 @@ It waits for every app listed in `reviewers.json` beside it to finish reviewing 
 
 **The wait is bounded, per app.** An app that is out of quota, uninstalled, or broken produces **nothing at all** — no comment, no check-run, no failed state — so "wait until it appears" never terminates. The script stops at each app's `timeout_minutes`: for an app that reviews every push, counted from when the script starts and again whenever the head moves; for one that reviews only when the PR opens, counted from the PR's creation, so a push never buys it another wait. On `REVIEWS=incomplete`, **proceed and say explicitly in your report which review was not obtained** — that is a result. `ERROR=` (exit 2) means the script could not read the registry or the PR, or could not confirm the head before deciding: treat it as no review obtained, and report the error. Do not hang, and do not report the gate as passed.
 
-**A check that goes red here falls under the same rule as one met locally** (step 1): a test that fails in CI and then passes on `gh run rerun` is a flaky test you have now met, so it gets a fix or a quarantine in this PR, not just the green rerun. The PR body was written before this wait, so add the red and its exit to it (`gh pr edit <n> --body-file <file>`) once you have taken one — the body, not only your report, is what step 1 asks to carry it.
+**A check that goes red here falls under the same rule as one met locally** (step 1): a test that fails in CI and then passes on `gh run rerun` is a flaky test you have now met, so it gets a fix or a quarantine in this PR, not just the green rerun. The PR body was written before this wait, so add the red and its exit to it (`gh pr edit <n> --repo prageethwarnakci/agent-worker-deck --body-file <file>`) once you have taken one — the body, not only your report, is what step 1 asks to carry it.
 
 **A green check-run is not the review.** The findings live only in the inline comments:
 
 ```sh
-gh api repos/{owner}/{repo}/pulls/<n>/comments --paginate
+gh api repos/prageethwarnakci/agent-worker-deck/pulls/<n>/comments --paginate
 ```
 
 Keep `--paginate` — replies count toward the page, so a busy PR silently truncates the findings you are about to certify as read. The review object carries none of them, and a `COMMENTED` review with a passing check can still carry real defects.
@@ -111,12 +111,12 @@ A finding counts as **answered** when one of these holds, and nothing else count
 
 ## 4. Answer and resolve every finding
 
-For each one: fix it, or reply saying why not. A finding with a thread is answered in its thread; **a summary item without one — Qodo's informational tier — is answered in one PR comment** (`gh pr comment <n> --body-file <file>`) that quotes each item's title and says what you did about it. Then **resolve the thread.**
+For each one: fix it, or reply saying why not. A finding with a thread is answered in its thread; **a summary item without one — Qodo's informational tier — is answered in one PR comment** (`gh pr comment <n> --repo prageethwarnakci/agent-worker-deck --body-file <file>`) that quotes each item's title and says what you did about it. Then **resolve the thread.**
 
 Resolving is not bookkeeping — it is half the job, and skipping it blocks the merge twice over:
 
 - `required_review_thread_resolution` is on, so an unresolved thread blocks the **merge button**;
-- the agent PR reviewer skips any PR carrying one, so it also blocks the **approval** that merge needs.
+- an unresolved thread is also a finding left unanswered,, which the session reads as a finding not yet fixed, so the merge waits.
 
 [`governance.md`](../../../docs/develop/governance.md#the-evidence-behind-claudemd-rule-8) has the PRs that sat on an unresolved thread.
 
@@ -128,7 +128,7 @@ gh api graphql --paginate \
   -f query='query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){
     pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){
       pageInfo{hasNextPage endCursor} nodes{id isResolved path}}}}}' \
-  -f o=<owner> -f r=<repo> -F n=<pr> \
+  -f o=prageethwarnakci -f r=agent-worker-deck -F n=<pr> \
   --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved==false) | .id'
 
 gh api graphql -f query='mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}' -f t=<id>
@@ -146,7 +146,7 @@ Push fixes **before** requesting review (step 2). Greptile does not re-review �
 
 Run [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from this work, and finish what it sends back. Then report and stop: PR URL, check status, what you left out and which exception applies to each ("Fix what you found in this PR", above), each finding and what you did about it (with `unanswered-findings.sh`'s final `UNANSWERED_COUNT=` and the unresolved-thread count, both taken after the last `wait-reviews.sh`), each red you met and whether it was fixed or quarantined, and whether an automated review was obtained at all.
 
-A dispatched unit stops at the PR and reports its number, head SHA and CI state: it never merges. The interactive session takes the PR through [`/merge-pr`](../merge-pr/SKILL.md) once CLAUDE.md rule 32's conditions hold, never by arming auto-merge ("Out of scope", above).
+A dispatched unit stops at the PR and reports its number, head SHA and CI state: it does not merge, with the one exception "Out of scope" names (a `/pr-review-queue` unit on the user's say-so typed in its own pane, through `merge-pr` step 1). The interactive session takes the PR through [`/merge-pr`](../merge-pr/SKILL.md) once CLAUDE.md rule 32's conditions hold, never by arming auto-merge ("Out of scope", above). When the session delegates the `reviewer` and `auditor` passes for this PR, including a pull request the orchestrator opened itself, its task asks each pass to report the path of its findings file, the full head SHA it covered, its verdict and the SHA-256 of the file, which is what `merge-pr` step 1 checks before it merges.
 
 ## Reference
 

@@ -97,6 +97,10 @@ git fetch origin "+refs/heads/${default_branch}:refs/remotes/origin/${default_br
 
 # --- PR metadata -----------------------------------------------------------
 
+# Name the repository, so an inherited GH_REPO or a clone's `upstream` remote
+# cannot make `gh` answer with another repository's pull request.
+export GH_REPO=prageethwarnakci/agent-worker-deck
+
 # `authorAssociation` is REST-only, not a `gh pr view --json` field.
 #
 # One line, fields joined by `stream.sh`'s `FIELD_SEP`, with the shared

@@ -59,7 +59,7 @@ The gate also reports `INCOMPLETE_FILE_LIST` when fewer files came back than `PR
 Then read what the existing reviewers already found, per CLAUDE.md rule 8:
 
 ```bash
-gh api repos/{owner}/{repo}/pulls/<n>/comments --paginate
+gh api repos/prageethwarnakci/agent-worker-deck/pulls/<n>/comments --paginate
 ```
 
 That endpoint is where both apps' findings live: Greptile's P1/P2 findings and Qodo's medium-and-above ones (`docs/develop/governance.md`, "The automated reviewer"). The summary comments and the review state do not carry them, and a green `Greptile Review` check-run is **not** the review. Qodo's informational tier is the exception: it appears only in its "Code Review by Qodo" issue comment, so read that comment too. Note which findings the author has already answered — do not re-litigate those, and do not pad your report by restating the apps' findings verbatim. Your job is what they could not check: whether the thing actually works, and whether it obeys this repo's rules.
@@ -92,7 +92,7 @@ Re-running on a PR that has been pushed to since: `setup.sh <n> --force`.
 
 - **A `pull_request` run executes the contributor's workflow files, so read them before approving.** The run checks out the PR *merge ref*, and the workflow definitions come from that ref too — a fork's edit to `.github/**` **is live in the run you are approving**. What makes a fork run safe is not the definitions' origin: it is that GitHub withholds every secret except `GITHUB_TOKEN` from a fork `pull_request` and reduces that token to read-only.
 
-  **On a same-repository branch that property does not apply, and this repository DOES hold an agent credential.** The repository secret `ANTHROPIC_API_KEY` exists for the agent PR reviewer (`.github/workflows/pr-review-batch.yml`, which passes it to the generated `pr-review.lock.yml`), which puts that key on a runner and reaches a real agent; its firewall keeps the raw variable out of the agent container and proxies the call, which limits model visibility but not runner presence. So a same-repo branch that adds a step reading `${{ secrets.ANTHROPIC_API_KEY }}` gets it. What is true, and is the narrow claim worth carrying, is that **no *test* credential is registered here and no e2e test reaches a real agent in CI** (CLAUDE.md rule 5, and line 138 below). Do not read that as "nothing here holds a secret worth a pre-merge run" — that absolute was in this file and it was false, which is the worst place for it to be, since this is the section that tells a maintainer whether approving CI execution is safe. Re-check the live secret list rather than assuming either way.
+  **On a same-repository branch that property does not apply, so read the repository's secrets before approving.** `.github/workflows/pr-review-batch.yml` passes a repository secret `ANTHROPIC_API_KEY` to the generated `pr-review.lock.yml`, which in a repository that sets it puts that key on a runner and reaches a real agent. In agent-worker-deck that workflow is disabled and `gh secret list --repo prageethwarnakci/agent-worker-deck` and `gh variable list --repo prageethwarnakci/agent-worker-deck` both printed nothing on 2026-12-29, so no such key is registered here; run them again rather than trusting this sentence. Where such a secret is set, its firewall keeps the raw variable out of the agent container and proxies the call, which limits model visibility but not runner presence. Where such a secret is set, read every workflow change in the PR before you approve a run. What is true, and is the narrow claim worth carrying, is that **no *test* credential is registered here and no e2e test reaches a real agent in CI** (CLAUDE.md rule 5, and line 138 below). Do not read that as "no secret can ever be on a runner here": an earlier absolute like that was false, which is the worst place for it, since this is the section that tells a maintainer whether approving CI execution is safe. Re-check the live secret list rather than assuming either way.
 
   So a malicious workflow edit is both a blocking finding **and** an approval blocker: it runs on the runner the moment you approve.
 
@@ -113,10 +113,10 @@ This repo's `ci.yml` grants only `contents: read` and `pull-requests: read`, whi
 **If it passes**, approve every held run by id:
 
 ```bash
-gh api --method POST repos/{owner}/{repo}/actions/runs/<run_id>/approve
+gh api --method POST repos/prageethwarnakci/agent-worker-deck/actions/runs/<run_id>/approve
 ```
 
-Then carry on to Phase 2 and read the results in Phase 6 (`gh pr checks <n>`). Record each job's conclusion in the report, and drop the corresponding lines from **NOT verified** only for jobs that actually went green.
+Then carry on to Phase 2 and read the results in Phase 6 (`gh pr checks <n> --repo prageethwarnakci/agent-worker-deck`). Record each job's conclusion in the report, and drop the corresponding lines from **NOT verified** only for jobs that actually went green.
 
 **If it fails**, do not approve. That is a **DO NOT MERGE** finding: name the file, line, and mechanism, and say plainly that CI was left unapproved on purpose. Approving to "see what happens" is the one thing this phase must never do.
 
@@ -135,8 +135,8 @@ Steps, cheapest first: `fmt`, `clippy` (both CLAUDE.md rule 2 — note clippy ca
 **Lane 1 is CI's job, so READ its run rather than reproducing it.** The `e2e` step is **off by default** since issue #502: `ci.yml`'s `e2e-deterministic` job runs `cargo test-e2e` on every PR, so the signal already exists on the PR you are reviewing. Get it, and put it in the report as a row like any other gate:
 
 ```bash
-gh pr checks <n>                          # is e2e-deterministic green, red, or still running?
-gh run view <run-id> --log-failed         # what actually failed
+gh pr checks <n> --repo prageethwarnakci/agent-worker-deck                          # is e2e-deterministic green, red, or still running?
+gh run view --repo prageethwarnakci/agent-worker-deck <run-id> --log-failed         # what actually failed
 ```
 
 Reproducing it locally costs tens of minutes of PTY time for a result that is **less** trustworthy than CI's — this worktree sits at a long `../dot-agent-deck-pr-<n>` path with a cold `target/`, and Phase 5 below records a case where that difference alone reddened a test and got misreported as a defect on `main`. Pass `--e2e` to `checks.sh` when CI's run is genuinely missing (cancelled, never triggered, a fork whose workflows never ran) or when you want one test under a `--filter`; then tell the user first that it spawns real binaries and PTYs and takes tens of minutes, and run inside `devbox shell` if `cargo-nextest` is missing. `env.txt` records which agent CLIs were found either way, because a stray `claude` on PATH changes what a couple of lane-1 tests do.
@@ -211,7 +211,7 @@ Fails consistently → it is a defect. Passes in isolation → it is not a defec
 Two ways to clear a red test, and only two:
 
 1. **Fix it in this PR.** From a green baseline this is usually cheap, because a lane that was green before your change and red after it is almost certainly yours.
-2. **Quarantine it** with a **named owner** and an **expiry issue** — `gh issue list --search '<test-name>'` first, and link the existing one if there is one. Quarantine is the pressure valve that keeps rule cost bounded when you genuinely hit someone else's deep race at the wrong moment. The expiry is what stops it becoming the graveyard the rule exists to prevent.
+2. **Quarantine it** with a **named owner** and an **expiry issue** — `gh issue list --repo prageethwarnakci/agent-worker-deck --search '<test-name>'` first, and link the existing one if there is one. Quarantine is the pressure valve that keeps rule cost bounded when you genuinely hit someone else's deep race at the wrong moment. The expiry is what stops it becoming the graveyard the rule exists to prevent.
 
 Leaving a test red and merely tracked is no longer sufficient.
 
