@@ -64977,14 +64977,14 @@ mod tests {
         assert_eq!(terminal.backend().buffer()[(0, 0)].fg, Color::Yellow);
     }
 
-    /// Scenario: An orchestration tab whose cards are idle is tinted yellow while one of them is observing, and a tab with a working card keeps the working colour.
+    /// Scenario: The active orchestration tab and an inactive one, each with idle cards and one of them observing, are tinted yellow, and the active one keeps its highlight. An observing tab with a working card keeps the working colour, and an idle tab that is not observing takes the idle colour.
     #[spec("dashboard/observing/003")]
     #[test]
     fn observing_003_an_otherwise_idle_tab_is_tinted() {
         let idle = [SessionStatus::Idle];
         let working = [SessionStatus::Working];
-        let labels = ["Dashboard", "team", "busy"].map(str::to_string);
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 1))
+        let labels = ["Dashboard", "team", "later", "busy", "quiet"].map(str::to_string);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 1))
             .expect("a test terminal");
         terminal
             .draw(|frame| {
@@ -64992,16 +64992,32 @@ mod tests {
                     frame,
                     frame.area(),
                     &labels,
-                    &[false, true, true],
-                    0,
-                    &[None, Some(&idle[..]), Some(&working[..])],
-                    &[false, true, true],
+                    &[false, true, true, true, true],
+                    1,
+                    &[
+                        None,
+                        Some(&idle[..]),
+                        Some(&idle[..]),
+                        Some(&working[..]),
+                        Some(&idle[..]),
+                    ],
+                    &[false, true, true, true, false],
                 );
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(colour_of(buffer, "team"), Some(Color::Yellow));
+        assert_eq!(colour_of(buffer, "team"), Some(Color::Yellow), "active");
+        let row: String = (0..80).map(|x| buffer[(x, 0)].symbol()).collect();
+        let team = row[..row.find("team").expect("the active tab")]
+            .chars()
+            .count() as u16;
+        assert_eq!(
+            buffer[(team, 0)].modifier,
+            Modifier::REVERSED | Modifier::BOLD
+        );
+        assert_eq!(colour_of(buffer, "later"), Some(Color::Yellow), "inactive");
         assert_eq!(colour_of(buffer, "busy"), Some(palette::STATUS_WORKING));
+        assert_eq!(colour_of(buffer, "quiet"), Some(palette::STATUS_IDLE));
     }
 
     /// Scenario: With the idle bell on, an agent that ends its turn while work it handed out is open rings nothing, rings once when the last job closes and it is still idle, and not again.

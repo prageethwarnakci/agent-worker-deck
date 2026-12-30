@@ -13,6 +13,7 @@
 //! `closeable` mask passed to the renderer encodes that — `false` for the
 //! Dashboard tab, `true` for Mode/Orchestration tabs.
 
+use dot_agent_deck::palette;
 use dot_agent_deck::state::SessionStatus;
 use dot_agent_deck::ui::render_tab_bar_to_buffer;
 use ratatui::style::{Color, Modifier};
@@ -105,21 +106,11 @@ fn dashboard_only_text(buffer: &ratatui::buffer::Buffer) -> String {
         .collect::<String>()
 }
 
-/// Scenario: Render the tab strip with a Dashboard tab plus an orchestration
-/// tab whose panes carry a mix of `SessionStatus` values, and assert the
-/// orchestration tab's label renders in the `palette::status_color()` of the
-/// SINGLE highest-priority status among its panes — fixed order Error(Red) >
-/// WaitingForInput(Magenta) > Working(Green) > Thinking/Compacting(Blue) >
-/// Idle/Unknown(no tint) (PRD #333). Covers: (a) one `Error` among `Idle`
-/// panes -> Red; (b) one `WaitingForInput` among `Working`/`Idle` (no Error)
-/// -> Magenta; (c) all `Idle` -> the SAME base label color as an ordinary
-/// tab, NOT `Color::DarkGray` (PRD #333 defect B: PRD #13 reserves DarkGray
-/// for purely-decorative elements, not label text); (d) `Thinking` +
-/// `Working` (no higher-priority state) -> Green, since Working outranks
-/// Thinking. Also asserts a non-orchestration tab (`None`) never gets
-/// colorized by this feature. RED today on (c): the Idle branch still
-/// applies `.fg(palette::status_color(Idle))` (`DarkGray`) instead of
-/// falling through to the base style.
+/// Scenario: Render the tab strip with an inactive orchestration tab whose panes
+/// carry a mix of statuses: its label takes the colour of the highest-priority
+/// one, and an all-Idle or all-Unknown tab takes the grey idle colour like any
+/// other status. The Dashboard tab, which carries no status data, keeps the
+/// plain label colour.
 #[spec("tabs/orchestration/009")]
 #[test]
 fn orchestration_009_tab_label_colored_by_highest_priority_status() {
@@ -157,30 +148,22 @@ fn orchestration_009_tab_label_colored_by_highest_priority_status() {
         "a tab with a WaitingForInput pane (no Error present) must render its label Magenta"
     );
 
-    // (c) Every pane Idle -> falls through to the base/unstyled label color,
-    // exactly like an ordinary tab. PRD #13 reserves DarkGray for
-    // purely-decorative, non-read elements only; a tab label is text, so an
-    // all-Idle orchestration tab must NOT be DarkGray (PRD #333 defect B).
-    let buf = render_tab_bar_to_buffer(
-        &["Dashboard", "squad"],
-        &[false, true],
-        0,
-        80,
-        &[None, Some(&[Idle, Idle, Idle])],
-    );
-    let base_buf = render_tab_bar_to_buffer(
-        &["Dashboard", "demo"],
-        &[false, false],
-        0,
-        80,
-        &[None, None],
-    );
-    assert_eq!(
-        tab_label_fg(&buf, "squad"),
-        tab_label_fg(&base_buf, "demo"),
-        "an all-Idle orchestration tab must render with the same base label color as an \
-         ordinary tab, not DarkGray"
-    );
+    // (c) Idle is a status like the others: an all-Idle tab, and one whose
+    // agents report a status this build does not know, paint the idle grey.
+    for statuses in [[Idle, Idle, Idle], [Unknown, Unknown, Unknown]] {
+        let buf = render_tab_bar_to_buffer(
+            &["Dashboard", "squad"],
+            &[false, true],
+            0,
+            80,
+            &[None, Some(&statuses)],
+        );
+        assert_eq!(
+            tab_label_fg(&buf, "squad"),
+            palette::STATUS_IDLE,
+            "an inactive tab with {statuses:?} panes must paint its label in the idle colour"
+        );
+    }
 
     // (d) Thinking and Working present, nothing higher-priority -> Green,
     // since Working (priority 3) outranks Thinking (priority 4).
@@ -198,121 +181,85 @@ fn orchestration_009_tab_label_colored_by_highest_priority_status() {
          label Green — Working outranks Thinking"
     );
 
-    // Non-orchestration tabs are unaffected: a `None` entry must render with
-    // the SAME base label color as any other unaffected tab in the same row,
-    // never a status color, even though "demo" here also happens to carry no
-    // status data.
-    let buf = render_tab_bar_to_buffer(
-        &["Dashboard", "demo"],
-        &[false, false],
-        0,
-        80,
-        &[None, None],
-    );
-    assert_eq!(
-        tab_label_fg(&buf, "Dashboard"),
-        tab_label_fg(&buf, "demo"),
-        "a non-orchestration tab (None) must render with the same base label color as any \
-         other unaffected tab, not a status color"
-    );
+    // The Dashboard carries no status data and stays plain, inactive or active,
+    // whatever the other tabs are doing.
+    for (active, modifiers) in [
+        (1, Modifier::empty()),
+        (0, Modifier::REVERSED | Modifier::BOLD),
+    ] {
+        let buf = render_tab_bar_to_buffer(
+            &["Dashboard", "squad"],
+            &[false, true],
+            active,
+            80,
+            &[None, Some(&[Error])],
+        );
+        assert_eq!(
+            tab_label_fg(&buf, "Dashboard"),
+            Color::Reset,
+            "the Dashboard label must take no status colour (active tab {active})"
+        );
+        assert_eq!(
+            tab_label_modifier(&buf, "Dashboard"),
+            modifiers,
+            "the Dashboard label's modifiers must be unchanged (active tab {active})"
+        );
+    }
 }
 
-/// Scenario: Render the tab strip with an orchestration tab made the ACTIVE
-/// tab (unlike `orchestration_009`, which always leaves Dashboard active) and
-/// give it a non-idle (`Error`) pane — assert its label carries NO status
-/// `fg` tint and matches an active non-orchestration (Dashboard) tab's `fg`
-/// and modifiers exactly (`REVERSED | BOLD`, no absolute color), since
-/// stacking a status `fg` on top of `Modifier::REVERSED` inverts the color
-/// into a BACKGROUND at display time instead of coloring text (PRD #333
-/// defect A — this withdraws the earlier BOLD-without-REVERSED decision).
-/// Also asserts an INACTIVE orchestration tab whose aggregate status is
-/// `Idle` renders with the same base label color as an ordinary tab, not
-/// `Color::DarkGray` (defect B), and that an INACTIVE orchestration tab with
-/// a non-idle (`Error`) aggregate status still colors its label text as
-/// today (regression guard). RED today: the active branch still applies
-/// `.fg(status_color(Error))` on top of `REVERSED`, and the Idle branch
-/// still applies `.fg(DarkGray)` instead of falling through to the base
-/// style.
+/// Scenario: Render the tab strip with the orchestration tab as the ACTIVE tab,
+/// once per status: its label takes that status colour, Idle included, and keeps
+/// the REVERSED | BOLD highlight, so on screen the colour is the block behind the
+/// label. The same tab left inactive takes the colour with neither modifier.
 #[spec("tabs/orchestration/010")]
 #[test]
-fn orchestration_010_active_no_status_tint_and_idle_no_grey() {
+fn orchestration_010_active_tab_takes_status_color_and_keeps_highlight() {
     use SessionStatus::*;
 
-    // Case 1 (defect A): an ACTIVE orchestration tab with a non-idle (Error)
-    // pane must render IDENTICALLY to an active non-orchestration tab — no
-    // status fg tint at all, same REVERSED | BOLD modifiers.
-    let active_orch_buf = render_tab_bar_to_buffer(
-        &["Dashboard", "squad"],
-        &[false, true],
-        1,
-        80,
-        &[None, Some(&[Idle, Error, Idle])],
-    );
-    let active_plain_buf = render_tab_bar_to_buffer(
-        &["Dashboard", "squad"],
-        &[false, true],
-        0,
-        80,
-        &[None, None],
-    );
-    assert_eq!(
-        tab_label_fg(&active_orch_buf, "squad"),
-        tab_label_fg(&active_plain_buf, "Dashboard"),
-        "an ACTIVE orchestration tab must carry NO status fg tint — it must render with the \
-         same fg as an active non-orchestration tab"
-    );
-    assert_eq!(
-        tab_label_modifier(&active_orch_buf, "squad"),
-        tab_label_modifier(&active_plain_buf, "Dashboard"),
-        "an ACTIVE orchestration tab must carry the same REVERSED | BOLD modifiers as an \
-         active non-orchestration tab"
-    );
+    let cases: [(&[SessionStatus], Color); 6] = [
+        (&[Idle, Error, Idle], palette::STATUS_ERROR),
+        (&[Working, WaitingForInput], palette::STATUS_WAITING),
+        (&[Idle, Working], palette::STATUS_WORKING),
+        (&[Idle, Thinking], palette::STATUS_THINKING),
+        (&[Idle, Idle], palette::STATUS_IDLE),
+        (&[Unknown], palette::STATUS_IDLE),
+    ];
 
-    // Case 2 (defect B): an INACTIVE orchestration tab whose aggregate
-    // status is Idle must render with the base/unstyled label color, not
-    // DarkGray — an idle tab must look like an ordinary tab.
-    let idle_buf = render_tab_bar_to_buffer(
-        &["Dashboard", "squad"],
-        &[false, true],
-        0,
-        80,
-        &[None, Some(&[Idle, Idle, Idle])],
-    );
-    let base_buf = render_tab_bar_to_buffer(
-        &["Dashboard", "demo"],
-        &[false, false],
-        0,
-        80,
-        &[None, None],
-    );
-    assert_eq!(
-        tab_label_fg(&idle_buf, "squad"),
-        tab_label_fg(&base_buf, "demo"),
-        "an INACTIVE orchestration tab whose aggregate status is Idle must render with the \
-         same base label color as an ordinary tab, not DarkGray"
-    );
+    for (statuses, colour) in cases {
+        let render = |active| {
+            render_tab_bar_to_buffer(
+                &["Dashboard", "squad"],
+                &[false, true],
+                active,
+                80,
+                &[None, Some(statuses)],
+            )
+        };
 
-    // Case 3 (no regression): an INACTIVE orchestration tab with a non-idle
-    // (Error) aggregate status still colors its label text, exactly as
-    // today, with neither REVERSED nor BOLD.
-    let err_buf = render_tab_bar_to_buffer(
-        &["Dashboard", "squad"],
-        &[false, true],
-        0,
-        80,
-        &[None, Some(&[Idle, Error, Idle])],
-    );
-    assert_eq!(
-        tab_label_fg(&err_buf, "squad"),
-        Color::Red,
-        "an INACTIVE orchestration tab with an Error pane must still render its label fg Red"
-    );
-    let inactive_modifier = tab_label_modifier(&err_buf, "squad");
-    assert!(
-        !inactive_modifier.contains(Modifier::REVERSED)
-            && !inactive_modifier.contains(Modifier::BOLD),
-        "an inactive orchestration tab must carry neither REVERSED nor BOLD, got {inactive_modifier:?}"
-    );
+        let active = render(1);
+        assert_eq!(
+            tab_label_fg(&active, "squad"),
+            colour,
+            "an ACTIVE tab with {statuses:?} panes must paint its label in the status colour"
+        );
+        assert_eq!(
+            tab_label_modifier(&active, "squad"),
+            Modifier::REVERSED | Modifier::BOLD,
+            "an ACTIVE tab with {statuses:?} panes must keep the REVERSED | BOLD highlight"
+        );
+
+        let inactive = render(0);
+        assert_eq!(
+            tab_label_fg(&inactive, "squad"),
+            colour,
+            "an INACTIVE tab with {statuses:?} panes must paint its label in the status colour"
+        );
+        assert_eq!(
+            tab_label_modifier(&inactive, "squad"),
+            Modifier::empty(),
+            "an INACTIVE tab must carry neither REVERSED nor BOLD"
+        );
+    }
 }
 
 /// The rendered single-row tab strip as a plain string.
