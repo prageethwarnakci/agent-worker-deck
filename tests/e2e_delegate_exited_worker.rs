@@ -70,44 +70,30 @@ fn role_record(deck: &TuiDeck, role: &str) -> Option<dot_agent_deck::agent_pty::
         })
 }
 
-/// Whether the daemon can route to every role of the orchestration: each has a
-/// live agent AND a role registration for that agent's pane.
-///
-/// Issue #54: the agent registry lists a new role pane before the daemon
-/// records its role, and `delegate` routes on the role record, so a listed
-/// agent alone is not ready. Both are read from one `ListAgents` reply, whose
-/// `orchestration_roles` comes from the daemon's role map.
-fn roles_are_routable(deck: &TuiDeck) -> bool {
-    let Ok(reply) = common::attach_request_on(
-        deck.attach_socket_path(),
-        &dot_agent_deck::daemon_protocol::AttachRequest::ListAgents,
-    ) else {
-        return false;
-    };
-    let records = reply.agent_records.unwrap_or_default();
-    let registered = reply.orchestration_roles.unwrap_or_default();
-    ["orchestrator", STEADY, FRESH, QUITTER].iter().all(|role| {
-        registered.iter().any(|entry| {
-            entry.role == *role
-                && records
-                    .iter()
-                    .any(|record| record.pane_id_env.as_deref() == Some(entry.pane_id.as_str()))
-        })
-    })
-}
-
 /// The orchestrator's pane id, once every role of the orchestration is live and
 /// registered for routing.
 fn wait_for_roles(deck: &TuiDeck) -> String {
     let orchestrator = RefCell::new(None);
     let ready = common::wait_until(Duration::from_secs(20), || {
-        if !roles_are_routable(deck) {
-            return false;
-        }
-        let Some(record) = role_record(deck, "orchestrator") else {
+        let routable = common::routable_role_records_on(deck.attach_socket_path());
+        let role = |name: &str| {
+            routable.iter().find(|record| {
+                matches!(
+                    &record.tab_membership,
+                    Some(TabMembership::Orchestration { role_name, .. }) if role_name == name
+                )
+            })
+        };
+        let Some(record) = role("orchestrator") else {
             return false;
         };
-        *orchestrator.borrow_mut() = record.pane_id_env;
+        if [STEADY, FRESH, QUITTER]
+            .iter()
+            .any(|name| role(name).is_none())
+        {
+            return false;
+        }
+        *orchestrator.borrow_mut() = record.pane_id_env.clone();
         true
     });
     assert!(
