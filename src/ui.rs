@@ -32,7 +32,9 @@ use crate::pane::{AgentSpawnOptions, PaneController, PaneError, RenameOutcome};
 use crate::project_config::{OrchestrationConfig, load_project_config};
 use crate::repo_identity;
 use crate::state::{AppState, DashboardStats, SessionState, SessionStatus, SharedState};
-use crate::tab::{OrchestrationRoleStatus, OrchestrationStatus, Tab, TabId, TabManager};
+use crate::tab::{
+    OrchestrationRoleStatus, OrchestrationStatus, SplitStage, Tab, TabId, TabManager,
+};
 use crate::tab_layout::fit_tab_labels;
 use crate::terminal_hangup;
 use crate::terminal_widget::TerminalWidget;
@@ -433,18 +435,18 @@ enum ActiveTabView {
     /// Orchestration tab: same card layout as dashboard, scoped to role panes.
     Orchestration {
         role_pane_ids: Vec<String>,
-        /// PRD #336: mirrors `Tab::Orchestration::split_narrow`, so
+        /// PRD #336: mirrors `Tab::Orchestration::split_stage`, so
         /// `compute_frame_layout` resolves the sidebar/pane-column split
         /// without reaching into shared state mid-layout. The split is global
-        /// (`TabManager::orchestration_split_narrow`), so every orchestration
+        /// (`TabManager::split_stage`), so every orchestration
         /// tab carries the same value here — but it still travels *as data* on
         /// the render snapshot, which is what keeps the layout pass a pure
         /// function of its inputs.
-        split_narrow: bool,
+        split_stage: SplitStage,
         /// PRD #313: mirrors `Tab::Orchestration::zoomed` — whether this tab's
         /// focused role pane takes the whole frame with the sidebar and the
         /// non-focused panes not drawn. Travels on the snapshot for the same
-        /// reason `split_narrow` does: `compute_frame_layout` stays a pure
+        /// reason `split_stage` does: `compute_frame_layout` stays a pure
         /// function of its inputs. Unlike the split there is no global behind
         /// it — zoom is per-tab, so this field IS the value the tab holds.
         zoomed: bool,
@@ -2423,6 +2425,10 @@ struct UiState {
     /// Whether this frame draws [`Self::deck_attention`] in the tab strip,
     /// set by `render_frame` before the card grid reads it.
     deck_attention_in_tab_bar: bool,
+    /// Issue #10: mirrors `TabManager::split_stage` for the Dashboard's layout,
+    /// refreshed before each frame. Orchestration tabs carry their own on
+    /// [`ActiveTabView::Orchestration`].
+    split_stage: SplitStage,
     /// Issue #2387: the cards [`Self::deck_attention`] names, as
     /// `(session id, name)` in its order; empty while it counts them instead.
     deck_attention_held: Vec<(String, String)>,
@@ -3311,6 +3317,7 @@ impl UiState {
             deck_attention: None,
             deck_attention_short: None,
             deck_attention_in_tab_bar: false,
+            split_stage: SplitStage::Default,
             deck_attention_held: Vec::new(),
             deck_attention_hits: Vec::new(),
             pending_reveal: None,
@@ -3495,25 +3502,34 @@ pub(crate) const ORCHESTRATION_LEFT_PERCENT_NARROW: u16 = 25;
 pub(crate) const ORCHESTRATION_PANES_PERCENT_NARROW: u16 = 75;
 
 /// PRD #336: resolve the orchestration sidebar/pane-column split percentages
-/// for a tab's toggle state — `(25, 75)` when narrow, `(34, 66)` (the default)
-/// otherwise. Single source of truth: every site that would otherwise name
+/// for a split stage — `(34, 66)` by default, `(25, 75)` when narrow, `(0, 100)`
+/// when the sidebar is hidden (issue #10). Single source of truth: every site that would otherwise name
 /// `ORCHESTRATION_LEFT_PERCENT` / `ORCHESTRATION_PANES_PERCENT` directly goes
 /// through here, so the layout pass and the spawn-time PTY sizing cannot
 /// disagree about how wide a role pane is.
 ///
-/// The flag is threaded in as a parameter rather than read from shared state.
-/// The split itself is global (`TabManager::orchestration_split_narrow`), but
-/// this resolver stays a pure function of the flag: the render path already
+/// The stage is threaded in as a parameter rather than read from shared state.
+/// The split itself is global (`TabManager::split_stage`), but
+/// this resolver stays a pure function of the stage: the render path already
 /// carries the value it should use on `ActiveTabView::Orchestration`, so no
 /// call site has to reach for the owner mid-layout.
-pub(crate) fn orchestration_split_percents(narrow: bool) -> (u16, u16) {
-    if narrow {
-        (
+pub(crate) fn orchestration_split_percents(stage: SplitStage) -> (u16, u16) {
+    staged_split_percents(
+        stage,
+        (ORCHESTRATION_LEFT_PERCENT, ORCHESTRATION_PANES_PERCENT),
+    )
+}
+
+/// Issue #10: a tab type's `default` ratio moved to `stage`. Narrow and hidden
+/// are the same ratio on every tab type.
+fn staged_split_percents(stage: SplitStage, default: (u16, u16)) -> (u16, u16) {
+    match stage {
+        SplitStage::Default => default,
+        SplitStage::Narrow => (
             ORCHESTRATION_LEFT_PERCENT_NARROW,
             ORCHESTRATION_PANES_PERCENT_NARROW,
-        )
-    } else {
-        (ORCHESTRATION_LEFT_PERCENT, ORCHESTRATION_PANES_PERCENT)
+        ),
+        SplitStage::Hidden => (0, 100),
     }
 }
 
@@ -3522,7 +3538,7 @@ pub(crate) fn orchestration_split_percents(narrow: bool) -> (u16, u16) {
 ///
 /// Zoom is a third arrangement rather than a wider split, so it answers `(0,
 /// 100)`: the sidebar gets no width at all and the pane column takes the whole
-/// frame. It wins over `narrow`, and clearing it delegates straight back to
+/// frame. It wins over the split stage, and clearing it delegates straight back to
 /// [`orchestration_split_percents`], which is what makes the toggle restore
 /// exactly the split that was in force rather than snapping to the 34/66
 /// default.
@@ -3532,31 +3548,34 @@ pub(crate) fn orchestration_split_percents(narrow: bool) -> (u16, u16) {
 /// single-source-of-truth discipline to zoom: the layout pass and the per-frame
 /// PTY sizing both reach the width through here, so they cannot disagree about
 /// how wide a zoomed role pane is.
-pub(crate) fn orchestration_layout_percents(narrow: bool, zoomed: bool) -> (u16, u16) {
+pub(crate) fn orchestration_layout_percents(stage: SplitStage, zoomed: bool) -> (u16, u16) {
     if zoomed {
         (0, 100)
     } else {
-        orchestration_split_percents(narrow)
+        orchestration_split_percents(stage)
     }
 }
 
-/// PRD #313: the Dashboard's sidebar/pane-column split for a tab's zoom state —
-/// `(0, 100)` when zoomed, the fixed 33/67 default otherwise.
+/// PRD #313: the Dashboard's sidebar/pane-column split — `(0, 100)` when zoomed,
+/// otherwise the split stage applied to its 33/67 default (issue #10).
 ///
 /// The Dashboard is the same shape as an orchestration tab (card sidebar on the
 /// left, a stack of agent panes on the right; the two even share
 /// `right_column_pane_dims`), so zoom is worth exactly what it is worth there
 /// and the resolver is the mirror of [`orchestration_layout_percents`]. It stays
 /// a separate function rather than a shared one with a percentage parameter
-/// because the unzoomed halves genuinely differ — 33/67 here, and a
-/// `Ctrl+l`-toggled 34/66-or-25/75 there — and collapsing them would put a
+/// because the default stages genuinely differ — 33/67 here, 34/66 there — and collapsing them would put a
 /// caller in the position of passing the constants back in.
-pub(crate) fn dashboard_layout_percents(zoomed: bool) -> (u16, u16) {
+pub(crate) fn dashboard_layout_percents(stage: SplitStage, zoomed: bool) -> (u16, u16) {
     if zoomed {
         (0, 100)
     } else {
-        (DASHBOARD_LEFT_PERCENT, DASHBOARD_PANES_PERCENT)
+        dashboard_split_percents(stage)
     }
+}
+
+fn dashboard_split_percents(stage: SplitStage) -> (u16, u16) {
+    staged_split_percents(stage, (DASHBOARD_LEFT_PERCENT, DASHBOARD_PANES_PERCENT))
 }
 
 /// Inner helper: the inner `(rows, cols)` of a pane in a dashboard /
@@ -3587,6 +3606,16 @@ pub(crate) fn dashboard_pane_dims(area: Rect, show_tab_bar: bool) -> (u16, u16) 
     right_column_pane_dims(area, DASHBOARD_PANES_PERCENT, show_tab_bar)
 }
 
+/// Issue #10: [`dashboard_pane_dims`] at the width the split stage draws the
+/// pane column, so a pane spawned or restored while the sidebar is narrowed or
+/// hidden starts at that width.
+fn dashboard_spawn_dims(area: Rect, show_tab_bar: bool, stage: SplitStage) -> (u16, u16) {
+    match stage {
+        SplitStage::Default => dashboard_pane_dims(area, show_tab_bar),
+        _ => right_column_pane_dims(area, dashboard_split_percents(stage).1, show_tab_bar),
+    }
+}
+
 /// Orchestration role pane: right 66% of width (the orchestration
 /// renderer uses a `[34%, 66%]` horizontal split — one column narrower
 /// than the dashboard's `[33%, 67%]` to leave room for the role status
@@ -3608,10 +3637,10 @@ pub(crate) fn dashboard_pane_dims(area: Rect, show_tab_bar: bool) -> (u16, u16) 
 /// from `compute_frame_layout`, so the sole remaining caller is the spawn
 /// path.
 ///
-/// PRD #336: `narrow` selects the split via `orchestration_split_percents`.
+/// PRD #336: `stage` selects the split via `orchestration_split_percents`.
 /// The sole caller is the spawn path, which opens a brand-new (or restored)
 /// tab; because the split is GLOBAL, such a tab adopts whatever split is
-/// currently in effect, so callers pass `tab_manager.orchestration_split_narrow()`
+/// currently in effect, so callers pass `tab_manager.split_stage()`
 /// — not a hardcoded default, which would open every role PTY at 66% and let
 /// the first frame reflow it. Keeping it an explicit parameter rather than
 /// reading the owner from inside here is what keeps this helper a pure
@@ -3620,9 +3649,9 @@ pub(crate) fn dashboard_pane_dims(area: Rect, show_tab_bar: bool) -> (u16, u16) 
 pub(crate) fn orchestration_role_pane_dims(
     frame_area: Rect,
     show_tab_bar: bool,
-    narrow: bool,
+    stage: SplitStage,
 ) -> (u16, u16) {
-    let (_, panes_percent) = orchestration_split_percents(narrow);
+    let (_, panes_percent) = orchestration_split_percents(stage);
     right_column_pane_dims(frame_area, panes_percent, show_tab_bar)
 }
 
@@ -13352,8 +13381,8 @@ fn command_mode_alias_action(kb: &KeybindingConfig, key: &KeyEvent) -> Option<Ac
     .map(|(_, action)| action)
 }
 
-/// Un-resolve an orchestration-scoped chord unless the active tab is an
-/// Orchestration tab **and** the deck is in command mode (issue #438).
+/// Un-resolve a tab-scoped chord unless the active tab has something for it to
+/// act on **and** the deck is in command mode (issue #438).
 ///
 /// `chord` names the action being scoped — today
 /// `Action::ToggleOrchestrationSplit` (`Ctrl+L`, PRD #336). If `action`
@@ -13369,10 +13398,9 @@ fn command_mode_alias_action(kb: &KeybindingConfig, key: &KeyEvent) -> Option<Ac
 /// everywhere — and a focused role pane's PTY would never receive the byte.
 /// Both halves of the narrowing matter, and for the same reason:
 ///
-/// - **Tab type** — only [`Tab::Orchestration`] gives the chord something to
-///   mean (its sidebar/pane-column split). On a Dashboard tab it reaches
-///   nothing, so claiming the chord there would cost the byte for no
-///   behaviour. (The split's `dispatch_action` arm also re-checks the tab.)
+/// - **Tab type** — the chord is claimed only where it has a sidebar/pane-column
+///   split to act on. Issue #10 gave the Dashboard one, so the live call site
+///   now passes `true` for both tab types.
 /// - **Mode** — the same conflict class, and the same trade, as
 ///   [`global_action_for_mode`]'s `CloseSelected` scoping (PRD #241 M1), which
 ///   is command-mode only precisely so `Ctrl+w` still reaches the PTY as
@@ -14169,28 +14197,21 @@ fn dispatch_action(
         // ===== PRD #80 global command actions (formerly inline in run_tui) =====
         // Ctrl+n: new pane (open directory picker).
         Action::NewPane => open_new_pane_dir_picker(ui),
-        // Ctrl+l: toggle the orchestration sidebar/pane-column split (PRD
-        // #336). The split is GLOBAL — one press changes every orchestration
-        // tab, open or opened later — but the chord is still only *actionable*
-        // from an orchestration tab, so the guard below stays: pressing it on
-        // the Dashboard must not silently change orchestration geometry.
-        // Unreachable off an orchestration tab anyway —
-        // `scope_orchestration_chord` un-resolves the chord there — but the
-        // `matches!` keeps this a no-op rather than a panic if that changes.
+        // Ctrl+l: cycle the sidebar/pane-column split (PRD #336, issue #10):
+        // default, narrow, hidden. The stage is GLOBAL — one press changes the
+        // Dashboard and every orchestration tab, open or opened later.
         Action::ToggleOrchestrationSplit => {
-            if matches!(tab_manager.active_tab(), Tab::Orchestration { .. }) {
-                // `TabManager` owns the split and rewrites every orchestration
-                // tab in the same call, so there is no window in which one tab
-                // disagrees with another.
-                let narrow = tab_manager.toggle_orchestration_split();
-                let split_name = if narrow { "25/75" } else { "34/66" };
-                // Flip the flag and let the next frame pick it up. `compute_frame_layout` reads it off
-                // `ActiveTabView::Orchestration`, and the pre-draw
-                // `resize_panes_to_layout` pass reflows the role panes' PTYs
-                // from the same rects — no resize is pushed from here.
-                ui.status_message =
-                    Some((format!("Split: {split_name}"), std::time::Instant::now()));
-            }
+            // `TabManager` owns the stage and rewrites every orchestration tab
+            // in the same call, so there is no window in which one tab
+            // disagrees with another. The next frame picks it up, and the
+            // pre-draw `resize_panes_to_layout` pass reflows the panes' PTYs
+            // from the same rects — no resize is pushed from here.
+            let stage = tab_manager.toggle_orchestration_split();
+            let (left, panes) = match tab_manager.active_tab() {
+                Tab::Orchestration { .. } => orchestration_split_percents(stage),
+                Tab::Dashboard { .. } => dashboard_split_percents(stage),
+            };
+            ui.status_message = Some((format!("Split: {left}/{panes}"), std::time::Instant::now()));
         }
         // `Ctrl+z`: zoom the active tab's focused pane (PRD #313). PER-TAB,
         // which is the deliberate contrast with the split above: this writes the
@@ -14200,8 +14221,8 @@ fn dispatch_action(
         //
         // Both card-shaped tab kinds are handled, because they are the same
         // shape: a card sidebar on the left and a stack of agent panes on the
-        // right, differing only in the percentage (33/67 vs a `Ctrl+l`-toggled
-        // 34/66-or-25/75) and in which panes they scope to.
+        // right, differing only in the default percentage (33/67 vs 34/66) and in
+        // which panes they scope to.
         Action::ToggleZoom => {
             let flag = match tab_manager.active_tab_mut() {
                 Tab::Orchestration { zoomed, .. } | Tab::Dashboard { zoomed, .. } => Some(zoomed),
@@ -14209,7 +14230,7 @@ fn dispatch_action(
             if let Some(zoomed) = flag {
                 *zoomed = !*zoomed;
                 let zoom_name = if *zoomed { "on" } else { "off" };
-                // Mirroring `ToggleOrchestrationSplit`: flip the flag and let
+                // As for the split above: flip the flag and let
                 // the next frame pick it up. `compute_frame_layout` reads it off
                 // the render snapshot and the pre-draw `resize_panes_to_layout`
                 // pass reflows the panes' PTYs from the same rects — no resize is
@@ -14931,7 +14952,7 @@ fn dispatch_action(
                         // PRD #336: the split is global, so a newly opened tab
                         // adopts whatever is currently in effect — spawn the
                         // role PTYs at that width rather than at the default.
-                        tab_manager.orchestration_split_narrow(),
+                        tab_manager.split_stage(),
                     );
                     match tab_manager.open_orchestration_tab(
                         &orch_config,
@@ -15175,8 +15196,11 @@ fn dispatch_action(
                     // hiccup): the dashboard right-67% column, full
                     // height (this path immediately focuses the new
                     // pane via `focus_pane(&new_id)` below).
-                    let (spawn_rows, spawn_cols) =
-                        dashboard_pane_dims(frame_area, tab_manager.show_tab_bar());
+                    let (spawn_rows, spawn_cols) = dashboard_spawn_dims(
+                        frame_area,
+                        tab_manager.show_tab_bar(),
+                        tab_manager.split_stage(),
+                    );
                     // `spawn_agent_type` (which the daemon also wraps from) and
                     // `cmd` were both resolved before the dims block.
                     match pane.create_pane_with_options(
@@ -19233,7 +19257,7 @@ fn restore_orchestration_tab(
         // global split, like any other tab. The global is
         // not persisted across launches, so a restore at
         // startup lands on the 34/66 default.
-        tab_manager.orchestration_split_narrow(),
+        tab_manager.split_stage(),
     );
     // Empty saved prompt → `None` so nothing is posted
     // (matching the live path's "no prompt" semantics); a
@@ -20603,26 +20627,23 @@ fn handle_key_event(
     // while the user is typing in a pane.
     if action.is_none() && !is_ctrl_c {
         action = global_action_for_mode(&kb, ui.mode, &key);
-        let is_orchestration_tab = matches!(tab_manager.active_tab(), Tab::Orchestration { .. });
-        // PRD #336: the split toggle resolves only on an orchestration tab, in
-        // command mode. This is the first point in the funnel with tab context,
-        // so narrow it here — otherwise `Ctrl+l` is claimed everywhere and
-        // never reaches a pane's PTY. See `scope_orchestration_chord`.
-        action = scope_orchestration_chord(
-            action,
-            Action::ToggleOrchestrationSplit,
-            is_orchestration_tab,
-            ui.mode,
-        );
-        // PRD #313: and the zoom toggle, on nearly the same terms — but a
-        // WIDER tab predicate, because the Dashboard is the same card-sidebar
-        // shape as an orchestration tab and zoom is worth the same there. See
-        // `scope_zoom`; the mode half is what keeps `Ctrl+Z` reaching a pane as
-        // `0x1a` job control.
+        // PRD #313: a WIDE tab predicate, because the Dashboard is the same
+        // card-sidebar shape as an orchestration tab.
         let tab_has_card_sidebar = matches!(
             tab_manager.active_tab(),
             Tab::Orchestration { .. } | Tab::Dashboard { .. }
         );
+        // PRD #336: the split chord resolves only in command mode, otherwise
+        // `Ctrl+l` never reaches a pane's PTY. See `scope_orchestration_chord`.
+        action = scope_orchestration_chord(
+            action,
+            Action::ToggleOrchestrationSplit,
+            tab_has_card_sidebar,
+            ui.mode,
+        );
+        // PRD #313: and the zoom toggle, on the same terms. See `scope_zoom`;
+        // the mode half is what keeps `Ctrl+Z` reaching a pane as `0x1a` job
+        // control.
         action = scope_zoom(action, tab_has_card_sidebar, ui.mode);
     }
 
@@ -22069,8 +22090,11 @@ pub fn run_tui(
             //
             // PRD #312: the dims no longer depend on how many panes are
             // already open — every pane is sized to the whole column.
-            let (rows, cols) =
-                dashboard_pane_dims(terminal.get_frame().area(), tab_manager.show_tab_bar());
+            let (rows, cols) = dashboard_spawn_dims(
+                terminal.get_frame().area(),
+                tab_manager.show_tab_bar(),
+                tab_manager.split_stage(),
+            );
             // Infer the agent type once so both the daemon registry and the
             // local placeholder identify a recognized command immediately.
             let agent_type = AgentType::from_command(cmd);
@@ -22474,7 +22498,7 @@ pub fn run_tui(
                 },
                 Tab::Orchestration {
                     role_pane_ids,
-                    split_narrow,
+                    split_stage,
                     zoomed,
                     config,
                     start_role_index,
@@ -22493,7 +22517,7 @@ pub fn run_tui(
                     // `compute_frame_layout` resolves the ratio from data. Every
                     // orchestration tab holds the same (global) value — see
                     // `TabManager::toggle_orchestration_split`.
-                    split_narrow: *split_narrow,
+                    split_stage: *split_stage,
                     // PRD #313: same road for zoom, minus the global — this tab's
                     // own value is the source of truth.
                     zoomed: *zoomed,
@@ -22595,6 +22619,7 @@ pub fn run_tui(
             }
             clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
             ui.orchestration_tab_panes = tab_manager.orchestration_tab_panes();
+            ui.split_stage = tab_manager.split_stage();
             note_orchestrations_seen(&mut ui, pane.as_ref());
             note_dispatchers_seen(&mut ui, pane.as_ref());
             draw_frame(
@@ -23922,6 +23947,9 @@ impl FrameLayout {
 /// OUTER rect (M4, used to size PTYs). The split math mirrors
 /// `render_frame` / `render_terminal_panes` exactly, so the
 /// rendered output and the resize target agree by construction.
+///
+/// A Dashboard tab is laid out at the default split stage here; the run loop
+/// calls [`compute_frame_layout_at_stage`] with the deck's current one.
 fn compute_frame_layout(
     frame_area: Rect,
     tab_view: &ActiveTabView,
@@ -23929,6 +23957,28 @@ fn compute_frame_layout(
     all_pane_ids: &[String],
     focused_pane_id: Option<&str>,
     bottom_bar_rows: u16,
+) -> FrameLayout {
+    compute_frame_layout_at_stage(
+        frame_area,
+        tab_view,
+        tab_bar,
+        all_pane_ids,
+        focused_pane_id,
+        bottom_bar_rows,
+        SplitStage::Default,
+    )
+}
+
+/// [`compute_frame_layout`] with the split stage a Dashboard tab is drawn at
+/// (issue #10). An orchestration tab's stage travels on its view.
+fn compute_frame_layout_at_stage(
+    frame_area: Rect,
+    tab_view: &ActiveTabView,
+    tab_bar: &TabBarInfo,
+    all_pane_ids: &[String],
+    focused_pane_id: Option<&str>,
+    bottom_bar_rows: u16,
+    dashboard_stage: SplitStage,
 ) -> FrameLayout {
     // PRD #144: the bottom bar may WRAP to more than one row, so reserve its
     // ACTUAL height (`bottom_bar_rows`, at least 1) — the main content area
@@ -23962,7 +24012,7 @@ fn compute_frame_layout(
             // PRD #313: the Dashboard zooms on exactly the same terms as an
             // orchestration tab — zero-width sidebar, full-frame pane column.
             // Only the focused pane is drawn either way (PRD #311, #312).
-            let (left_percent, panes_percent) = dashboard_layout_percents(*zoomed);
+            let (left_percent, panes_percent) = dashboard_layout_percents(dashboard_stage, *zoomed);
             let (dashboard_area, panes_area) =
                 split_cards_area(main_area, &pane_ids, left_percent, panes_percent);
             let pane_rects = cards_pane_rects(panes_area, &pane_ids, focused_pane_id);
@@ -23975,7 +24025,7 @@ fn compute_frame_layout(
         }
         ActiveTabView::Orchestration {
             role_pane_ids,
-            split_narrow,
+            split_stage,
             zoomed,
             ..
         } => {
@@ -23984,7 +24034,7 @@ fn compute_frame_layout(
                 .filter(|&id| role_pane_ids.contains(id))
                 .cloned()
                 .collect();
-            // PRD #336: resolve this tab's toggled split rather than the fixed
+            // PRD #336: resolve this tab's split stage rather than the fixed
             // constants, so `Ctrl+l` reflows both the rendered columns and (via
             // `resize_panes_to_layout`) the role panes' PTYs on the next frame.
             // PRD #313: and `z` on top of it — a zoomed tab resolves to a
@@ -23993,7 +24043,7 @@ fn compute_frame_layout(
             // same rects through `pane_target_dims`, so the agent reflows to the
             // new width with no spawn-site or resize-site plumbing of its own.
             let (left_percent, panes_percent) =
-                orchestration_layout_percents(*split_narrow, *zoomed);
+                orchestration_layout_percents(*split_stage, *zoomed);
             // Only the focused role pane is drawn, zoomed or not (PRD #311,
             // #312); zoom changes the split above and nothing else.
             let (dashboard_area, panes_area) =
@@ -24583,7 +24633,7 @@ mod deck_attention_tests {
                     roles: vec![role("coder", false), role("captain", true)],
                 },
                 status: OrchestrationStatus::WaitingForOrchestrator,
-                split_narrow: false,
+                split_stage: SplitStage::Default,
                 zoomed: false,
                 orchestration_id: None,
                 context_path: None,
@@ -25284,13 +25334,14 @@ fn draw_frame<B: ratatui::backend::Backend>(
         // PRD #144: the bottom bar wraps to more rows when its buttons do not
         // fit one, so its actual height is reserved before the layout pass.
         let bar_rows = bottom_bar_rows(ui, frame_area.width, frame_area.height);
-        let frame_layout = compute_frame_layout(
+        let frame_layout = compute_frame_layout_at_stage(
             frame_area,
             sources.tab_view,
             sources.tab_bar,
             &all_pane_ids,
             focused_pane_id.as_deref(),
             bar_rows,
+            ui.split_stage,
         );
         if let Some(embedded) = embedded_panes {
             resize_panes_to_layout(&frame_layout, embedded);
@@ -29856,17 +29907,16 @@ fn render_help_overlay(
             &lettered(KbAction::ClosePane),
             "Close selected agent (confirms)",
         ),
-        // PRD #336: command-mode only and orchestration-tab only, so it sits
-        // here rather than under "Global" (see the note there). The description
-        // names the tab scope, and stays within the ~30 columns this field
-        // renders before it truncates mid-word.
+        // PRD #336: command-mode only, so it sits here rather than under
+        // "Global" (see the note there). The description stays within the ~30
+        // columns this field renders before it truncates mid-word.
         help_key_line(
             &n(KbAction::ToggleOrchestrationSplit),
-            "Toggle orch tab split ratio",
+            "Cycle sidebar split stage",
         ),
-        // PRD #313: same scope as the split above (command mode, orchestration
-        // tab), so it sits in the same place. The description names the tab
-        // scope and stays inside the ~30 columns this field renders.
+        // PRD #313: same scope as the split above (command mode), so it sits in
+        // the same place. The description stays inside the ~30 columns this
+        // field renders.
         help_key_line(&lettered(KbAction::ToggleZoom), "Zoom focused pane"),
         help_key_line(&n(KbAction::Filter), "Filter agents"),
         help_key_line(&n(KbAction::ClearFilter), "Clear filter"),
@@ -34867,7 +34917,11 @@ pub fn render_orchestration_frame_to_buffer(
 
     let tab_view = ActiveTabView::Orchestration {
         role_pane_ids: pane_ids.clone(),
-        split_narrow,
+        split_stage: if split_narrow {
+            SplitStage::Narrow
+        } else {
+            SplitStage::Default
+        },
         zoomed,
     };
     let tab_bar = TabBarInfo {
@@ -35345,7 +35399,7 @@ impl PaneSelectionSeam {
             DeckKey::Orchestration(_) => (
                 ActiveTabView::Orchestration {
                     role_pane_ids: owned(self.orchestration_owned),
-                    split_narrow: false,
+                    split_stage: SplitStage::Default,
                     zoomed: false,
                 },
                 1,
@@ -38800,7 +38854,8 @@ mod tests {
         // assertion: cols = 64, NOT 65 (which is what `dashboard_pane_dims`
         // would return for the same input). The 1-col gap is exactly the F3
         // drift bug.
-        let (rows, cols) = orchestration_role_pane_dims(Rect::new(0, 0, 100, 30), false, false);
+        let (rows, cols) =
+            orchestration_role_pane_dims(Rect::new(0, 0, 100, 30), false, SplitStage::Default);
         assert_eq!((rows, cols), (27, 64));
     }
 
@@ -38812,7 +38867,7 @@ mod tests {
         // Without this, a future tweak to one but not the other silently
         // re-introduces the F3 spawn-vs-render drift.
         let area = Rect::new(0, 0, 200, 50);
-        let (_rows, helper_cols) = orchestration_role_pane_dims(area, false, false);
+        let (_rows, helper_cols) = orchestration_role_pane_dims(area, false, SplitStage::Default);
         // Inner cols = right-column width - 2 (pane borders).
         let renderer_cols = (area.width * ORCHESTRATION_PANES_PERCENT / 100).saturating_sub(2);
         assert_eq!(helper_cols, renderer_cols);
@@ -38833,7 +38888,7 @@ mod tests {
         let chrome_rows: u16 = 1; // hints bar; no tab bar in this test
         let main_height = area.height.saturating_sub(chrome_rows);
         let expanded_inner = main_height.saturating_sub(2);
-        let (helper_rows, _) = orchestration_role_pane_dims(area, false, false);
+        let (helper_rows, _) = orchestration_role_pane_dims(area, false, SplitStage::Default);
         assert_eq!(helper_rows, expanded_inner);
     }
 
@@ -38931,7 +38986,7 @@ mod tests {
 
         let tab_view = ActiveTabView::Orchestration {
             role_pane_ids: pane_ids.clone(),
-            split_narrow: false,
+            split_stage: SplitStage::Default,
             zoomed: false,
         };
         let tab_bar = TabBarInfo {
@@ -39010,7 +39065,11 @@ mod tests {
     ) -> (u16, u16) {
         let tab_view = ActiveTabView::Orchestration {
             role_pane_ids: role_pane_ids.to_vec(),
-            split_narrow: narrow,
+            split_stage: if narrow {
+                SplitStage::Narrow
+            } else {
+                SplitStage::Default
+            },
             zoomed,
         };
         let tab_bar = TabBarInfo {
@@ -39551,7 +39610,7 @@ mod tests {
     /// `Action::SpawnPane` (the production new-tab-open path inside
     /// `dispatch_action`, not `TabManager::open_orchestration_tab` called
     /// directly) so the exact branch that computes `spawn_dims` from
-    /// `tab_manager.orchestration_split_narrow()` runs. Open tab A at the
+    /// `tab_manager.split_stage()` runs. Open tab A at the
     /// default split, toggle the global narrow FROM tab A (the only way a
     /// real user reaches the narrow state — `Ctrl+l` only resolves on an
     /// active orchestration tab, `orchestration/layout/005`), then open tab B
@@ -39645,7 +39704,7 @@ mod tests {
             frame_area,
         );
         assert!(
-            tm.orchestration_split_narrow(),
+            tm.split_stage() == SplitStage::Narrow,
             "the global split must be narrow after one toggle from an orchestration tab"
         );
 
@@ -39679,8 +39738,9 @@ mod tests {
     /// press it while typing at a pane and the deck must NOT claim it, so the
     /// byte still reaches the agent as `0x0c`, readline's clear-screen. Resolves
     /// a simulated `Ctrl+l` `KeyEvent` through `key_action_for_mode` in both
-    /// modes, then drives `scope_orchestration_chord` across every tab/mode pair
-    /// and confirms every other action passes through untouched.
+    /// modes, then drives `scope_orchestration_chord` with and without a tab
+    /// that has a split, in every mode, and confirms every other action passes
+    /// through untouched.
     #[spec("orchestration/layout/005")]
     #[test]
     fn orchestration_layout_005_scope_orchestration_split_only_claims_ctrl_l_on_orchestration_tabs()
@@ -40309,7 +40369,7 @@ mod tests {
             frame_area,
             &ActiveTabView::Orchestration {
                 role_pane_ids: role_pane_ids.clone(),
-                split_narrow: false,
+                split_stage: SplitStage::Default,
                 zoomed: true,
             },
             &tab_bar,
@@ -40354,7 +40414,11 @@ mod tests {
         let dims = |narrow: bool, zoomed: bool| -> Vec<(String, u16, u16)> {
             let tab_view = ActiveTabView::Orchestration {
                 role_pane_ids: role_pane_ids.clone(),
-                split_narrow: narrow,
+                split_stage: if narrow {
+                    SplitStage::Narrow
+                } else {
+                    SplitStage::Default
+                },
                 zoomed,
             };
             let layout = compute_frame_layout(
@@ -40461,7 +40525,7 @@ mod tests {
 
             let tab_view = ActiveTabView::Orchestration {
                 role_pane_ids: role_pane_ids.clone(),
-                split_narrow: false,
+                split_stage: SplitStage::Default,
                 zoomed,
             };
             let layout = compute_frame_layout(
@@ -65899,7 +65963,7 @@ mod config_drift_tests {
         assert_eq!(state.sessions.len(), 4, "two agents and two placeholders");
         let tab = |config: &OrchestrationConfig| ActiveTabView::Orchestration {
             role_pane_ids: shown_role_pane_ids(config, &[], &ids, 0),
-            split_narrow: false,
+            split_stage: SplitStage::Default,
             zoomed: false,
         };
         assert_eq!(title_session_total(&state, &tab(&local)), 2);

@@ -178,7 +178,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         section: Section::Global,
         name: "toggle_orchestration_split",
         default: "Ctrl+l",
-        description: "Toggle orchestration split",
+        description: "Cycle sidebar split stage",
     },
     ActionSpec {
         action: Action::ToggleZoom,

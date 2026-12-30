@@ -120,7 +120,7 @@ These keys work in command mode (press `Ctrl+d` first if you are typing in a pan
 |---|---|
 | `Left` / `Right` (or `h` / `l`) | Previous / next tab |
 | `1`–`9` | Focus role card N and its pane |
-| `Ctrl+l` | Toggle the sidebar width between 34% and 25% |
+| `Ctrl+l` | Cycle the sidebar on every tab: default width, narrow, hidden |
 | `Ctrl+z` | Zoom the focused pane to the whole frame; press again to return |
 | `Ctrl+w` | Close the orchestration tab, stopping every role, after a confirmation |
 

@@ -26,7 +26,7 @@ The wheel scrolls the focused pane while the pointer is inside it, and does noth
 | `Ctrl+PageDown` / `Ctrl+PageUp` | Next / previous tab | Both modes |
 | `Ctrl+W` | Close the selected pane, or a whole orchestration tab, after a confirmation (not the dashboard tab) | Command mode |
 | `1`–`9` | Jump to card N and focus its pane | Command mode |
-| `Ctrl+L` | Toggle the orchestration sidebar / pane split between 34/66 and 25/75, for every orchestration tab | Command mode, on an orchestration tab |
+| `Ctrl+L` | Cycle the sidebar / pane split for every tab: default, narrow (25/75), hidden | Command mode, on the dashboard or an orchestration tab |
 | `Ctrl+Z` | Zoom the focused pane to the whole frame; again to restore | Command mode, on the dashboard or an orchestration tab |
 | `Ctrl+C` | In a pane: sent to the program. In command mode, the directory picker or the New Agent form: opens the [quit dialog](#dialogs) | Both modes |
 
@@ -245,7 +245,7 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `dashboard` | `Ctrl+d` | Switch between command mode and the pane | Both modes |
 | `new_pane` | `Ctrl+n` | New agent | Both modes |
 | `close_pane` | `Ctrl+w` | Close the selected agent or orchestration tab, with confirmation | Command mode |
-| `toggle_orchestration_split` | `Ctrl+l` | Toggle the orchestration split between 34/66 and 25/75 | Command mode, orchestration tab |
+| `toggle_orchestration_split` | `Ctrl+l` | Cycle the sidebar split: default, narrow, hidden | Command mode, dashboard or orchestration tab |
 | `toggle_zoom` | `Ctrl+z` | Zoom the focused pane; again to restore | Command mode, dashboard or orchestration tab |
 | `jump_1` … `jump_9` | `1` … `9` | Jump to card N and focus its pane | Command mode |
 

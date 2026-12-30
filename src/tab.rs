@@ -145,29 +145,28 @@ pub enum Tab {
         config: OrchestrationConfig,
         /// Tracks whether the orchestration is waiting, delegated, or completed.
         status: OrchestrationStatus,
-        /// PRD #336: whether the sidebar/pane-column split is toggled to the
-        /// narrower-sidebar 25/75 ratio. `false` = the 34/66 default.
+        /// PRD #336, issue #10: the stage the sidebar/pane-column split is in.
         ///
         /// The split is GLOBAL, not per-tab: sidebar width is a reading
         /// preference, not a property of which orchestration is open. This
         /// field is therefore a per-tab *mirror* of
-        /// [`TabManager::orchestration_split_narrow`], which is the single
+        /// [`TabManager::split_stage`], which is the single
         /// source of truth. Only two writers exist, both inside `TabManager`
         /// and both in this file — the construction sites (which seed it from
         /// the global) and [`TabManager::toggle_orchestration_split`] (which
         /// rewrites the global and every open orchestration tab in one pass).
         /// Nothing outside `TabManager` may write it, so the invariant "every
-        /// `Tab::Orchestration::split_narrow` equals the global" holds at every
+        /// `Tab::Orchestration::split_stage` equals the global" holds at every
         /// point a reader could observe it, with no call-ordering requirement.
         ///
         /// Deliberately not persisted across launches — a fresh process starts
-        /// at the 34/66 default (PRD #336 keeps persistence out of scope).
-        split_narrow: bool,
+        /// at [`SplitStage::Default`] (PRD #336 keeps persistence out of scope).
+        split_stage: SplitStage,
         /// PRD #313: whether this tab's focused role pane is zoomed to the
         /// whole frame, with the sidebar and the non-focused panes not drawn.
         /// `false` = the normal supervisory view.
         ///
-        /// Unlike [`Self::Orchestration::split_narrow`] this is **per-tab and
+        /// Unlike [`Self::Orchestration::split_stage`] this is **per-tab and
         /// is itself the source of truth** — there is deliberately no
         /// `TabManager`-level global mirroring it. tmux zooms a *window*, not a
         /// session, and the two states answer different questions: the split is
@@ -236,6 +235,30 @@ impl Tab {
 // TabManager
 // ---------------------------------------------------------------------------
 
+/// Issue #10: how much room the card sidebar gets, on the Dashboard and on
+/// orchestration tabs alike. The ratio behind a stage differs by tab type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SplitStage {
+    /// 33/67 on the Dashboard, 34/66 on an orchestration tab.
+    #[default]
+    Default,
+    /// 25/75.
+    Narrow,
+    /// 0/100: no sidebar is drawn.
+    Hidden,
+}
+
+impl SplitStage {
+    /// The stage one press of the split chord moves to.
+    fn next(self) -> Self {
+        match self {
+            Self::Default => Self::Narrow,
+            Self::Narrow => Self::Hidden,
+            Self::Hidden => Self::Default,
+        }
+    }
+}
+
 /// PRD #1223: what [`TabManager::forget_externally_closed_pane`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalPaneClose {
@@ -263,13 +286,13 @@ pub struct TabManager {
     active_index: usize,
     next_id: TabId,
     pane_controller: Arc<dyn PaneController>,
-    /// PRD #336: the orchestration sidebar/pane-column split, as a GLOBAL
-    /// reading preference — `true` = the narrower-sidebar 25/75 ratio,
-    /// `false` = the 34/66 default. Single source of truth; see
-    /// [`Tab::Orchestration::split_narrow`] for why it lives here rather than
+    /// PRD #336, issue #10: the sidebar/pane-column split, as a GLOBAL reading
+    /// preference across the Dashboard and orchestration tabs. Single source of
+    /// truth; see
+    /// [`Tab::Orchestration::split_stage`] for why it lives here rather than
     /// on the tab, and [`toggle_orchestration_split`](Self::toggle_orchestration_split)
     /// for the one place it changes.
-    orchestration_split_narrow: bool,
+    split_stage: SplitStage,
 }
 
 impl TabManager {
@@ -284,19 +307,20 @@ impl TabManager {
             active_index: 0,
             next_id: 1,
             pane_controller,
-            orchestration_split_narrow: false,
+            split_stage: SplitStage::Default,
         }
     }
 
-    /// PRD #336: the current GLOBAL orchestration split. Read by the spawn
-    /// path so a role pane's PTY opens at the width it will actually be
+    /// PRD #336: the current GLOBAL split stage. Read by the spawn
+    /// path so a pane's PTY opens at the width it will actually be
     /// rendered at, rather than at the default the tab no longer starts from.
-    pub fn orchestration_split_narrow(&self) -> bool {
-        self.orchestration_split_narrow
+    pub fn split_stage(&self) -> SplitStage {
+        self.split_stage
     }
 
-    /// PRD #336: flip the GLOBAL orchestration split and apply it to every
-    /// open orchestration tab, returning the new value.
+    /// PRD #336, issue #10: advance the GLOBAL split stage and apply it to
+    /// every open orchestration tab, returning the new value. The Dashboard
+    /// reads [`Self::split_stage`].
     ///
     /// The split is global because sidebar width is a reading preference, not
     /// a property of which orchestration is open: per-tab state meant every
@@ -311,15 +335,15 @@ impl TabManager {
     /// half-applied. No caller has to remember to sync anything before
     /// rendering, which is precisely the assumption the thread-local rested
     /// on.
-    pub fn toggle_orchestration_split(&mut self) -> bool {
-        let narrow = !self.orchestration_split_narrow;
-        self.orchestration_split_narrow = narrow;
+    pub fn toggle_orchestration_split(&mut self) -> SplitStage {
+        let stage = self.split_stage.next();
+        self.split_stage = stage;
         for tab in &mut self.tabs {
-            if let Tab::Orchestration { split_narrow, .. } = tab {
-                *split_narrow = narrow;
+            if let Tab::Orchestration { split_stage, .. } = tab {
+                *split_stage = stage;
             }
         }
-        narrow
+        stage
     }
 
     pub fn tab_count(&self) -> usize {
@@ -931,7 +955,7 @@ impl TabManager {
             // A brand-new tab has no waiting-episode history to edge-trigger
             // off of.
             // PRD #336: adopt the current GLOBAL split, not the 34/66 default.
-            split_narrow: self.orchestration_split_narrow,
+            split_stage: self.split_stage,
             // PRD #313: zoom is PER-TAB, so a newly opened tab always starts
             // unzoomed regardless of what any other tab is doing.
             zoomed: false,
@@ -1197,7 +1221,7 @@ impl TabManager {
             // the session, not to the tab. The global itself is not persisted
             // across launches, so a restore during startup lands on the 34/66
             // default; a restore mid-session picks up whatever is in effect.
-            split_narrow: self.orchestration_split_narrow,
+            split_stage: self.split_stage,
             // PRD #313: zoom is ephemeral view state and is never persisted, so
             // a hydrated/restored tab comes back with the full supervisory view.
             zoomed: false,
@@ -2736,7 +2760,7 @@ mod tests {
             orchestrator_prompt: None,
             config: orch_config("orch"),
             status: OrchestrationStatus::WaitingForOrchestrator,
-            split_narrow: false,
+            split_stage: SplitStage::Default,
             zoomed: false,
             orchestration_id: None,
             context_path: None,
@@ -2771,7 +2795,7 @@ mod tests {
             orchestrator_prompt: None,
             config: orch_config("orch"),
             status: OrchestrationStatus::WaitingForOrchestrator,
-            split_narrow: false,
+            split_stage: SplitStage::Default,
             zoomed: false,
             orchestration_id: None,
             context_path: None,
