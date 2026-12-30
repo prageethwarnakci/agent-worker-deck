@@ -766,7 +766,7 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
     let attached = fixture.tui("automatic-before.toml");
     let original = fixture.start(agent);
     grid(&attached, "original agent visibly attached", |frame| {
-        common::label_in_box_top_border(frame, name)
+        common::card_is_named(frame, name)
     });
     focus(&attached, agent);
     prompt(
@@ -832,7 +832,7 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
     grid(
         &attached,
         "restored named pane without a keypress",
-        |frame| common::label_in_box_top_border(frame, name),
+        |frame| common::card_is_named(frame, name),
     );
     eprintln!("automatic restore: named pane returned without a keypress");
     let restored = fixture.restored();
@@ -887,7 +887,7 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
     grid(
         &attached,
         "resumed conversation remains visibly Idle",
-        |frame| common::label_in_box_top_border(frame, name) && frame.contains("Idle"),
+        |frame| common::card_is_named(frame, name) && frame.contains("Idle"),
     );
 }
 
@@ -928,7 +928,7 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
     let (column, row) = attached.wait_for_in_grid("restore-live-team");
     trace.click(&attached, column, row);
     grid(&attached, "both interactive roles visible", |frame| {
-        (frame.contains("orchestrator") || frame.contains("· Orchestrator"))
+        (frame.contains("orchestrator") || common::card_is_named(frame, "Orchestrator"))
             && frame.contains("coder")
     });
     let file_nonce = nonce();
@@ -1160,7 +1160,7 @@ fn journal_restore_137_real_claude_absolute_path_warns_on_the_running_card() {
     let attached = fixture.tui("real-launch-warning-137.toml");
     let id = fixture.start_command(Agent::Claude, &command);
     grid(&attached, "the named real agent pane", |frame| {
-        common::label_in_box_top_border(frame, &fixture.name)
+        common::card_is_named(frame, &fixture.name)
     });
     focus(&attached, Agent::Claude);
     let sentinel = format!("ack-launch-warning-137-{}.txt", nonce());
@@ -1499,7 +1499,7 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
     let attached = fixture.tui("before.toml");
     let original_id = fixture.start(agent);
     grid(&attached, "original named card is attached", |frame| {
-        common::label_in_box_top_border(frame, name)
+        common::card_is_named(frame, name)
     });
     focus(&attached, agent);
     let first_prompt = format!(
@@ -1633,7 +1633,7 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
     grid(
         &attached,
         "restored named card has a live Idle status",
-        |frame| common::label_in_box_top_border(frame, name) && frame.contains("Idle"),
+        |frame| common::card_is_named(frame, name) && frame.contains("Idle"),
     );
     focus(&attached, agent);
     let recall = format!(
@@ -1698,7 +1698,7 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
     grid(
         &attached,
         "the recalled session remains live on its named card",
-        |frame| common::label_in_box_top_border(frame, name) && frame.contains("Idle"),
+        |frame| common::card_is_named(frame, name) && frame.contains("Idle"),
     );
     assert_eq!(
         fixture.records().len(),

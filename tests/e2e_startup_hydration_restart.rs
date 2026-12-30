@@ -627,7 +627,7 @@ fn journal_restore_201_superseded_startup_cannot_badge_the_successor_as_orchestr
         let deck = control.launch(false);
         let (col, row) = deck.wait_for_in_grid("old-team [×]");
         deck.click(col + 2, row);
-        deck.wait_for_in_grid("· Orchestrator ");
+        common::wait_for_card(&deck, "Orchestrator");
     }
     let daemon = StartupDaemon::new(true, true);
     let deck = daemon.launch(false);
@@ -639,7 +639,7 @@ fn journal_restore_201_superseded_startup_cannot_badge_the_successor_as_orchestr
     });
     let grid = deck.snapshot_grid();
     assert!(
-        !grid.contains("· Orchestrator"),
+        !common::card_is_named(&grid, "Orchestrator"),
         "superseded startup gave daemon B's ordinary agent A's orchestrator name after restart cleanup; trace: {:?}\n{grid}",
         daemon.trace()
     );
@@ -718,8 +718,7 @@ fn journal_restore_202_superseded_startup_cannot_suppress_a_saved_shell() {
 }
 
 fn shell_card_visible(grid: &str) -> bool {
-    grid.lines()
-        .any(|line| line.contains(" · shell") && (line.contains('━') || line.contains('─')))
+    common::card_is_named(grid, "shell")
 }
 
 /// Scenario: Start the real TUI on A's coordinator, pause after its startup listing passes the gate and seeds its cards, then reconnect the subscriber to B's ordinary agent on reused pane 1. Resuming startup must leave B not titled Orchestrator after restart cleanup; the same flow without a restart keeps A's coordinator so titled.
@@ -732,7 +731,7 @@ fn journal_restore_211_restart_after_startup_gate_cannot_badge_the_successor() {
         control.resume_after_gate();
         let (col, row) = deck.wait_for_in_grid("old-team [×]");
         deck.click(col + 2, row);
-        deck.wait_for_in_grid("· Orchestrator ");
+        common::wait_for_card(&deck, "Orchestrator");
     }
     let daemon = StartupDaemon::with_window(true, true, true);
     let deck = daemon.launch(false);
@@ -746,7 +745,7 @@ fn journal_restore_211_restart_after_startup_gate_cannot_badge_the_successor() {
     });
     let grid = deck.snapshot_grid();
     assert!(
-        !grid.contains("· Orchestrator"),
+        !common::card_is_named(&grid, "Orchestrator"),
         "restart after the startup gate gave B's ordinary agent A's orchestrator name after restart cleanup; trace: {:?}\n{grid}",
         daemon.trace()
     );

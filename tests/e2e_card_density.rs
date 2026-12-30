@@ -3,7 +3,7 @@
 //! L2 (real-binary PTY) coverage for the dashboard's card density ladder.
 //!
 //! Issue #1568 added a 3-row Minimal density that the deck uses only when the
-//! 5-row Compact card cannot fit every card. The L1 tests in
+//! 6-row Compact card cannot fit every card. The L1 tests in
 //! `tests/render_dashboard.rs` pin the layout decision through the
 //! `render_card_grid_to_buffer` seam; this file proves the running binary makes
 //! the same decision in a real terminal, with cards that arrive over the hook
@@ -15,7 +15,7 @@ dot_agent_deck_test_harness::link!();
 use common::{TuiDeck, write_hook_line};
 use spec::spec;
 
-/// Eight cards: more than a 30-row terminal holds at Compact (8 x 5 = 40 rows)
+/// Eight cards: more than a 30-row terminal holds at Compact (8 x 6 = 48 rows)
 /// and fewer than it holds at Minimal (8 x 3 = 24 rows), whatever the hints bar
 /// wraps to at this width.
 const CARDS: usize = 8;
@@ -58,9 +58,9 @@ fn card_heights(grid: &str) -> Vec<usize> {
 }
 
 /// Scenario: Start the deck in a 79x30 terminal and send eight agents' session
-/// starts over the hook socket — more than the screen holds at the 5-row
+/// starts over the hook socket — more than the screen holds at the 6-row
 /// Compact card. Every one of the eight cards appears on screen at the 3-row
-/// Minimal height, each with its `Dir:` row and `Last:` counter, and the deck
+/// Minimal height, each with its name, its `Dir:` and `Last:` counter, and the deck
 /// title shows no hidden-card marker, so nothing needs scrolling.
 #[spec("dashboard/density/009")]
 #[test]
@@ -89,9 +89,9 @@ fn density_009_real_binary_draws_every_card_at_minimal() {
         );
     }
     assert_eq!(
-        grid.matches("Dir:  density-dir").count(),
+        grid.matches("Dir: density-dir").count(),
         CARDS,
-        "every Minimal card keeps its Dir row:\n{grid}"
+        "every Minimal card keeps its `Dir:` beside its name:\n{grid}"
     );
     assert_eq!(
         grid.matches("Last:").count(),

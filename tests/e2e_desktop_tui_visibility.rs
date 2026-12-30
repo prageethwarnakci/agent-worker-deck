@@ -454,24 +454,24 @@ fn start_plain_from_tui(deck: &TuiDeck) {
     deck.send_keys(b"\r"); // submit
 }
 
-/// Issue #1507: the number on the card whose title carries `label`, read from
-/// the drawn grid (`┌ 3 third-desktop-agent …`, or `┏ ▸ 3 …` when selected).
-/// Matches the label's first ten characters so a title the narrowed sidebar
-/// cuts with `…` still matches.
+/// Issue #1507: the number on the title of the card whose name row carries
+/// `label` (`┌ 3 …`, or `┏ ▸ 3 …` when selected). Matches the label's first ten
+/// characters so a name the narrowed sidebar cuts with `…` still matches.
 fn card_number(grid: &str, label: &str) -> Option<u32> {
     let key = &label[..label.len().min(10)];
-    grid.lines().find_map(|line| {
-        let at = line.find(key)?;
-        let corner = line[..at].rfind(['┌', '┏'])?;
-        let title = &line[corner..at];
-        let digits: String = title
-            .chars()
-            .skip(1)
-            .skip_while(|c| *c == ' ' || *c == '▸')
-            .take_while(char::is_ascii_digit)
-            .collect();
-        digits.parse().ok()
-    })
+    common::card_headings(grid)
+        .iter()
+        .find(|card| card.row.starts_with(key))
+        .and_then(|card| {
+            let digits: String = card
+                .top
+                .chars()
+                .skip(1)
+                .skip_while(|c| *c == ' ' || *c == '▸')
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().ok()
+        })
 }
 
 /// Use the real TUI new-agent form to launch the fixture's orchestration. This
@@ -508,7 +508,8 @@ fn missing_roles(grid: &str) -> Vec<&'static str> {
         .copied()
         // The start role's card is titled `Orchestrator`, not by its role.
         .filter(|role| {
-            !grid.contains(role) && !(*role == "coordinator" && grid.contains("· Orchestrator"))
+            !grid.contains(role)
+                && !(*role == "coordinator" && common::card_is_named(grid, "Orchestrator"))
         })
         .collect()
 }
@@ -1301,9 +1302,9 @@ fn visibility_002_desktop_prepared_orchestration_surfaces_into_attached_tui_as_o
             grid.lines().next().is_some_and(|tabs| {
                 tabs.contains("Dashboard") && tabs.contains(ORCHESTRATION_TITLE)
             }) && grid.contains("3 agent(s)")
-                && grid.contains("ClaudeCode · Orchestrator")
-                && grid.contains("OpenCode · builder")
-                && grid.contains("Pi · reviewer")
+                && common::card_title_has(&grid, "Orchestrator", "ClaudeCode ")
+                && common::card_title_has(&grid, "builder", "OpenCode ")
+                && common::card_title_has(&grid, "reviewer", "Pi ")
         }),
         "the already-attached TUI created tab {ORCHESTRATION_TITLE:?}, but switching into it \
          did not show exactly three sessions with the role-named ClaudeCode coordinator, \
@@ -1313,7 +1314,7 @@ fn visibility_002_desktop_prepared_orchestration_surfaces_into_attached_tui_as_o
     // The prepared context is what the coordinator started with: its pane
     // shows the agents the daemon-published context lists — the two workers,
     // and not the coordinator itself, which the composer leaves out.
-    let (coordinator_col, coordinator_row) = deck.wait_for_in_grid("ClaudeCode · Orchestrator");
+    let (coordinator_col, coordinator_row) = common::wait_for_card(&deck, "Orchestrator");
     deck.click(coordinator_col, coordinator_row);
     assert!(
         common::wait_until(Duration::from_secs(10), || {
@@ -1448,9 +1449,9 @@ fn visibility_002_desktop_prepared_orchestration_started_during_a_stream_gap_get
             let grid = deck.snapshot_grid();
             // Three of the deck's four agents (the trigger pane is the fourth).
             grid.contains("3/4 agent(s)")
-                && grid.contains("ClaudeCode · Orchestrator")
-                && grid.contains("OpenCode · builder")
-                && grid.contains("Pi · reviewer")
+                && common::card_title_has(&grid, "Orchestrator", "ClaudeCode ")
+                && common::card_title_has(&grid, "builder", "OpenCode ")
+                && common::card_title_has(&grid, "reviewer", "Pi ")
         }),
         "the rebuilt tab {ORCHESTRATION_TITLE:?} must show three of the four sessions, the \
          role-named ClaudeCode coordinator, OpenCode builder, and Pi reviewer cards. \

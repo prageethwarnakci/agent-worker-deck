@@ -40,8 +40,8 @@
 //! ## What makes the rendered assertion genuine (not a plumbing stand-in)
 //! - **Experimental flag ON** (`DOT_AGENT_DECK_EXPERIMENTAL=1`): the Pi
 //!   first-class identity is gated behind `features::show_pi_agent()` at the
-//!   render seam (CLAUDE.md rule 9). With the flag ON the card title reads
-//!   `Pi · <id>`; without it the Pi identity would be suppressed and the grid
+//!   render seam (CLAUDE.md rule 9). With the flag ON the card title carries
+//!   the `Pi` badge; without it the Pi identity would be suppressed and the grid
 //!   would show no Pi surface. The deck reads the flag from its env.
 //! - **Bundled extension auto-materialized at daemon startup** (PRD #201):
 //!   the per-test HOME starts WITHOUT the extension; because this drives the REAL
@@ -88,7 +88,7 @@ const SENTINEL_NAME: &str = "pi_live_sentinel_4b1a.txt";
 const SENTINEL_CONTENT: &str = "PI_LIVE_SENTINEL_OK";
 
 /// The text of the Pi card's own rectangle on `grid` — every row from the one
-/// carrying its `Pi ·` title down to its bottom border, cut at the card's
+/// carrying its `Pi` badge down to its bottom border, cut at the card's
 /// right edge — or `None` while no complete card is drawn. Issue #622: the
 /// live pi pane renders to the right of the card on the same rows and prints
 /// its own tool calls, so a whole-grid search could not tell the card's tool
@@ -97,8 +97,12 @@ fn pi_card_text(grid: &str) -> Option<String> {
     let rows: Vec<Vec<char>> = grid.lines().map(|l| l.chars().collect()).collect();
     let (top, title_col) = rows.iter().enumerate().find_map(|(i, row)| {
         let text: String = row.iter().collect();
-        let byte = text.find("Pi ·")?;
-        Some((i, text[..byte].chars().count()))
+        let byte = text.find(" Pi ")?;
+        let col = text[..byte].chars().count();
+        row[..col]
+            .iter()
+            .any(|c| matches!(c, '┌' | '┏'))
+            .then_some((i, col))
     })?;
     let border = common::BORDER_WEIGHTS
         .iter()
@@ -203,7 +207,7 @@ fn pi_live_001_live_pane_shows_identity_and_status() {
         // cwd (the deck restores it on launch; PRD #89 no `--continue` flag). An
         // EMPTY pane name is deliberate: a user who opens a Pi pane without
         // naming it sees the AGENT-TYPE identity as the card title, which is
-        // exactly the gated `Pi · <id>` surface under test. A non-empty name
+        // exactly the gated `Pi` badge under test. A non-empty name
         // would flow into `ui.display_names` and title the card with that name
         // instead, hiding the identity.
         .with_continue_session("", &pi_command)
@@ -286,14 +290,14 @@ fn pi_live_001_live_pane_shows_identity_and_status() {
 
     // --- Pi first-class IDENTITY on the card (experimental-flag-gated render
     // seam). By now the extension's agent-events have upgraded the card's
-    // agent_type to Pi, and with the flag ON the card title reads `Pi · <id>`.
-    // The `Pi ·` marker is the AgentType Display identity — the lowercase `pi`
+    // agent_type to Pi, and with the flag ON the card title carries the `Pi` badge.
+    // The badge is the AgentType Display identity — the lowercase `pi`
     // command never produces a capital-`Pi` title, so this pins the gated Pi
     // surface specifically.
     let grid = deck.snapshot_grid();
     assert!(
-        grid.contains("Pi ·"),
-        "the Pi pane's card title never showed the experimental-gated Pi identity (`Pi ·`) on \
+        common::any_card_title_has(&grid, " Pi "),
+        "the Pi pane's card title never showed the experimental-gated Pi identity (the `Pi` badge) on \
          the rendered grid, even though the extension drove real status transitions — the \
          gated `features::show_pi_agent` render seam did not surface the Pi identity.\n\
          Final grid:\n{grid}"
@@ -636,7 +640,7 @@ fn check_pi_installed() -> Result<(), String> {
 /// with no prompt, then detach to the dashboard. Pi's `session_start` makes the
 /// bundled extension report status and open its inbox stream; because the deck exports
 /// its own absolute path in `DOT_AGENT_DECK_EXE`, those calls reach the real
-/// deck, so the card takes the `Pi ·` identity that only an `agent-event` from
+/// deck, so the card takes the `Pi` badge that only an `agent-event` from
 /// the extension can give it, and the decoy is never run.
 #[spec("pi/live/003")]
 #[cfg(unix)]
@@ -715,8 +719,10 @@ fn pi_live_003_extension_shells_the_spawning_deck_not_the_path() {
     );
     // The user-visible half: the card carries the first-class Pi identity.
     assert!(
-        deck.wait_for_grid_string_within("Pi ·", Duration::from_secs(30)),
-        "the Pi pane's card never showed the `Pi ·` identity.\nFinal grid:\n{}",
+        deck.wait_for_grid_predicate_within(Duration::from_secs(30), |grid| {
+            common::any_card_title_has(grid, " Pi ")
+        }),
+        "the Pi pane's card never showed the `Pi` badge.\nFinal grid:\n{}",
         deck.snapshot_grid()
     );
 }

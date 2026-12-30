@@ -2,7 +2,8 @@
 source: tests/render_input_held.rs
 expression: narrow
 ---
-┌ 1 ClaudeCode · api-svc ────────────────────────────── ● Idle ┐
+┌ 1 ClaudeCode ──────────────────────────────────────── ● Idle ┐
+│api-svc                                                       │
 │Dir:  api-svc                                                 │
 │input held: the agent hasn't opened the deck's check yet; wha…│
 │                                                              │

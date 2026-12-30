@@ -518,7 +518,7 @@ fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent(
     // hint in this mode too.
     let deck = tui(dir.path(), &state, &extra);
     deck.wait_until_grid("the restored agent and the footer", |grid| {
-        grid.contains("· whats-new") && grid.contains("[Command Mode")
+        common::card_is_named(grid, "whats-new") && grid.contains("[Command Mode")
     });
     let frame = deck.snapshot_grid();
     assert!(

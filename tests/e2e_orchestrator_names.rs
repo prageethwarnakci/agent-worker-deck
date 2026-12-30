@@ -74,9 +74,8 @@ fn assert_card_name(deck: &TuiDeck, team: &str, name: &str) {
     // The tab's label may carry a marker between the name and the `[×]`.
     let (col, row) = deck.wait_for_in_grid(&format!("{team} ["));
     deck.click(col + 1, row);
-    let title = format!("· {name} ");
     assert!(
-        common::wait_until(WAIT, || deck.snapshot_grid().contains(&title)),
+        common::wait_until(WAIT, || common::card_is_named(&deck.snapshot_grid(), name)),
         "{team}'s orchestrator card must be titled {name:?}; grid:\n{}",
         deck.snapshot_grid()
     );
@@ -210,8 +209,8 @@ fn stop_agent(daemon: &DaemonProc, id: &str) {
 /// What the card titled `name` shows after its name: `Dispatcher`,
 /// `Dispatcher(B)`, ... `None` when nothing follows the name.
 fn label_of(grid: &str, name: &str) -> Option<String> {
-    let lead = format!("· {name} · ");
-    let after = &grid[grid.find(&lead)? + lead.len()..];
+    let row = common::card_heading(grid, name)?.row;
+    let after = row.strip_prefix(&format!("{name} · "))?;
     let label: String = after
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '(' | ')'))
@@ -224,9 +223,7 @@ fn label_of(grid: &str, name: &str) -> Option<String> {
 /// that is there without its label.
 fn assert_label(deck: &TuiDeck, name: &str, label: &str) {
     assert!(
-        common::wait_until(WAIT, || deck
-            .snapshot_grid()
-            .contains(&format!("· {name} "))),
+        common::wait_until(WAIT, || common::card_is_named(&deck.snapshot_grid(), name)),
         "{name}'s card must be on the dashboard; grid:\n{}",
         deck.snapshot_grid()
     );
@@ -311,7 +308,10 @@ fn card_label_001_a_dispatcher_opened_from_the_form_reads_dispatcher() {
     start_pane(&daemon, "plain-notes", None);
     let deck = attach_tui(&daemon, &state_dir);
     assert!(
-        common::wait_until(WAIT, || deck.snapshot_grid().contains("· plain-notes ")),
+        common::wait_until(WAIT, || common::card_is_named(
+            &deck.snapshot_grid(),
+            "plain-notes"
+        )),
         "the plain pane's card must be on the dashboard; grid:\n{}",
         deck.snapshot_grid()
     );
@@ -336,7 +336,7 @@ fn card_label_001_a_dispatcher_opened_from_the_form_reads_dispatcher() {
         "a lone dispatcher carries no letter:\n{grid}"
     );
     assert!(
-        !grid.contains("· plain-notes · "),
+        label_of(&grid, "plain-notes").is_none(),
         "a pane that is not a dispatcher carries no label:\n{grid}"
     );
 }
@@ -363,7 +363,7 @@ fn card_label_002_letters_stay_with_their_pane_until_it_closes() {
     stop_agent(&daemon, id_of_a);
     let settled = common::wait_until(WAIT, || {
         let grid = deck.snapshot_grid();
-        !grid.contains(&format!("· {holds_a} "))
+        !common::card_is_named(&grid, holds_a)
             && label_of(&grid, holds_b).as_deref() == Some("Dispatcher")
     });
     let grid = deck.snapshot_grid();
@@ -438,7 +438,7 @@ fn card_label_004_a_dispatcher_started_before_the_tui_attached_is_labelled() {
     assert_label(&deck, "beta-proj", "Dispatcher");
     let grid = deck.snapshot_grid();
     assert!(
-        !grid.contains("· alpha-proj "),
+        !common::card_is_named(&grid, "alpha-proj"),
         "the stopped dispatcher's card must not come back:\n{grid}"
     );
 }

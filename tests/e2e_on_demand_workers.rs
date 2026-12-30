@@ -21,8 +21,7 @@ fn has_role_card(grid: &str, name: &str) -> bool {
     } else {
         name
     };
-    let label = format!("· {name} ");
-    grid.lines().any(|line| line.contains(&label))
+    common::card_is_named(grid, name)
 }
 
 fn launch() -> TuiDeck {
@@ -389,8 +388,7 @@ fn on_demand_010_user_closes_an_idle_instance_from_its_tab() {
     );
     assert!(
         deck.wait_for_grid_predicate_within(TIMEOUT, |grid| {
-            grid.lines()
-                .any(|line| line.contains("· reviewer-1") && line.contains("Idle"))
+            common::card_title_has(grid, "reviewer-1", "Idle")
         }),
         "a forgotten reviewer-1 must be visibly Idle in its own card:\n{}",
         deck.snapshot_grid()

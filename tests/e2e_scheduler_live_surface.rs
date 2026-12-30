@@ -571,8 +571,8 @@ fn client_of(daemon: &common::DaemonProc) -> TuiDeck {
 fn assert_role_titles(deck: &TuiDeck, label: &str, when: &str) {
     let (col, row) = deck.wait_for_in_grid(label);
     deck.click(col + 1, row);
-    for (card, role) in [("· Orchestrator ", "orchestrator"), ("· coder ", "coder")] {
-        let (col, row) = deck.wait_for_in_grid(card);
+    for (card, role) in [("Orchestrator", "orchestrator"), ("coder", "coder")] {
+        let (col, row) = common::wait_for_card(deck, card);
         deck.click(col, row);
         deck.wait_until_grid(
             &format!("{when}: the scheduled orchestration's {role} pane titled by role"),

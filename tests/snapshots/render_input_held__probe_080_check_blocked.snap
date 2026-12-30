@@ -2,7 +2,8 @@
 source: tests/render_input_held.rs
 expression: wide
 ---
-┌ 1 ClaudeCode · api-svc ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Idle ┐
+┌ 1 ClaudeCode ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Idle ┐
+│api-svc                                                                                                                                                       │
 │Dir:  api-svc                                                                                                                                                 │
 │waiting: can't check this input box; press Ctrl+G to let the deck check it                                                                                    │
 │                                                                                                                                                              │

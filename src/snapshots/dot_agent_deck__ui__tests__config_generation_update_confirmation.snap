@@ -3,17 +3,17 @@ source: src/ui.rs
 expression: dialog
 ---
  agent-worker-deck — 1 agent(s)
-┏ ▸ 1 · pane-config… ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● No agent ┓
+┏ ▸ 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● No agent ┓
+┃pane-config…                                                           ┃
 ┃Dir:  project-on-the-daemon                                            ┃
 ┃Launch an agent to get started                                         ┃
-┃                                                                       ┃
 ┃                                                                       ┃
 ┃                                                                       ┃       ┌ Update .dot-agent-deck.toml ─────────────────────────────┐
 ┃                                                                       ┃       │                                                          │
 ┃                                                                       ┃       │  This project already has an orchestration config.       │
 ┃                                                                       ┃       │  Want to instruct your agent to analyze the              │
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Last: 0s  Tools: 0 ┛       │  project and update the existing config?                 │
-                                                                                │                                                          │
+┃                                                                       ┃       │  project and update the existing config?                 │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Last: 0s  Tools: 0 ┛       │                                                          │
                                                                                 │  > Yes    — update config for this project               │
                                                                                 │    No     — skip for now                                 │
                                                                                 │                                                          │

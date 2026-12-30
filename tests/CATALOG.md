@@ -3223,7 +3223,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** any status-line text.
 - **Platform coverage:** mac+linux.
 
-##### dashboard/pane/004 — Card title row carries card number, display name, and a status badge.
+##### dashboard/pane/004 — A card carries its number and status badge on the title row, and its display name on the row below.
 - **Layer:** L1 (ratatui `TestBackend` + `insta`).
 - **Agent:** none.
 - **Asserts:** rendered card buffer matches the committed snapshot for a single Working session in the Normal density.
@@ -3247,7 +3247,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/pane/007 — A Pi pane's card renders the Pi agent-type identity (PRD #201 M2.2).
 - **Layer:** L1 (ratatui `TestBackend` + `insta`-style buffer text assertion).
 - **Agent:** none (a fixture `SessionState` with `agent_type = AgentType::Pi` and no display name).
-- **Asserts:** a live Pi session with no friendly name renders its card title in the `<agent-type> · <session-id>` form showing the Pi identity (`Pi · orch-01`) — with NO experimental flag touched, since the Pi surface ships visible by default (PRD #201 reverses Design Decision #8, un-gating Pi); the fixture's cwd basename and session id carry no capital `Pi`, so the match pins the agent-type Display specifically. The card must NOT show `ClaudeCode` / `OpenCode` / `No agent` — a plain `pi` pane is first-class, not "No agent".
+- **Asserts:** a live Pi session with no friendly name renders the Pi identity in its card title (`1 Pi `) and its session id (`orch-01`) on the name row below it, with NO experimental flag touched, since the Pi surface ships visible by default (PRD #201 reverses Design Decision #8, un-gating Pi); the fixture's cwd basename and session id carry no capital `Pi`, so the match pins the agent-type Display specifically. The card must NOT show `ClaudeCode` / `OpenCode` / `No agent`, since a plain `pi` pane is first-class, not "No agent".
 - **Does not assert:** the status badge color (`status/badge/001`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -3297,14 +3297,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/pane/013 — A declared agent identity fills only the initial `No agent` card badge (issue #308).
 - **Layer:** L1 (ratatui `TestBackend` buffer-text assertions).
 - **Agent:** synthetic neutral and ClaudeCode `SessionState` fixtures with a declared Codex identity.
-- **Asserts:** a neutral session plus `Some(Codex)` renders `Codex · reviewer` and no `No agent`; after that session reports `ClaudeCode`, the observed identity renders `ClaudeCode · reviewer` with no stale `Codex` label. A neutral session with no declaration retains the pre-#308 `No agent` baseline.
+- **Asserts:** a neutral session plus `Some(Codex)` renders the `Codex` badge with `reviewer` on the name row and no `No agent`; after that session reports `ClaudeCode`, the observed identity renders the `ClaudeCode` badge with `reviewer` on the name row with no stale `Codex` label. A neutral session with no declaration retains the pre-#308 `No agent` baseline.
 - **Does not assert:** declaration propagation through config, spawn, or daemon dispatch; those end-to-end paths are covered by `codex/spawn/009`.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/pane/015 — A card title wider in COLUMNS than the title region is ellipsized instead of bare-clipped (issue #357).
+##### dashboard/pane/015 — A card name wider in COLUMNS than the name row is ellipsized instead of bare-clipped (issue #357).
 - **Layer:** L1 (ratatui `TestBackend` + `insta`).
 - **Agent:** none (a `SessionState` fixture rendered through `ui::render_card_to_buffer` with a CJK display name, an ASCII control, and a name of VS16 emoji).
-- **Asserts:** a card whose display name is `项目目录管理` — 6 scalars, 12 display columns — rendered 40 columns wide leaves 26 cells for the title, and the title is cut to fit with a trailing `…` inside that budget, the two characters past it dropped, the ` ● Thinking ` badge still whole beside it, and the top border exactly one card wide. Before the fix `ui::truncate_styled_segments` counted `char`s, so the 23-character title measured as fitting the 26-cell budget and was returned whole at 29 columns; ratatui then clipped the overhang at the right edge and the card read `· 项 目 目 录 管  ● Thinking` with no `…` and no border fill. The same card with the ASCII name `abcdef` renders untouched, which is the property that keeps every committed card snapshot from churning. And the same card named with eight `❤️` (U+2764 + VARIATION SELECTOR-16, one column per `char` but a two-cell grapheme cluster as ratatui draws it) is also cut with a `…` and keeps its badge: a per-`char` width budget measured those at 8 columns against 16 drawn, passed the title whole, and the badge was drawn over its tail — the same symptom, on input the char count had handled correctly.
+- **Asserts:** a card whose display name is `项目目录管理` four times over (48 display columns), rendered 40 columns wide, cuts the name on its name row with a trailing `…` inside the card's borders, with the ` ● Thinking ` badge whole on the title above it and both rows exactly one card wide. The same card with the ASCII name `abcdef` renders untouched. And the same card named with 24 `❤️` (U+2764 + VARIATION SELECTOR-16, one column per `char` but a two-cell grapheme cluster as ratatui draws it) is also cut with a `…` and keeps its right border: a per-`char` width budget measured those at half their drawn width.
 - **Does not assert:** the eight `ui::truncate_styled_segments` unit tests beside the function, which own the emoji, combining-mark, keycap, halfwidth-dakuten, ZWJ, control-character, mid-wide-glyph, zero-budget and per-segment-style cases, measured against ratatui's own `Line::width` and `Buffer::set_line`; the `Dir:` / `Prmt:` lines, converted by PRD #339 to a per-`char` width sum and covered by `dashboard/pane/006`.
 - **Platform coverage:** mac+linux+windows.
 
@@ -3394,28 +3394,28 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/density/006 — When Compact cannot fit every card, the grid draws every card at the 3-row Minimal density instead of scrolling (issue #1568).
 - **Layer:** L1 (ratatui `TestBackend` + `insta`, through the real `render_card_grid` via `render_card_grid_to_buffer`).
 - **Agent:** none (the seven synthetic idle role cards of `dashboard/grid/001`).
-- **Asserts:** control first — on a 79x37 deck (one card column, 35 rows for cards) the seven cards are each 5 rows tall, nothing is hidden, and the buffer matches a snapshot recorded before the Minimal tier existed. Then on a 79x25 deck, where seven Compact cards need 35 of the 23 card rows, all seven cards are drawn, each exactly 3 rows (heights measured from the drawn corners), the title carries no `↑`/`↓` marker, and every card has its status badge on the top border, `Dir:` as its one inner row, and `Last:` / `Tools:` on the bottom border.
+- **Asserts:** control first: on a 79x44 deck (one card column, 42 rows for cards) the seven cards are each 6 rows tall, nothing is hidden, and the buffer matches its snapshot. Then on a 79x25 deck, where seven Compact cards need 42 of the 23 card rows, all seven cards are drawn, each exactly 3 rows (heights measured from the drawn corners), the title carries no `↑`/`↓` marker, and every card has its status badge on the top border, its name and `Dir:` on its one inner row, and `Last:` / `Tools:` on the bottom border.
 - **Does not assert:** the two-pass column search that keeps Minimal from displacing a wider Compact layout (`choose_grid_layout_takes_minimal_only_when_compact_fits_nowhere` unit test); status rows at Minimal (`dashboard/density/007`).
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/density/007 — At Minimal density a Blocked reason or `Orphaned` row takes the `Dir:` row's place (issue #1568).
+##### dashboard/density/007 — At Minimal density a Blocked reason or `Orphaned` row takes `Dir:`'s place beside the name (issue #1568).
 - **Layer:** L1 (ratatui `TestBackend` + `insta`, through `render_card_grid_to_buffer`).
 - **Agent:** none (seven synthetic role cards; the second Blocked on depleted credits, the third orphaned).
-- **Asserts:** on the 79x25 deck every card is 3 rows; the Blocked card keeps its `Blocked` badge on the top border and shows its `⚠ Credits …` reason as its middle row with no `Dir:`; the orphaned card shows `Orphaned — delegation unavailable` as its middle row with no `Dir:`; the other five cards keep `Dir:`.
+- **Asserts:** on the 79x25 deck every card is 3 rows; the Blocked card keeps its `Blocked` badge on the top border and shows its `⚠ Credits …` reason after its name with no `Dir:`; the orphaned card shows `Orphaned — delegation unavailable` after its name with no `Dir:`; the other five cards keep `Dir:`.
 - **Does not assert:** a card that is both Blocked and orphaned (at Minimal it shows the `Orphaned` row, the first status row — `fit_card_rows`' doc); Blocked text truncation or reset formatting (`status/badge/002`, `status/badge/003`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/density/008 — A deck too large even for Minimal scrolls at Compact exactly as before (issue #1568).
 - **Layer:** L1 (ratatui `TestBackend` + `insta`, through `render_card_grid_to_buffer`).
 - **Agent:** none.
-- **Asserts:** seven role cards on a 79x20 deck, where even Minimal needs 21 of the 18 card rows, draw three 5-row Compact cards and a title carrying `(↓4)`; the buffer matches a snapshot recorded before the Minimal tier existed.
+- **Asserts:** seven role cards on a 79x20 deck, where even Minimal needs 21 of the 18 card rows, draw three 6-row Compact cards and a title carrying `(↓4)`; the buffer matches its snapshot.
 - **Does not assert:** scrolling by selection (`dashboard/grid/003`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/density/009 — The real binary draws every card at Minimal when Compact cannot fit them (issue #1568).
 - **Layer:** L2 (PTY + vt100, real `dot-agent-deck` binary, `tests/e2e_card_density.rs`).
 - **Agent:** none — eight synthetic Claude Code `SessionStart` hook events written to the deck's hook socket.
-- **Asserts:** in a 79x30 terminal, which holds eight cards at the 3-row Minimal height but not at Compact's 5, all eight cards appear, each 3 rows tall (measured from the drawn corners), each with a `Dir:` row and a `Last:` counter, and the deck title carries no `↑`/`↓` marker.
+- **Asserts:** in a 79x30 terminal, which holds eight cards at the 3-row Minimal height but not at Compact's 6, all eight cards appear, each 3 rows tall (measured from the drawn corners), each with its name, a `Dir:` and a `Last:` counter, and the deck title carries no `↑`/`↓` marker.
 - **Does not assert:** a real agent's card content (density selection does not depend on what reports the session); status rows at Minimal (`dashboard/density/007`).
 - **Platform coverage:** mac+linux (`#[cfg(unix)]`, for the hook socket).
 
@@ -3424,7 +3424,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/grid/001 — A deck too short for its cards in one column widens to a second rather than painting a subset (issue #588).
 - **Layer:** L1 (ratatui `TestBackend` + `insta`).
 - **Agent:** none (seven synthetic idle role-card fixtures, named for the roles in the report).
-- **Asserts:** the reported geometry — seven roles on a 90x27 deck, whose 25 usable rows cannot hold seven single-column Compact cards (7x5 = 35) — paints all seven role names, draws all seven cards (corner glyphs counted in the buffer, so the count is of what reached the screen), and does so in two columns. Control: the same seven on a 90x60 deck, which one column always fitted, still paints all seven **in one column** — widening is spent only on completeness, never gratuitously.
+- **Asserts:** the reported geometry, seven roles on a 90x27 deck, whose 25 usable rows cannot hold seven single-column Compact cards (7x6 = 42), paints all seven role names, draws all seven cards (corner glyphs counted in the buffer, so the count is of what reached the screen), and does so in two columns. Control: the same seven on a 90x60 deck, which one column always fitted, still paints all seven **in one column**, since widening is spent only on completeness, never gratuitously.
 - **Does not assert:** the `(↑a ↓b)` overflow indicator (covered by `dashboard/grid/003`); the `UiState::columns` navigation agreement (`dashboard/grid/002`); the density ladder's own thresholds (`dashboard/density/*` and the `choose_grid_layout_density_*` unit tests); the stats-bar row the grid reserves but does not draw.
 - **Platform coverage:** mac+linux+windows.
 
@@ -3438,7 +3438,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/grid/003 — When no layout fits, the deck title counts the cards it is not showing (issue #588).
 - **Layer:** L1 (ratatui `TestBackend` + `insta`).
 - **Agent:** none.
-- **Asserts:** seven roles on a 90x12 deck, too small at every column count 90 columns allows, genuinely overflows (two of seven cards drawn) and carries `(↓5)` in a title that still names all `7 agent(s)`; the column count is **not** escalated, since narrowing every card buys nothing once completeness is out of reach. Selecting the last card scrolls the window down and flips the marker to `(↑5)`. Closes the asymmetry the issue names — the scheduled-tasks header signalled its hidden rows while the card grid rendered its title plain.
+- **Asserts:** seven roles on a 90x12 deck, too small at every column count 90 columns allows, genuinely overflows (one of seven cards drawn) and carries `(↓6)` in a title that still names all `7 agent(s)`; the column count is **not** escalated, since narrowing every card buys nothing once completeness is out of reach. Selecting the last card scrolls the window down and flips the marker to `(↑6)`. Closes the asymmetry the issue names: the scheduled-tasks header signalled its hidden rows while the card grid rendered its title plain.
 - **Does not assert:** which key scrolls the grid (selection movement does, via `dashboard/selection/*`); the indicator's format, pinned by the `scroll_indicator_reports_only_what_is_hidden` unit test shared with the scheduled-tasks modal.
 - **Platform coverage:** mac+linux+windows.
 
@@ -3795,7 +3795,7 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 ##### dashboard/rename/002 — Confirming a valid new name updates the card title and is mirrored via the daemon `SetAgentLabel` request.
 - **Layer:** L2.
 - **Agent:** none.
-- **Asserts:** the card title row shows the new name; a subsequent `list_agents` from a parallel daemon client returns the same `display_name`.
+- **Asserts:** the card's name row shows the new name; a subsequent `list_agents` from a parallel daemon client returns the same `display_name`.
 - **Does not assert:** persistence across daemon restart (covered by `session/restore/*`).
 - **Platform coverage:** mac+linux.
 
@@ -4110,7 +4110,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### dashboard/agent-badge/011 — The model gives way to the name on a narrow card.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** at 40 columns, the title of a plain, a lettered and a dispatcher card is the same with a model as without; at 80 it shows the model.
+- **Asserts:** at 36 columns, the title of a plain, a lettered and a dispatcher card is the same with a model as without; at 80 it shows the model.
 - **Does not assert:** colours.
 - **Platform coverage:** mac+linux.
 
@@ -10185,8 +10185,8 @@ without depending on the config struct API.
 ##### orchestration/card-names/006 — A narrow card keeps an orchestrator's letter.
 - **Layer:** L1 widget (`src/ui.rs`, `card_names_006_a_narrow_card_keeps_the_letter`).
 - **Agent:** none.
-- **Asserts:** from 25 to 60 columns, selected and not, in every status, with and without a queued message and the orphaned marker, the title of an `Orchestrator(B)` card holds `(B)`; the word is shortened first and the agent type is dropped before the letter.
-- **Does not assert:** cards narrower than 25 columns, or a card under 30 columns that also carries `held`.
+- **Asserts:** from 6 to 60 columns, selected and not, in every status, with and without a queued message and the orphaned marker, the name row of an `Orchestrator(B)` card holds `(B)`; the word is shortened, then dropped, and the letter stays.
+- **Does not assert:** cards narrower than 6 columns.
 - **Platform coverage:** all.
 
 ##### orchestration/card-names/007 — A team keeps its letter while its tab is open.
@@ -10353,7 +10353,7 @@ without depending on the config struct API.
 ##### dispatch/card-label/005 — A dispatcher's card reads `Dispatcher` after its name, and no other card does.
 - **Layer:** Fast (`src/ui.rs`, `render_frame` into a TestBackend).
 - **Agent:** none.
-- **Asserts:** a dispatcher that runs Claude Code reads `ClaudeCode · my-project · Dispatcher` with no letter, and one with no agent yet reads `No agent · my-project · Dispatcher`; a plain pane and a pane recorded as a schedule author have nothing after their names.
+- **Asserts:** a dispatcher that runs Claude Code reads `my-project · Dispatcher` on its name row with no letter, and reads the same with no agent yet; a plain pane and a pane recorded as a schedule author have nothing after their names.
 - **Does not assert:** the attached TUI (`dispatch/card-label/001`), letters (`dispatch/card-label/006`) or a narrow card (`dispatch/card-label/007`).
 - **Platform coverage:** all.
 
@@ -10367,8 +10367,8 @@ without depending on the config struct API.
 ##### dispatch/card-label/007 — A narrow card keeps a dispatcher's name, then its letter.
 - **Layer:** L1 widget (`src/ui.rs`, `card_label_007_a_narrow_card_keeps_the_name_then_the_letter`).
 - **Agent:** none.
-- **Asserts:** from 25 to 60 columns, selected and not, in every status and Observing, with and without a queued message and the orphaned marker, the title of a `Dispatcher(B)` card holds the first three columns of the name and `(B)`, and that of a plain `Dispatcher` card holds the first three columns of the name; the agent type goes before the end of the name does, and the end of the name before the word does.
-- **Does not assert:** cards narrower than 25 columns, a card that also carries `held`, or a name with wide characters.
+- **Asserts:** from 9 to 60 columns, selected and not, in every status and Observing, with and without a queued message and the orphaned marker, the name row of a `Dispatcher(B)` card holds the first three columns of the name and `(B)`, and that of a plain `Dispatcher` card holds the first three columns of the name; the end of the name goes before the word does, and the word before the letter.
+- **Does not assert:** cards narrower than 9 columns, or a name with wide characters.
 - **Platform coverage:** all.
 
 ##### dispatch/card-label/008 — An orchestrator seat that is also recorded as a dispatcher shows the seat and no label.
@@ -17540,10 +17540,10 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** native wake-up or real daemon broadcast ingestion.
 - **Platform coverage:** all.
 
-##### inbox/status/007 — A narrow card retains inbox badge, status and tools within its width budget.
+##### inbox/status/007 — A narrow card retains the inbox line, status and tools within its width budget.
 - **Layer:** L1 (`tests/render_dashboard.rs`), Compact 20-column TestBackend + insta.
 - **Agent:** none.
-- **Asserts:** ✉2, Thinking and 14 tools remain visible without exceeding 20 cells per row; the count sits at the right end of the Dir row (`inbox/status/037`) and the top border carries the status alone.
+- **Asserts:** `✉2 queued` after the name on the name row, Thinking and 14 tools remain visible without exceeding 20 cells per row, and the top border carries the status alone.
 - **Does not assert:** desktop CSS layout.
 - **Platform coverage:** all.
 
@@ -17755,46 +17755,46 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** where the detail comes from (`inbox/probe/091`), or how a client renders it (`inbox/status/034`'s card cases and the shared fixture).
 - **Platform coverage:** all.
 
-##### inbox/status/037 — The inbox line moves to the right end of the Dir row where it would cut the card's title, and the title keeps its width.
+##### inbox/status/037 — The inbox line sits beside the name on the name row and leaves the title whole.
 - **Layer:** L1 (`tests/render_dashboard.rs`), TestBackend card render from the daemon's record seam at every density, 40 columns.
 - **Agent:** none.
-- **Asserts:** the top-border row of a card named `reviewer` and of one named `orchestrator` is byte-for-byte the same with no inbox line, with `✉ delivered` and with `✉2 queued`, the status chip carries no inbox line, the line is the last thing on the Dir row, the card has the rows it had, and no row below the Dir row differs from the card with no line.
-- **Does not assert:** a card narrower or wider than 40 columns (`inbox/status/038`, `inbox/status/039`), the desktop tile, or the words, which `inbox/status/006` and the shared fixture pin.
+- **Asserts:** the top-border row of a card named `reviewer` and of one named `orchestrator` is the same with no inbox line, with `✉ delivered` and with `✉2 queued`, and carries neither a name nor an inbox line; the line sits two spaces after the name on the name row, the card has the rows it had, and no row below the name row differs from the card with no line.
+- **Does not assert:** a card narrower or wider than 40 columns (`inbox/status/038`), the desktop tile, or the words, which `inbox/status/006` and the shared fixture pin.
 - **Platform coverage:** all.
 
-##### inbox/status/038 — The directory is cut before the inbox line loses a word, and the line degrades from its words to the count to the top border.
-- **Layer:** L1 (`tests/render_dashboard.rs`), TestBackend card render, 40, 24, 18, 13 and 12 columns.
+##### inbox/status/038 — The inbox line degrades from its words to the count to nothing, and the name is not cut for it.
+- **Layer:** L1 (`tests/render_dashboard.rs`), TestBackend card render, 24, 18, 13 and 12 columns.
 - **Agent:** none.
-- **Asserts:** with a directory too long for the Dir row beside `✉ delivered`, the directory ends in `…` and keeps its `Dir:  ` label while the line keeps all its words; with two queued messages the Dir row carries `✉2 queued`, then the bare `✉2`, then, where not even the count fits beside the label and a character of the directory, the line stays in the top border as it did before, and where it never fitted it shows nowhere; every row is exactly as wide as the card.
-- **Does not assert:** wide-character directories (`inbox/status/041`).
+- **Asserts:** with two queued messages the name row carries `✉2 queued`, then the bare `✉2`, then the name alone, which is never cut to make room; the Dir row below, with a long directory, keeps its `Dir:  ` label and ends in `…`; every row is exactly as wide as the card.
+- **Does not assert:** wide-character names.
 - **Platform coverage:** all.
 
-##### inbox/status/039 — The inbox line stays in the top border where it cannot or need not move.
-- **Layer:** L1 (`tests/render_dashboard.rs`), TestBackend card render, 80 columns and 40 columns at Minimal density.
+##### inbox/status/039 — On a three-row card a Blocked reason outranks the inbox line, and a card with no agent draws none.
+- **Layer:** L1 (`tests/render_dashboard.rs`), TestBackend card render, 40 columns at Minimal and Normal density.
 - **Agent:** none.
-- **Asserts:** at 80 columns, where the whole title fits beside the line, the top border and the Dir row are as they were; a Minimal card whose Blocked reason takes the Dir row's place keeps `✉2 queued` in the top border and cuts the title as before; a card with no agent draws no inbox line.
+- **Asserts:** a Minimal card whose Blocked reason takes `Dir:`'s place keeps the name, shows the reason after it and draws no inbox line; a card with no agent draws no inbox line.
 - **Does not assert:** the other card densities.
 - **Platform coverage:** all.
 
-##### inbox/status/041 — Placing the inbox line on the Dir row cannot panic or overrun, at any width.
-- **Layer:** Fast (`src/ui.rs`), the card renderer and the Dir row's two helpers.
+##### inbox/status/041 — The inbox line beside the name cannot panic, overrun or be imitated, at any width.
+- **Layer:** Fast (`src/ui.rs`), the card renderer.
 - **Agent:** none.
-- **Asserts:** cards with a queued, delivered or stalled line, with no directory, a wide-character one and a plain one, at every density and every width from 0 to 90, draw without panicking and draw the line at most once; the Dir row offers the full words, then the count, then nothing, at exact column boundaries, counting a wide first character as two columns and the `…`; the row it draws is never wider than asked, in drawn columns.
-- **Does not assert:** which of those cards moved the line, which `inbox/status/037` to `039` pin.
+- **Asserts:** cards with a queued, delivered or stalled line, with a lettered orchestrator name, no directory, a wide-character one and a plain one, at every density and every width from 0 to 90, draw without panicking and draw the line at most once and never in the top border, and from 8 columns the lettered name keeps its letter; the name row carries the full line, then the count, then nothing, with the name never cut for it; a name holding the envelope glyph, an escape or a bidi override cannot pass for the line.
+- **Does not assert:** the exact column at which each rung gives way for wide-character names.
 - **Platform coverage:** all.
 
-##### inbox/status/042 — A directory's name cannot pass for the inbox line on the Dir row.
+##### inbox/status/042 — A directory beside the inbox line cannot pass for it.
 - **Layer:** L1 (`tests/render_dashboard.rs`), TestBackend card render, 40 columns, with the cells' styles read.
 - **Agent:** none.
-- **Asserts:** on the Dir row the line is bold and the label, the directory and the padding are not; a directory named like the line shows `?` for the envelope glyph and the card shows one glyph; each bidi formatting character in a directory name is dropped from the row; where the line stays in the top border (80 columns), the directory is drawn as it is.
-- **Does not assert:** look-alike glyphs other than the envelope, or the directory text on a Dir row with no inbox line.
+- **Asserts:** on a three-row card's one row the line is bold and nothing else is, and the name is in the role-name colour; a directory named like the line shows `?` for the envelope glyph and the card shows one glyph; each bidi formatting character in a directory name is dropped from the row; on a taller card, where the directory has its own row, it is drawn as it is.
+- **Does not assert:** look-alike glyphs other than the envelope, or the directory text on a Dir row of its own.
 - **Platform coverage:** all.
 
-##### inbox/status/043 — A line the top border showed before it could move to the Dir row is still shown somewhere.
-- **Layer:** Fast (`src/ui.rs`), the card renderer against `card_inbox_badge`, every density, widths 5 to 90.
+##### inbox/status/043 — A three-row card drops `Dir:` before the inbox line and never the name.
+- **Layer:** Fast (`src/ui.rs`), the card renderer at Minimal density.
 - **Agent:** none.
-- **Asserts:** for queued, delivered, stalled and uncertain lines, in Idle and Blocked, with a short and a long name, every card whose top border would have carried a line carries one in the top border or on the Dir row.
-- **Does not assert:** where the line is (`inbox/status/037` to `039`), or that a line hidden before now shows.
+- **Asserts:** with a queued message, narrowing the row gives up `Dir:` first and the inbox line next, never the name; a Blocked reason takes `Dir:`'s place and outranks the inbox line, while background work does not.
+- **Does not assert:** the other densities (`inbox/status/037`, `inbox/status/038`).
 - **Platform coverage:** all.
 
 ##### inbox/status/044 — A held agent is marked `held` on its own card, tile and row, and the header names exactly those agents (issue #2387).

@@ -2634,7 +2634,7 @@ fn journal_restore_227_partial_close_retry_consumes_the_replaced_hold() {
         |grid| {
             grid.contains("worker")
                 && !grid.contains("orchestrator")
-                && !grid.contains("· Orchestrator")
+                && !common::card_is_named(grid, "Orchestrator")
         },
     );
     let remaining = common::agent_records_on(&decks.live.attach_socket);
@@ -5908,8 +5908,8 @@ fn journal_restore_112_tui_start_restores_the_conversation_and_saved_shell_witho
         attached.wait_for_grid_predicate_within(
             common::load_scaled(Duration::from_secs(60)),
             |grid| {
-                common::label_in_box_top_border(grid, "automatic-tui-058")
-                    && common::label_in_box_top_border(grid, "saved-shell-058")
+                common::card_is_named(grid, "automatic-tui-058")
+                    && common::card_is_named(grid, "saved-shell-058")
                     && grid.contains("Back with their conversations")
             }
         ),
@@ -6214,7 +6214,7 @@ fn snapshot_tui_with_agents(decks: &Decks, name: &str, mut panes: Vec<Value>) ->
 fn saved_shell_visible(tui: &common::TuiDeck) {
     assert!(
         tui.wait_for_grid_predicate_within(common::load_scaled(Duration::from_secs(30)), |grid| {
-            common::label_in_box_top_border(grid, "saved-shell-batch2")
+            common::card_is_named(grid, "saved-shell-batch2")
         }),
         "the saved shell must appear after attaching:\n{}",
         tui.snapshot_grid()
@@ -6529,7 +6529,7 @@ fn journal_restore_120_attaching_during_confirmation_keeps_the_saved_shell() {
     let tui = snapshot_tui(&decks, "confirming-snapshot-066", &decks.command());
     assert!(
         tui.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
-            common::label_in_box_top_border(grid, "confirming-snapshot-066")
+            common::card_is_named(grid, "confirming-snapshot-066")
         }),
         "premise: the TUI hydrated the unconfirmed successor:\n{}",
         tui.snapshot_grid()
@@ -7824,7 +7824,7 @@ fn launch_warning_card(command: impl FnOnce(&Decks) -> String, warned: bool) {
     decks.start_pane_with(name, &decks.repo, &command(&decks));
     let attached = restore_tui(&decks, "launcher-warning-134.toml");
     attached.wait_until_grid("the running agent's named card", |grid| {
-        common::label_in_box_top_border(grid, name)
+        common::card_is_named(grid, name)
     });
     if warned {
         assert!(
@@ -7947,7 +7947,7 @@ fn plain_shell_conversation_is_not_restored(by_name: bool) {
     decks.wait_journaled(&string(&reply, "id"), &started);
     let attached = restore_tui(&decks, "plain-shell-150.toml");
     attached.wait_until_grid("the plain shell's named card", |grid| {
-        common::label_in_box_top_border(grid, name)
+        common::card_is_named(grid, name)
     });
     assert!(
         !attached.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
@@ -8069,7 +8069,7 @@ fn assert_launch_warning_surfaces(
     snapshot: &str,
 ) {
     attached.wait_until_grid("the launched agent's named card", |grid| {
-        common::label_in_box_top_border(grid, name)
+        common::card_is_named(grid, name)
     });
     // The frame a cleared warning came back in, for the failure message: the
     // attached card has been seen to show it again briefly and settle without
@@ -8102,7 +8102,7 @@ fn assert_launch_warning_surfaces(
     let expected = warned.then_some("it was started outside the deck's launcher.");
     let fresh = restore_tui(decks, snapshot);
     fresh.wait_until_grid("a fresh attach's named card", |grid| {
-        common::label_in_box_top_border(grid, name)
+        common::card_is_named(grid, name)
     });
     let fresh_ok = if warned {
         fresh.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
@@ -8383,7 +8383,7 @@ fn journal_restore_015_restore_only_from_the_tui_shows_the_named_pane_and_first_
     let before = restore_tui(&decks, "tui-before-015.toml");
     assert!(
         before.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
-            common::label_in_box_top_border(grid, NAME)
+            common::card_is_named(grid, NAME)
         }),
         "the original agent must be visibly attached before restart:\n{}",
         before.snapshot_grid()
@@ -8426,7 +8426,7 @@ fn journal_restore_015_restore_only_from_the_tui_shows_the_named_pane_and_first_
     let budget = common::load_scaled(Duration::from_secs(60));
     assert!(
         attached.wait_for_grid_predicate_within(budget, |grid| {
-            !grid.contains(&restore_question(NAME)) && common::label_in_box_top_border(grid, NAME)
+            !grid.contains(&restore_question(NAME)) && common::card_is_named(grid, NAME)
         }),
         "Restore only must reveal the named dashboard pane:\n{}",
         attached.snapshot_grid()
@@ -8479,7 +8479,7 @@ fn journal_restore_014_a_person_can_start_over_from_the_attached_tui() {
     assert!(
         attached
             .wait_for_grid_predicate_within(common::load_scaled(Duration::from_secs(60)), |grid| {
-                common::label_in_box_top_border(grid, &name)
+                common::card_is_named(grid, &name)
             }),
         "a person's Start over must show the named pane:\n{}",
         attached.snapshot_grid()
@@ -8523,7 +8523,7 @@ fn journal_restore_104_a_person_can_send_the_saved_task_from_the_attached_tui() 
         .expect("named unit card");
     let attached = restore_tui(&decks, "person-send-task.toml");
     attached.wait_until_grid("the named card and fresh-start notice", |grid| {
-        common::label_in_box_top_border(grid, name)
+        common::card_is_named(grid, name)
             && grid.contains("Started over without their conversations")
     });
     assert!(decks.inbox(None).is_empty());

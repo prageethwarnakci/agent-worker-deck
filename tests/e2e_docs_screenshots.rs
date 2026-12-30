@@ -1486,7 +1486,9 @@ fn docs_screenshot_orchestration() {
             grid.contains("demo-loop [×]")
                 // `planner` is the start role, so its card is titled
                 // `Orchestrator`, cut short when badges leave little room.
-                && grid.contains("· Orchestra")
+                && common::card_headings(grid)
+                    .iter()
+                    .any(|card| card.row.starts_with("Orchestra"))
                 && grid.contains("builder")
                 && grid.contains("Planning the checkout retry flow")
                 && grid.contains("Plan the checkout retry flow.")
@@ -1645,7 +1647,9 @@ fn docs_screenshot_agent_messaging() {
             grid.contains("demo-loop [×]")
                 // `planner` is the start role, so its card is titled
                 // `Orchestrator`, cut short when badges leave little room.
-                && grid.contains("· Orchestra")
+                && common::card_headings(grid)
+                    .iter()
+                    .any(|card| card.row.starts_with("Orchestra"))
                 && grid.contains("builder")
                 && grid.matches("✉1 queued").count() == 2
                 && grid.matches("Working").count() == 2
@@ -3481,8 +3485,8 @@ fn docs_screenshot_launcher_warning() {
             .lines()
             .flat_map(|line| line.chars().take(edge))
             .collect();
-        common::label_in_box_top_border(grid, "Plan / architecture")
-            && common::label_in_box_top_border(grid, "Contract review")
+        common::card_is_named(grid, "Plan / architecture")
+            && common::card_is_named(grid, "Contract review")
             && common::search_key(&cards)
                 .matches(&common::search_key(LAUNCHER_WARNING))
                 .count()
@@ -3673,7 +3677,7 @@ fn docs_screenshot_stop_refusal_launcher() {
 /// Whether `role` shows on screen: by its name, or, for the orchestrator
 /// seat, by the `Orchestrator` its card is titled.
 fn role_on_screen(grid: &str, role: &str) -> bool {
-    grid.contains(role) || (role == "orchestrator" && grid.contains("· Orchestrator"))
+    grid.contains(role) || (role == "orchestrator" && common::card_is_named(grid, "Orchestrator"))
 }
 
 /// The roles of every team in these scenes, the first one the start role.
@@ -4425,22 +4429,20 @@ const ON_DEMAND_TASKS: [&str; 2] = [
     "Review the payment API error handling.",
 ];
 
-/// What the title of the card for the role or instance `name` reads. The
+/// What the name row of the card for the role or instance `name` reads. The
 /// orchestrator seat's is `Orchestrator`, not its role.
-fn card_title_label(name: &str) -> String {
-    let shown = if name == "orchestrator" {
+fn card_name_shown(name: &str) -> &str {
+    if name == "orchestrator" {
         "Orchestrator"
     } else {
         name
-    };
-    format!("· {shown} ")
+    }
 }
 
 /// Whether a card for the orchestration role or instance `name` is on screen,
-/// such as `reviewer-1`: its title reads `· <name> `.
+/// such as `reviewer-1`.
 fn on_demand_card(grid: &str, name: &str) -> bool {
-    let label = card_title_label(name);
-    grid.lines().any(|line| line.contains(&label))
+    common::card_is_named(grid, card_name_shown(name))
 }
 
 /// What every on-demand frame holds: the tab under its fixed name, and no
@@ -4449,10 +4451,9 @@ fn on_demand_frame(grid: &str) -> bool {
     grid.contains(&format!("{ON_DEMAND_TAB} [×]")) && !grid.contains("Won't come back")
 }
 
-/// The card title line for `name`, when one is on screen.
-fn on_demand_card_line<'a>(grid: &'a str, name: &str) -> Option<&'a str> {
-    let label = card_title_label(name);
-    grid.lines().find(|line| line.contains(&label))
+/// Whether the card for `name` is on screen with `status` on its top border.
+fn on_demand_card_status(grid: &str, name: &str, status: &str) -> bool {
+    common::card_title_has(grid, card_name_shown(name), status)
 }
 
 /// The stand-in every on-demand pane runs, the orchestrator and each
@@ -4606,7 +4607,7 @@ fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
     let orchestrator = wait_for_record(&deck, "orchestrator", |_| true);
     on_demand_status(&deck, "orchestrator", "idle", serde_json::json!({}));
     deck.wait_until_grid("the orchestrator is idle", |grid| {
-        on_demand_card_line(grid, "orchestrator").is_some_and(|line| line.contains("Idle"))
+        on_demand_card_status(grid, "orchestrator", "Idle")
     });
     if step == OnDemandStep::Opened {
         return deck;
@@ -4633,14 +4634,14 @@ fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
         }),
     );
     deck.wait_until_grid("reviewer-1 idle and reviewer-2 working", |grid| {
-        on_demand_card_line(grid, "reviewer-1").is_some_and(|line| line.contains("Idle"))
-            && on_demand_card_line(grid, "reviewer-2").is_some_and(|line| line.contains("Working"))
+        on_demand_card_status(grid, "reviewer-1", "Idle")
+            && on_demand_card_status(grid, "reviewer-2", "Working")
     });
     if step == OnDemandStep::TwoInstances {
         return deck;
     }
 
-    let (col, row) = deck.wait_for_in_grid("· reviewer-1 ");
+    let (col, row) = common::wait_for_card(&deck, "reviewer-1");
     deck.click(col, row);
     if !deck.snapshot_grid().contains("COMMAND") {
         deck.send_keys(b"\x04"); // Ctrl+D: leave the pane for the dashboard.
@@ -4703,8 +4704,8 @@ fn docs_screenshot_on_demand_instances() {
     capture(&deck, "on-demand-instances", |grid| {
         on_demand_frame(grid)
             && on_demand_card(grid, "orchestrator")
-            && on_demand_card_line(grid, "reviewer-1").is_some_and(|line| line.contains("Idle"))
-            && on_demand_card_line(grid, "reviewer-2").is_some_and(|line| line.contains("Working"))
+            && on_demand_card_status(grid, "reviewer-1", "Idle")
+            && on_demand_card_status(grid, "reviewer-2", "Working")
     });
 }
 
@@ -4723,7 +4724,8 @@ fn docs_screenshot_on_demand_close_confirm() {
             && grid.contains("Esc: cancel")
             // The selected card, drawn heavy, and the dialog's bottom edge:
             // a frame caught mid-redraw has the dialog without them.
-            && grid.contains("┏ ▸ 2 ClaudeCode · reviewer-1")
+            && common::card_heading(grid, "reviewer-1")
+                .is_some_and(|card| card.top.starts_with("┏ ▸ 2 ClaudeCode"))
             && grid.lines().any(|line| line.contains("└──────────────"))
             && on_demand_card(grid, "reviewer-2")
     });
@@ -4936,7 +4938,7 @@ fn stage_hero() -> DashboardScene {
         let record = wait_for_record(&deck, role.name, |_| true);
         on_demand_cli(&deck, &record, &["inbox", "fetch"]);
     }
-    let (col, row) = deck.wait_for_in_grid("· Orchestrator ");
+    let (col, row) = common::wait_for_card(&deck, "Orchestrator");
     deck.click(col, row);
     deck.wait_for_string("Where the work stands");
 
@@ -5027,7 +5029,7 @@ fn docs_screenshot_hero() {
     let ready = |grid: &str| {
         grid.contains(&format!("{HERO_TITLE} [×]"))
             && HERO_ROLES.iter().all(|role| {
-                on_demand_card_line(grid, role.name).is_some_and(|line| line.contains(role.status))
+                on_demand_card_status(grid, role.name, role.status)
                     && grid.contains(&format!("Last: {}s ", role.quiet_for_secs))
             })
             && grid.contains("> Ship the checkout retry")

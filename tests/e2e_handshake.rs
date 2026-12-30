@@ -1044,10 +1044,7 @@ fn handshake_013_a_never_attached_card_refuses_close_digit_and_enter_after_resta
                         );
                         let grid = deck.snapshot_grid();
                         assert!(
-                            !grid
-                                .lines()
-                                .any(|line| (line.contains('┌') || line.contains('┏'))
-                                    && line.contains("never-attached-card")),
+                            !common::card_is_named(&grid, "never-attached-card"),
                             "a card closed in this TUI returned after resync: {grid}"
                         );
                         assert!(
@@ -1134,16 +1131,11 @@ fn handshake_013_a_never_attached_card_refuses_close_digit_and_enter_after_resta
                 let grid = deck.snapshot_grid();
                 // The old label is allowed in the notice, never in a card.
                 assert!(
-                    !grid
-                        .lines()
-                        .any(|line| (line.contains('┌') || line.contains('┏'))
-                            && line.contains("never-attached-card")),
+                    !common::card_is_named(&grid, "never-attached-card"),
                     "old card was kept: {grid}"
                 );
                 assert!(
-                    grid.lines().any(|line| line
-                        .split(['┌', '┏'])
-                        .any(|card| { card.contains('▸') && card.contains(earlier_title) })),
+                    common::card_title_has(&grid, earlier_title, "▸"),
                     "selection inherited the same-pane successor instead of falling back: {grid}"
                 );
                 assert!(!grid.contains(" Gone "), "retired card was kept: {grid}");
@@ -1393,9 +1385,7 @@ fn handshake_013_a_stale_rename_shows_the_gone_sentence() {
     proxy.hold_terminal_eof(false);
     deck.wait_for_string("The deck restarted; these agents were stopped: rename-control.");
     deck.wait_until_grid("the successor has its own named card", |grid| {
-        grid.lines().any(|line| {
-            (line.contains('┌') || line.contains('┏')) && line.contains("rename-successor")
-        })
+        common::card_is_named(grid, "rename-successor")
     });
     deck.send_keys(b"r");
     deck.wait_for_string("Rename:");
@@ -1416,17 +1406,15 @@ fn handshake_013_a_stale_rename_shows_the_gone_sentence() {
         "stale rename editor stayed open: {grid}"
     );
     assert!(
-        !grid.lines().any(
-            |line| (line.contains('│') || line.contains('┌') || line.contains('┏'))
-                && line.contains("rename-control")
-        ),
+        !grid
+            .lines()
+            .any(|line| (line.contains(['│', '┃', '┌', '┏'])) && line.contains("rename-control")),
         "old card was kept: {grid}"
     );
     assert!(
-        !grid.lines().any(
-            |line| (line.contains('│') || line.contains('┌') || line.contains('┏'))
-                && line.contains("stale-rename")
-        ),
+        !grid
+            .lines()
+            .any(|line| (line.contains(['│', '┃', '┌', '┏'])) && line.contains("stale-rename")),
         "refused title appeared on a card: {grid}"
     );
     assert!(

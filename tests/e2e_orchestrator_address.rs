@@ -493,13 +493,9 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
         fixture.deck.send_keys(b"\r");
         assert!(common::wait_until(WAIT, || fixture.records().len() == 2));
         let sidebar_width = usize::from(cols) * 34 / 100;
-        // At 120 columns the status badge leaves too little room for the whole
-        // name, which is cut like any other.
-        let title = if cols == 120 {
-            "· Orchestra…"
-        } else {
-            "· Orchestrator "
-        };
+        // The name has its own row below the status, so it is whole at both
+        // widths.
+        let name = "Orchestrator";
         fixture
             .deck
             .wait_until_grid("orchestrator card name", |grid| {
@@ -515,10 +511,14 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
                     .map(|(index, _)| index);
                 worker.is_some_and(|worker| {
                     let leader = sidebar[..worker].join("\n");
-                    leader.contains(title)
+                    common::card_is_named(&leader, name)
                         && leader.contains("Working")
                         && leader.contains("queued")
-                        && sidebar.join("\n").matches("· Orchestra").count() == 1
+                        && common::card_headings(&sidebar.join("\n"))
+                            .iter()
+                            .filter(|card| card.row.starts_with("Orchestra"))
+                            .count()
+                            == 1
                 })
             });
         let grid = fixture.deck.snapshot_grid();
@@ -544,11 +544,11 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
             "expected Working status and queued inbox at {cols} columns\n{grid}"
         );
         assert!(
-            sidebar[leader].contains(title),
+            common::card_is_named(&leader_card, name),
             "the name belongs on the orchestrator card\n{grid}"
         );
         assert!(
-            sidebar[worker].contains("· worker "),
+            common::card_is_named(&sidebar[worker..].join("\n"), "worker"),
             "the worker keeps its role name\n{grid}"
         );
         assert!(

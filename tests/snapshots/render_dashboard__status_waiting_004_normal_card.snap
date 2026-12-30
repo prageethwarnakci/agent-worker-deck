@@ -2,7 +2,8 @@
 source: tests/render_dashboard.rs
 expression: normal
 ---
-┌ 1 ClaudeCode · waiting ─────────────────────────────────────────── ● Waiting ┐
+┌ 1 ClaudeCode ───────────────────────────────────────────────────── ● Waiting ┐
+│waiting                                                                       │
 │Dir:  —                                                                       │
 │Background: 1 command · 5m                                                    │
 │                                                                              │

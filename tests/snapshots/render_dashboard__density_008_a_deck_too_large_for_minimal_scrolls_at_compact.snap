@@ -4,17 +4,20 @@ assertion_line: 3733
 expression: rendered
 ---
  agent-worker-deck — 7 agent(s)  (↓4)                                          
-┏ ▸ 1 ClaudeCode · orchestrator ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● Idle ┓
+┏ ▸ 1 ClaudeCode ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● Idle ┓
+┃orchestrator                                                                 ┃
 ┃Dir:  dot-agent-deck                                                         ┃
 ┃                                                                             ┃
 ┃                                                                             ┃
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Last: 0s  Tools: 0 ┛
-┌ 2 ClaudeCode · developer ─────────────────────────────────────────── ● Idle ┐
+┌ 2 ClaudeCode ─────────────────────────────────────────────────────── ● Idle ┐
+│developer                                                                    │
 │Dir:  dot-agent-deck                                                         │
 │                                                                             │
 │                                                                             │
 └───────────────────────────────────────────────────────── Last: 0s  Tools: 0 ┘
-┌ 3 ClaudeCode · tester ────────────────────────────────────────────── ● Idle ┐
+┌ 3 ClaudeCode ─────────────────────────────────────────────────────── ● Idle ┐
+│tester                                                                       │
 │Dir:  dot-agent-deck                                                         │
 │                                                                             │
 │                                                                             │

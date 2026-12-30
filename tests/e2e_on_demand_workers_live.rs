@@ -141,9 +141,9 @@ exec cat
     release(&deck, "delegate-now");
     wait_step(&deck, deadline, "delegate-now");
     wait_for(&deck, deadline, "worker visibly working", || {
-        deck.snapshot_grid().lines().any(|line| {
-            line.contains("· worker-1") && (line.contains("Thinking") || line.contains("Working"))
-        })
+        let grid = deck.snapshot_grid();
+        common::card_title_has(&grid, "worker-1", "Thinking")
+            || common::card_title_has(&grid, "worker-1", "Working")
     });
     let worker = role(&deck, "worker-1").expect("delegated worker instance");
     let working_pane = role(&deck, "orchestrator")
@@ -203,9 +203,7 @@ exec cat
     assert_eq!(listed[0]["name"], "worker-1", "{output}");
     assert_eq!(listed[0]["state"], "idle", "{output}");
     wait_for(&deck, deadline, "worker visibly idle", || {
-        deck.snapshot_grid()
-            .lines()
-            .any(|line| line.contains("· worker-1") && line.contains("Idle"))
+        common::card_title_has(&deck.snapshot_grid(), "worker-1", "Idle")
     });
     wait_for(&deck, deadline, "reminder about the idle worker", reminded);
     release(&deck, "close-now");
@@ -214,7 +212,7 @@ exec cat
         !common::agent_records_on(deck.attach_socket_path())
             .iter()
             .any(|record| record.id == worker.id)
-            && !deck.snapshot_grid().contains("· worker-1 ")
+            && !common::card_is_named(&deck.snapshot_grid(), "worker-1")
     });
     release(&deck, "final-list-now");
     let output = wait_step(&deck, deadline, "final-list-now");

@@ -4,7 +4,8 @@ expression: unzoomed
 ---
  orchestration                                                                                      
  agent-worker-deck — 2 agent(s)   ┏orchestrator━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┏ ▸ 1 ClaudeCode · orche… ● Idle ┓┃                                                                ┃
+┏ ▸ 1 ClaudeCode ━━━━━━━━ ● Idle ┓┃                                                                ┃
+┃orchestrator                    ┃┃                                                                ┃
 ┃Dir:  —                         ┃┃                                                                ┃
 ┃                                ┃┃                                                                ┃
 ┃                                ┃┃                                                                ┃
@@ -14,18 +15,17 @@ expression: unzoomed
 ┃                                ┃┃                                                                ┃
 ┃                                ┃┃                                                                ┃
 ┗━━━━━━━━━━━━ Last: 2h  Tools: 0 ┛┃                                                                ┃
-┌ 2 ClaudeCode · worker ─ ● Idle ┐┃                                                                ┃
+┌ 2 ClaudeCode ────────── ● Idle ┐┃                                                                ┃
+│worker                          │┃                                                                ┃
 │Dir:  —                         │┃                                                                ┃
-│                                │┃                                                                ┃
-│                                │┃                                                                ┃
 │                                │┃                                                                ┃
 │                                │┃                         Ctrl+D to type                         ┃
 │                                │┃                                                                ┃
 │                                │┃                                                                ┃
 │                                │┃                                                                ┃
+│                                │┃                                                                ┃
+│                                │┃                                                                ┃
 └──────────── Last: 2h  Tools: 0 ┘┃                                                                ┃
-                                  ┃                                                                ┃
-                                  ┃                                                                ┃
                                   ┃                                                                ┃
                                   ┃                                                                ┃
                                   ┃                                                                ┃

@@ -54,8 +54,9 @@ use spec::spec;
 /// is titled `Orchestrator`, not by the role, and may be cut short when its
 /// status badges leave little room.
 fn orchestrator_card_shows(grid: &str, status: &str) -> bool {
-    grid.lines()
-        .any(|line| line.contains("· Orch") && line.contains(status))
+    common::card_headings(grid)
+        .iter()
+        .any(|card| card.row.starts_with("Orch") && card.top.contains(status))
 }
 
 /// Scenario: Open a real deck whose orchestrator command reports waiting, running and waiting from inside its own pane, then forge running and SessionStart from outside that pane with its public identity and no token. Its visible card must keep the legitimate status and identity after each forgery, and its own later finished event must still drive the card to Idle.

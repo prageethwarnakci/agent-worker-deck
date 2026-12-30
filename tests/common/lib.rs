@@ -5134,6 +5134,99 @@ pub fn label_in_box_top_border(grid: &str, label: &str) -> bool {
     })
 }
 
+/// One boxed card on the grid: where it writes its name, its top border and its
+/// first body row, both cropped to the box.
+pub struct CardHeading {
+    /// Column of the name row's first cell, for a click.
+    pub col: u16,
+    /// Row of the name row.
+    pub line: u16,
+    /// The top border, which carries the agent badge and the status.
+    pub top: String,
+    /// The first body row, which is the card's name (issue #13), read up to the
+    /// card's right edge with trailing blanks removed.
+    pub row: String,
+}
+
+/// Every boxed card on the grid.
+pub fn card_headings(grid: &str) -> Vec<CardHeading> {
+    let lines: Vec<Vec<char>> = grid.lines().map(|line| line.chars().collect()).collect();
+    let mut cards = Vec::new();
+    for (y, pair) in lines.windows(2).enumerate() {
+        let (top, body) = (&pair[0], &pair[1]);
+        for weight in BORDER_WEIGHTS.iter() {
+            for (start, _) in top
+                .iter()
+                .enumerate()
+                .filter(|(_, ch)| **ch == weight.top_left)
+            {
+                let Some(end) = (start + 1..top.len()).find(|i| top[*i] == weight.top_right) else {
+                    continue;
+                };
+                if body.get(start) != Some(&weight.vertical) {
+                    continue;
+                }
+                let row: String = body[start + 1..]
+                    .iter()
+                    .take_while(|ch| **ch != weight.vertical)
+                    .collect();
+                cards.push(CardHeading {
+                    col: start as u16 + 1,
+                    line: y as u16 + 1,
+                    top: top[start..=end].iter().collect(),
+                    row: row.trim_end().to_string(),
+                });
+            }
+        }
+    }
+    cards
+}
+
+/// The card whose name row opens with `name`, followed by nothing or by a space.
+pub fn card_heading(grid: &str, name: &str) -> Option<CardHeading> {
+    let lead = format!("{name} ");
+    card_headings(grid)
+        .into_iter()
+        .find(|card| card.row == name || card.row.starts_with(&lead))
+}
+
+/// Whether some card on the grid is named `name`.
+pub fn card_is_named(grid: &str, name: &str) -> bool {
+    card_heading(grid, name).is_some()
+}
+
+/// Whether the card named `name` shows `text` on its top border: its agent
+/// badge, its status or the held marker.
+pub fn card_title_has(grid: &str, name: &str, text: &str) -> bool {
+    card_heading(grid, name).is_some_and(|card| card.top.contains(text))
+}
+
+/// Whether any card's top border shows `text`, such as an agent badge. Only the
+/// deck's own card borders count, not the rounded boxes an agent draws.
+pub fn any_card_title_has(grid: &str, text: &str) -> bool {
+    card_headings(grid)
+        .iter()
+        .any(|card| card.top.starts_with(['┌', '┏']) && card.top.contains(text))
+}
+
+/// Wait for the card named `name` and return the cell its name starts at.
+pub fn wait_for_card(deck: &TuiDeck, name: &str) -> (u16, u16) {
+    let mut found = None;
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while found.is_none() {
+        let grid = deck.snapshot_grid();
+        found = card_heading(&grid, name).map(|card| (card.col, card.line));
+        if found.is_none() {
+            assert!(
+                Instant::now() <= deadline,
+                "no card named {name:?} within {WAIT_TIMEOUT:?}.\nFinal grid:\n{grid}"
+            );
+            std::thread::sleep(GRID_POLL_INTERVAL);
+        }
+    }
+    found.expect("the loop ends once the card is found")
+}
+
 /// Column of the orchestration tab's pane-column LEFT edge, in Unicode
 /// scalars, or `None` when no expanded orchestrator box is drawn.
 ///

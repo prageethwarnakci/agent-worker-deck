@@ -4,7 +4,8 @@ expression: after
 ---
  orchestration
  agent-worker-deck — 2 agent(s)          ┏orchestrator━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┏ ▸ 1 ClaudeCode · orchestrator  ● Idle ┓┃                                                                             ┃
+┏ ▸ 1 ClaudeCode ━━━━━━━━━━━━━━━ ● Idle ┓┃                                                                             ┃
+┃orchestrator                           ┃┃                                                                             ┃
 ┃Dir:  —                                ┃┃                                                                             ┃
 ┃                                       ┃┃                                                                             ┃
 ┃                                       ┃┃                                                                             ┃
@@ -14,7 +15,8 @@ expression: after
 ┃                                       ┃┃                                                                             ┃
 ┃                                       ┃┃                                                                             ┃
 ┗━━━━━━━━━━━━━━━━━━━ Last: 2h  Tools: 0 ┛┃                                                                             ┃
-┌ 2 ClaudeCode · reviewer-2 ──── ● Idle ┐┃                                                                             ┃
+┌ 2 ClaudeCode ───────────────── ● Idle ┐┃                                                                             ┃
+│reviewer-2                             │┃                                                                             ┃
 │Dir:  —                                │┃                                                                             ┃
 │                                       │┃                                                                             ┃
 │                                       │┃                                                                             ┃
@@ -22,10 +24,8 @@ expression: after
 │                                       │┃                                                                             ┃
 │                                       │┃                                                                             ┃
 │                                       │┃                                                                             ┃
-│                                       │┃                                                                             ┃
+│                                       │┃                               Ctrl+D to type                                ┃
 └─────────────────── Last: 2h  Tools: 0 ┘┃                                                                             ┃
-                                         ┃                               Ctrl+D to type                                ┃
-                                         ┃                                                                             ┃
                                          ┃                                                                             ┃
                                          ┃                                                                             ┃
                                          ┃                                                                             ┃

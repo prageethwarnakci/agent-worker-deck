@@ -407,8 +407,8 @@ fn remote_connect_001_upgrade_choices_connect_without_second_question() {
                             && grid.contains("upgrade-team [×]")
                             // Role cards, not pane boxes: the start role's
                             // is titled `Orchestrator` rather than `lead`.
-                            && grid.contains("· Orchestrator ")
-                            && grid.contains("· coder ")
+                            && common::card_is_named(&grid, "Orchestrator")
+                            && common::card_is_named(&grid, "coder")
                     } else {
                         grid.contains("No active agents")
                     }

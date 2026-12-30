@@ -147,11 +147,13 @@ fn inline_001_rename_save_commits() {
     click_button(&deck, "[Save]");
 
     // Committed like Enter: the new name reaches the CARD. Asserted as the
-    // title's `<type> · <name>` shape, which the rename input cannot produce —
+    // card's name row, which the rename input cannot produce —
     // a bare `renamed7` would also match the `Rename: renamed7` row this click
     // is dismissing, which is exactly how this test passed without the rename
     // ever having happened.
-    deck.wait_for_string("· renamed7");
+    deck.wait_until_grid("the card takes the new name", |grid| {
+        common::card_is_named(grid, "renamed7")
+    });
     deck.wait_for_string("[New Agent n/Ctrl+N]"); // back to Normal
 }
 
@@ -179,7 +181,9 @@ fn inline_001_rename_cancel_abandons() {
     deck.wait_for_string("[Command Mode Ctrl+D]");
     deck.send_bytes(b"\x04");
     deck.wait_for_string("[New Agent n/Ctrl+N]");
-    deck.wait_for_string("· realpane");
+    deck.wait_until_grid("the card is named realpane", |grid| {
+        common::card_is_named(grid, "realpane")
+    });
 
     deck.send_bytes(b"r");
     deck.wait_for_string("Rename:");
@@ -190,10 +194,12 @@ fn inline_001_rename_cancel_abandons() {
 
     // Abandoned like Esc: the rename input is discarded and the card keeps the
     // title it had. Both halves are asserted — the typed name gone proves the
-    // row was dismissed, and `· realpane` still present proves the click did
+    // row was dismissed, and the card still named `realpane` proves the click did
     // not commit, which is what tells Cancel apart from Save.
     deck.wait_for_absence("discarded9");
-    deck.wait_for_string("· realpane");
+    deck.wait_until_grid("the card is named realpane", |grid| {
+        common::card_is_named(grid, "realpane")
+    });
 }
 
 /// Scenario: A real `--continue`-spawned pane (`realpane`, running a long-

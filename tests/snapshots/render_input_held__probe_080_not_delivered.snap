@@ -2,7 +2,8 @@
 source: tests/render_input_held.rs
 expression: "render(&shown, 160)"
 ---
-┌ 1 ClaudeCode · api-svc ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Idle ┐
+┌ 1 ClaudeCode ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Idle ┐
+│api-svc                                                                                                                                                       │
 │Dir:  api-svc                                                                                                                                                 │
 │not delivered: your held typing; restarting the agent discarded it. Type it again if you still need it.                                                       │
 │                                                                                                                                                              │

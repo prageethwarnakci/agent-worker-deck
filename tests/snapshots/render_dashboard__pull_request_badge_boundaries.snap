@@ -4,6 +4,7 @@ expression: boundaries
 ---
 width 22
 ┏ ▸ 1 Cl… ● Thinking ┓
+┃api-svc             ┃
 ┃Dir:  api-svc       ┃
 ┃Prmt: move the stat…┃
 ┃                    ┃
@@ -14,6 +15,7 @@ width 22
 
 width 21
 ┏ ▸ 1 C… ● Thinking ┓
+┃api-svc            ┃
 ┃Dir:  api-svc      ┃
 ┃Prmt: move the sta…┃
 ┃                   ┃
@@ -24,6 +26,7 @@ width 21
 
 width 20
 ┏ ▸ 1 … ● Thinking ┓
+┃api-svc           ┃
 ┃Dir:  api-svc     ┃
 ┃Prmt: move the st…┃
 ┃                  ┃
@@ -34,6 +37,7 @@ width 20
 
 width 19
 ┏ ▸ 1… ● Thinking ┓
+┃api-svc          ┃
 ┃Dir:  api-svc    ┃
 ┃Prmt: move the s…┃
 ┃                 ┃
@@ -44,6 +48,7 @@ width 19
 
 width 18
 ┏ ▸ … ● Thinking ┓
+┃api-svc         ┃
 ┃Dir:  api-svc   ┃
 ┃Prmt: move the …┃
 ┃                ┃
@@ -54,6 +59,7 @@ width 18
 
 width 17
 ┏ ▸… ● Thinking ┓
+┃api-svc        ┃
 ┃Dir:  api-svc  ┃
 ┃Prmt: move the…┃
 ┃               ┃
@@ -64,6 +70,7 @@ width 17
 
 width 13
 ┏● Thinking ┓
+┃api-svc    ┃
 ┃Dir:  api-…┃
 ┃Prmt: move…┃
 ┃           ┃
@@ -74,6 +81,7 @@ width 13
 
 width 12
 ┏ Thinking ┓
+┃api-svc   ┃
 ┃Dir:  api…┃
 ┃Prmt: mov…┃
 ┃          ┃
@@ -84,6 +92,7 @@ width 12
 
 width 11
 ┏Thinking ┓
+┃api-svc  ┃
 ┃Dir:  ap…┃
 ┃Prmt: mo…┃
 ┃         ┃
@@ -94,6 +103,7 @@ width 11
 
 width 10
 ┏hinking ┓
+┃api-svc ┃
 ┃Dir:  a…┃
 ┃Prmt: m…┃
 ┃        ┃
@@ -104,6 +114,7 @@ width 10
 
 width 9
 ┏inking ┓
+┃api-svc┃
 ┃Dir:  …┃
 ┃Prmt: …┃
 ┃       ┃
@@ -114,6 +125,7 @@ width 9
 
 width 8
 ┏nking ┓
+┃api-s…┃
 ┃Dir:  ┃
 ┃Prmt: ┃
 ┃      ┃

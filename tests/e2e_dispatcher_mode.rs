@@ -1195,26 +1195,29 @@ fn orchestration_dispatch_001_tab_surfaces_with_role_cards() {
     );
 }
 
-fn card_label(role: &str) -> String {
-    // The orchestrator seat's card is titled `Orchestrator`, not by its role.
-    let name = if role == "orchestrator" {
+fn card_name(role: &str) -> &str {
+    // The orchestrator seat's card is named `Orchestrator`, not by its role.
+    if role == "orchestrator" {
         "Orchestrator"
     } else {
         role
-    };
-    format!("ClaudeCode · {name}")
+    }
 }
 
-/// Match a role label only within one same-weight card top-border span.
+/// How a role's card is described in a failure message: the agent badge on the
+/// top border and the name on the row below it.
+fn card_label(role: &str) -> String {
+    format!("ClaudeCode / {}", card_name(role))
+}
+
+/// Match a role only within one card's box: the name on its name row and the
+/// agent badge on its top border.
 ///
-/// Matched on the CARD TITLE ROW, not anywhere on the grid: the tab's right half
-/// renders the focused role's live terminal, so a bare `grid.contains` could be
-/// satisfied by the agent's own output echoing the text back. Cropping to the
-/// span between one weight's matching corners is what makes this specific to a
-/// card title — the predicate itself lives in the harness so the fast tier can
-/// guard it (`tests/grid_box_helpers.rs`; review of #465, S2/S5).
+/// Matched on the CARD, not anywhere on the grid: the tab's right half renders
+/// the focused role's live terminal, so a bare `grid.contains` could be
+/// satisfied by the agent's own output echoing the text back.
 fn card_titled(grid: &str, role: &str) -> bool {
-    common::label_in_box_top_border(grid, &card_label(role))
+    common::card_title_has(grid, card_name(role), "ClaudeCode")
 }
 
 /// Scenario: Launch the deck on the `dispatch-orch-real` fixture, whose `real-team`
@@ -1869,13 +1872,11 @@ fn dispatch_return_030_real_single_unit_sends_an_update_to_its_report() {
     // card 1) jump to it and focus its pane, as `focus_role_card` does in
     // `e2e_pane_verbs_real_agent.rs`. A mouse click on the name does not: the
     // name also appears in the dispatcher's own pane.
-    let unit_card = card_label(&format!("dispatch-{unit}"));
+    let unit_card = format!("dispatch-{unit}");
     jump_to_card(&deck, b'2');
     assert!(
         common::wait_until(Duration::from_secs(10), || {
-            deck.snapshot_grid()
-                .lines()
-                .any(|line| line.contains(&unit_card) && line.contains('▸'))
+            common::card_title_has(&deck.snapshot_grid(), &unit_card, "▸")
         }),
         "clicking the unit's card did not select it.\nFinal grid:\n{}",
         deck.snapshot_grid()

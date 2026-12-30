@@ -29,17 +29,13 @@ fn has_collapsed_frame(grid: &str, role: &str) -> bool {
         .any(|line| line.trim_start().starts_with(&prefix))
 }
 
-/// A sidebar deck card's title row (`render_session_card` in `src/ui.rs`)
-/// carries the role's display name and its live status word on the SAME
-/// rendered line, joined by the card's `\u{00b7}` separator (`" \u{00b7} {name} "`
-/// on the left, `" {dot} {status} "` on the right of the same `Block`). Search
-/// for `"\u{00b7} {role}"` plus `status` together on one line so the check is
-/// scoped to `role`'s own card rather than any occurrence of `status`
-/// anywhere on the settled grid (e.g. another role's card, or pane content).
+/// A sidebar deck card (`render_session_card` in `src/ui.rs`) carries its live
+/// status word on its top border and the role's display name on the row below.
+/// Both are read from one card's box, so the check is scoped to `role`'s own
+/// card rather than any occurrence of `status` anywhere on the settled grid
+/// (e.g. another role's card, or pane content).
 fn has_role_status(grid: &str, role: &str, status: &str) -> bool {
-    let role_needle = format!("\u{00b7} {role}");
-    grid.lines()
-        .any(|line| line.contains(&role_needle) && line.contains(status))
+    common::card_title_has(grid, role, status)
 }
 
 /// Overwrite the fixture's `beta-agent.sh` placeholder with the ABSOLUTE path

@@ -70,8 +70,7 @@ fn start_agent(control: &TuiDeck, viewer: &TuiDeck, name: &str, command: &str) -
 fn assert_error_card(viewer: &TuiDeck, name: &str) {
     assert!(
         viewer.wait_for_grid_predicate_within(Duration::from_secs(30), |grid| {
-            grid.lines()
-                .any(|line| line.contains(name) && line.contains("Error"))
+            common::card_title_has(grid, name, "Error")
         }),
         "{name} did not show an Error card:\n{}",
         viewer.snapshot_grid()
@@ -217,9 +216,7 @@ fn status_blocked_023_real_opencode_api_error_is_forwarded_not_blocked() {
         Duration::from_secs(30),
     );
     let left_error = viewer.wait_for_grid_predicate_within(Duration::from_secs(3), |grid| {
-        !grid
-            .lines()
-            .any(|line| line.contains(name) && line.contains("Error"))
+        !common::card_title_has(grid, name, "Error")
     });
     assert!(
         !left_error,

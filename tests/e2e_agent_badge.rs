@@ -139,8 +139,12 @@ fn agent_badge_001_b_shows_and_hides_type_and_model_on_every_card() {
     );
     deck.wait_for_string("codex-bdg");
 
-    deck.wait_for_string("ClaudeCode (Opus) · claude-bdg");
-    deck.wait_for_string("Codex (5.1-codex-mini) · codex-bdg");
+    deck.wait_until_grid("claude-bdg shows its badge", |g| {
+        common::card_title_has(g, "claude-bdg", "ClaudeCode (Opus)")
+    });
+    deck.wait_until_grid("codex-bdg shows its badge", |g| {
+        common::card_title_has(g, "codex-bdg", "Codex (5.1-codex-mini)")
+    });
 
     deck.send_keys(b"b");
     deck.wait_for_string("Agent badge: hidden");
@@ -149,14 +153,18 @@ fn agent_badge_001_b_shows_and_hides_type_and_model_on_every_card() {
             && g.contains("codex-bdg")
             && !g.contains("ClaudeCode")
             && !g.contains("Codex (")
-            && !g.contains("Codex ·")
+            && !common::card_title_has(g, "codex-bdg", "Codex")
             && !g.contains("5.1-codex-mini")
     });
 
     deck.send_keys(b"b");
     deck.wait_for_string("Agent badge: shown");
-    deck.wait_for_string("ClaudeCode (Opus) · claude-bdg");
-    deck.wait_for_string("Codex (5.1-codex-mini) · codex-bdg");
+    deck.wait_until_grid("claude-bdg shows its badge", |g| {
+        common::card_title_has(g, "claude-bdg", "ClaudeCode (Opus)")
+    });
+    deck.wait_until_grid("codex-bdg shows its badge", |g| {
+        common::card_title_has(g, "codex-bdg", "Codex (5.1-codex-mini)")
+    });
 }
 
 /// Scenario: Send one card a series of models and watch its title: vendor prefixes are stripped in any case, a later model replaces the earlier one, and an event without a model keeps it. Then check that a blank model draws no brackets, a long one is cut, and bidi and zero-width characters are removed.
@@ -178,7 +186,10 @@ fn agent_badge_002_card_title_follows_the_reported_model() {
         None,
     );
     deck.wait_for_string("norm-card");
-    deck.wait_for_string("ClaudeCode · norm-card");
+    deck.wait_until_grid("an unbadged model on norm-card", |g| {
+        common::card_title_has(g, "norm-card", "ClaudeCode ")
+            && !common::card_title_has(g, "norm-card", "ClaudeCode (")
+    });
 
     let cases = [
         ("claude-sonnet-5", "sonnet-5"),
@@ -198,7 +209,10 @@ fn agent_badge_002_card_title_follows_the_reported_model() {
             Some(model),
             None,
         );
-        deck.wait_for_string(&format!("ClaudeCode ({shown}) · norm-card"));
+        let badge = format!("ClaudeCode ({shown})");
+        deck.wait_until_grid(&format!("norm-card reads {badge}"), |g| {
+            common::card_title_has(g, "norm-card", &badge)
+        });
     }
 
     send_event(
@@ -211,7 +225,9 @@ fn agent_badge_002_card_title_follows_the_reported_model() {
         Some("zz-probe-file"),
     );
     deck.wait_for_string("zz-probe-file");
-    deck.wait_for_string("ClaudeCode (o4-mini) · norm-card");
+    deck.wait_until_grid("norm-card keeps its model", |g| {
+        common::card_title_has(g, "norm-card", "ClaudeCode (o4-mini)")
+    });
 
     send_event(
         &deck,
@@ -222,7 +238,10 @@ fn agent_badge_002_card_title_follows_the_reported_model() {
         Some("   "),
         None,
     );
-    deck.wait_for_string("ClaudeCode · blank-card");
+    deck.wait_until_grid("a blank model draws no brackets", |g| {
+        common::card_title_has(g, "blank-card", "ClaudeCode ")
+            && !common::card_title_has(g, "blank-card", "ClaudeCode (")
+    });
 
     let long = format!("{}TAILMARK", "m".repeat(50));
     send_event(
@@ -250,7 +269,9 @@ fn agent_badge_002_card_title_follows_the_reported_model() {
         Some("Son\u{202e}net\u{200b}-x"),
         None,
     );
-    deck.wait_for_string("ClaudeCode (Sonnet-x) · bidi-card");
+    deck.wait_until_grid("the model is cleaned", |g| {
+        common::card_title_has(g, "bidi-card", "ClaudeCode (Sonnet-x)")
+    });
 }
 
 /// Scenario: Attach to a daemon holding an empty shell pane, so its card is the `No agent` placeholder, with the badges shown as at start. The placeholder's title row says `No agent` only once, as its status, and an agent-less event carrying a model never draws `No agent (`.
@@ -271,9 +292,9 @@ fn agent_badge_003_placeholder_card_has_no_badge() {
 
     deck.wait_until_grid("no badge on the placeholder card", |g| {
         !g.contains("No agent (")
-            && !g.contains("No agent · empty-slot")
             && !g.contains("Opus")
-            && g.contains("empty-slot")
+            && common::card_heading(g, "empty-slot")
+                .is_some_and(|card| card.top.matches("No agent").count() == 1)
     });
 }
 
@@ -286,7 +307,9 @@ fn agent_badge_004_b_typed_into_a_pane_reaches_the_agent() {
     let deck = attached_deck(&daemon).launch_with_fixture("minimal");
     deck.wait_for_string("cat-card");
 
-    deck.wait_for_string("ClaudeCode (opus-4-1) · cat-card");
+    deck.wait_until_grid("cat-card shows its badge", |g| {
+        common::card_title_has(g, "cat-card", "ClaudeCode (opus-4-1)")
+    });
 
     deck.send_keys(b"\r");
     deck.wait_for_string(PANE_INPUT_HINT);
@@ -294,7 +317,9 @@ fn agent_badge_004_b_typed_into_a_pane_reaches_the_agent() {
     deck.wait_for_string("zqbqz");
 
     command_mode(&deck);
-    deck.wait_for_string("ClaudeCode (opus-4-1) · cat-card");
+    deck.wait_until_grid("cat-card shows its badge", |g| {
+        common::card_title_has(g, "cat-card", "ClaudeCode (opus-4-1)")
+    });
 }
 
 /// Scenario: A pane's Claude Code hook reports a model before any TUI is attached. A TUI shows it from the snapshot; `b` hides the badge and the TUI detaches. A second TUI with the same HOME shows the badge and model again, since the choice is not saved.
@@ -303,12 +328,12 @@ fn agent_badge_004_b_typed_into_a_pane_reaches_the_agent() {
 fn agent_badge_005_reconnect_keeps_the_model_but_not_the_toggle() {
     let daemon = common::spawn_daemon_serve(None, "0");
     claude_pane(&daemon, "rec-card", "sleep 600");
-    let title = "ClaudeCode (opus-4-1) · rec-card";
+    let badged = |g: &str| common::card_title_has(g, "rec-card", "ClaudeCode (opus-4-1)");
 
     let mut first = attached_deck(&daemon).launch_with_fixture("minimal");
     first.wait_for_string("rec-card");
     command_mode(&first);
-    first.wait_for_string(title);
+    first.wait_until_grid("rec-card shows its model", badged);
     first.send_keys(b"b");
     first.wait_for_string("Agent badge: hidden");
     first.wait_for_absence("ClaudeCode");
@@ -326,5 +351,5 @@ fn agent_badge_005_reconnect_keeps_the_model_but_not_the_toggle() {
         .with_env("HOME", first.home_dir().to_string_lossy().into_owned())
         .launch_with_fixture("minimal");
     second.wait_for_string("rec-card");
-    second.wait_for_string(title);
+    second.wait_until_grid("rec-card shows its model again", badged);
 }
