@@ -24,6 +24,8 @@ A dispatching skill may say otherwise for its own flow. `/issue-queue` re-runs i
 
 **An ad-hoc task and its report follow `/issue-queue` on problems the unit finds**: the task never tells the unit to file a follow-up (its step 8), and `merge-pr`'s check runs before you offer the PR for a merge (its step 9).
 
+**An ad-hoc unit stops at the pull request too, and the task says so.** Whatever the request, the task text tells the unit to stop at the pull request once CI is green and the review threads are answered, to report the PR number, its head SHA and the CI state, and not to merge or arm auto-merge, whatever it is later told (the owner's decision of 2026-12-29, as `/issue-queue` step 8 states it). The interactive session reviews and merges through `merge-pr`.
+
 **An ad-hoc run of dispatches ends the way the queue runs do.** Once every unit of the request has finished (its PR merged, closed or waiting for a person, or the unit stopped without one), follow [`code-cleanup`](../code-cleanup/SKILL.md)'s "At the end of a dispatch run": it dispatches the cleanup modes that are due, starting with a second pass of this skill, since the run's merges have moved `origin/main`. The runner can skip it; that section says when.
 
 ## Step 1 — Fetch, then read the state

@@ -2,6 +2,8 @@
 
 This repository started from `vfarcic/dot-agent-deck` ("upstream") at tag `v0.52.5`. It takes upstream's changes one release tag at a time, by merging the tag. Never squash a sync: the merge commit is what records which upstream release `main` contains, and without it the next sync conflicts with the changes already taken.
 
+Why this repository was rebuilt on `v0.52.5`, and the plan for what is added back, is in [fork-plan.md](fork-plan.md).
+
 ## Sync
 
 Set up the remote once, with pushing to it disabled.

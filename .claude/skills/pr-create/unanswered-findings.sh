@@ -5,9 +5,11 @@
 #
 # Usage: unanswered-findings.sh <pr-number>
 #
-# Run it from inside the repository checkout, after wait-reviews.sh has
-# returned for the current head: `gh` resolves {owner}/{repo} from the git
-# remote. It prints one KEY=value record per line:
+# Run it after wait-reviews.sh has returned for the current head. Every `gh`
+# call below runs with GH_REPO=prageethwarnakci/agent-worker-deck, so an
+# inherited GH_REPO or the git remote cannot change which repository is read;
+# {owner}/{repo} resolves to that repository. It prints one KEY=value record
+# per line:
 #
 #   HEAD=<sha>                                  the head the verdict is about
 #   NO_REVIEW=<name>                            no review by that app to read:
@@ -88,7 +90,7 @@ jq -e '.reviewers | type == "array" and length > 0' "$registry" >/dev/null 2>&1 
 tmp=$(mktemp -d) || die "mktemp failed"
 trap 'rm -rf "$tmp"' EXIT
 
-gh pr view "$pr" --json headRefOid,url >"$tmp/pr.json" 2>/dev/null ||
+GH_REPO=prageethwarnakci/agent-worker-deck gh pr view "$pr" --json headRefOid,url >"$tmp/pr.json" 2>/dev/null ||
   die "cannot read pull request #$pr"
 head=$(jq -re '.headRefOid' "$tmp/pr.json" 2>/dev/null) || die "pull request #$pr has no head"
 slug=$(jq -re '.url | capture("github\\.com/(?<o>[^/]+)/(?<r>[^/]+)/pull/") | "\(.o) \(.r)"' "$tmp/pr.json" 2>/dev/null) ||
@@ -96,7 +98,7 @@ slug=$(jq -re '.url | capture("github\\.com/(?<o>[^/]+)/(?<r>[^/]+)/pull/") | "\
 owner=${slug% *}
 repo=${slug#* }
 
-gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate >"$tmp/comments.raw" 2>/dev/null &&
+GH_REPO=prageethwarnakci/agent-worker-deck gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate >"$tmp/comments.raw" 2>/dev/null &&
   jq -s 'add // []' "$tmp/comments.raw" >"$tmp/comments.json" 2>/dev/null ||
   die "cannot read pull request #$pr's comments"
 
@@ -104,7 +106,7 @@ gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate >"$tmp/comments.raw
 # more than 100 comments has its later ones unread, which can only report a
 # finding unanswered that was answered there, never the other way round.
 # shellcheck disable=SC2016 # GraphQL variables, not shell ones
-gh api graphql --paginate \
+GH_REPO=prageethwarnakci/agent-worker-deck gh api graphql --paginate \
   -f query='query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){
     pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){
       pageInfo{hasNextPage endCursor}
@@ -117,7 +119,7 @@ gh api graphql --paginate \
 # has, so read the head again and refuse a verdict when it moved. Everything
 # after this point works on the files already read, except for the resolving
 # commits, whose content cannot change.
-gh pr view "$pr" --json headRefOid >"$tmp/pr.after.json" 2>/dev/null ||
+GH_REPO=prageethwarnakci/agent-worker-deck gh pr view "$pr" --json headRefOid >"$tmp/pr.after.json" 2>/dev/null ||
   die "cannot read pull request #$pr to confirm its head"
 now=$(jq -re '.headRefOid' "$tmp/pr.after.json" 2>/dev/null) ||
   die "cannot read pull request #$pr to confirm its head"
@@ -238,7 +240,7 @@ done
 # What each resolving commit changed, as {"<sha>": [paths]}, a renamed file
 # under both its names. Read a few at a time: a large PR names dozens.
 read_commit() {
-  gh api "repos/{owner}/{repo}/commits/$1" --paginate >"$tmp/commit.$1.raw" 2>"$tmp/commit.$1.err" &&
+  GH_REPO=prageethwarnakci/agent-worker-deck gh api "repos/{owner}/{repo}/commits/$1" --paginate >"$tmp/commit.$1.raw" 2>"$tmp/commit.$1.err" &&
     jq -s --arg c "$1" '{($c): [.[].files[]? | .filename, .previous_filename // empty]}' \
       "$tmp/commit.$1.raw" >"$tmp/commit.$1.json" 2>/dev/null
 }

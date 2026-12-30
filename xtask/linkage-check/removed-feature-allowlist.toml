@@ -172,6 +172,11 @@ path = "docs/develop/linkage-check-rules.md"
 contains = "Rule 21, `voice-stays-removed`, keeps the feature PRD #2875 removed out of the tree: it reads every file `git ls-files` lists and fails on a voice word — `voice`, `voices`, `speech`, `tts`, `microphone` or `dictation`, matched as a word after splitting identifiers on `_`, `-` and case, so `VOICE_ACTIONS` and `voiceState` match"
 reason = "the maintainer docs of the guard"
 
+[[allow]]
+path = "docs/develop/fork-plan.md"
+contains = "voice control"
+reason = "the rebuild plan names it among what upstream had removed"
+
 # ---- Not voice control (permanent) -------------------------------------------
 
 [[allow]]
