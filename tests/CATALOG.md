@@ -6017,6 +6017,15 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 ### Modes / tabs
 
+#### tabs/dashboard
+
+##### tabs/dashboard/001 — In command mode `Ctrl+l` cycles the sidebar through default, narrow and hidden on the Dashboard, and the same stage holds on every orchestration tab (issue #10).
+- **Layer:** L2 (real-binary PTY via the vt100 `TuiDeck` harness, `tests/e2e_dashboard_pane_column.rs`; lane 1, runs in CI).
+- **Agent:** none (a `bash` pane on the Dashboard and the `orch-deck` fixture's two `cat` roles).
+- **Asserts:** on 200 columns the Dashboard pane box starts at column 66, then 50, then 0 with neither the sidebar title nor the pane's card drawn; while hidden, `Ctrl+l` typed into the shell clears its screen without moving the split and the shell reports 198 columns; a newly opened orchestration tab comes up hidden with no role cards, `j`/`k` still move between roles, a third press shows the default 34/66 (column 68) with the cards back, and the Dashboard is at column 66 again.
+- **Does not assert:** that the stage resets on the next launch; zoom on top of a hidden sidebar (`orchestration/layout/008` covers zoom over narrow).
+- **Platform coverage:** mac+linux.
+
 #### tabs/navigation
 
 ##### tabs/navigation/001 — `Ctrl+PageDown` / `Ctrl+PageUp` switch tabs from any mode (including from inside a focused pane).
@@ -6084,10 +6093,10 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** PTY resizing of the reclaimed area (`resize_panes_to_layout`); the L1 geometry math (covered by `orchestration/layout/002`); a real LLM agent (all three roles are shell stand-ins); dashboard-tab (non-orchestration) collapsed frames.
 - **Platform coverage:** mac+linux.
 
-##### tabs/orchestration/007 — In command mode `Ctrl+l` toggles an orchestration tab's sidebar/pane-column split between the default 34/66 and a narrower-sidebar 25/75 and back, while in PaneInput the same chord does nothing to the split (PRD #336).
+##### tabs/orchestration/007 — In command mode `Ctrl+l` cycles an orchestration tab's sidebar/pane-column split between the default 34/66, a narrower-sidebar 25/75, a hidden sidebar and back, while in PaneInput the same chord does nothing to the split (PRD #336, issue #10).
 - **Layer:** L2 (real-binary PTY via the vt100 `TuiDeck` harness, `tests/e2e_orchestration_pane_column.rs`).
 - **Agent:** none (`orch-deck` fixture — two stub `cat` roles, no LLM tokens spent).
-- **Asserts:** opening a real orchestration tab on a 120-column PTY renders the role-pane column's left edge at the default 34%-width boundary (col 40/41); `Ctrl+l` pressed while still in PaneInput does NOT move it (the chord belongs to the role pane's agent there); after `Ctrl+d` to command mode, `Ctrl+l` moves the boundary to the narrower-sidebar 25%-width position (col 29/30) and a second press restores 34%. The boundary is read from the `orchestrator` role-pane box's top-left corner (exactly `panes_area.x`), matching any corner glyph — PRD #341 renders the focused pane's border heavier in command mode, so pinning one glyph would break on the mode switch.
+- **Asserts:** opening a real orchestration tab on a 120-column PTY renders the role-pane column's left edge at the default 34%-width boundary (col 40/41); `Ctrl+l` pressed while still in PaneInput does NOT move it (the chord belongs to the role pane's agent there); after `Ctrl+d` to command mode, `Ctrl+l` moves the boundary to the narrower-sidebar 25%-width position (col 29/30) a second press hides the sidebar (col 0) and a third restores 34%. The boundary is read from the `orchestrator` role-pane box's top-left corner (exactly `panes_area.x`), matching any corner glyph — PRD #341 renders the focused pane's border heavier in command mode, so pinning one glyph would break on the mode switch.
 - **Does not assert:** the global scope of the toggle across multiple open orchestration tabs (covered by `orchestration/layout/004`); persistence of the toggled state across restart (out of scope per PRD #336); remapping the chord via config.
 - **Platform coverage:** mac+linux.
 
@@ -9347,11 +9356,11 @@ without depending on the config struct API.
 - **Does not assert:** the visible rendered grid (covered by the PTY-attached `tabs/orchestration/007`); the real dispatch and its global scope across tabs (covered by `orchestration/layout/004`).
 - **Platform coverage:** mac+linux+windows.
 
-##### orchestration/layout/004 — The orchestration split is GLOBAL: toggling one orchestration tab changes every other one too, including a tab opened later, which adopts the current global split instead of the 34/66 default (PRD #336).
+##### orchestration/layout/004 — One sidebar stage for the whole deck: the split chord cycles default, narrow and hidden from the Dashboard as well as from an orchestration tab, and a tab opened later adopts the current stage (PRD #336, issue #10).
 - **Layer:** L1 (`dispatch_action` dispatched directly against a `CapturingPaneController`; no PTY, no TestBackend render).
-- **Agent:** none (two `cat`-role orchestration tabs opened through `TabManager::open_orchestration_tab`).
-- **Asserts:** dispatching `Action::ToggleOrchestrationSplit` on the Dashboard tab is a no-op (it cannot mutate unrelated tab state); opening tab A alone starts at the default (`split_narrow == false`) and toggling it flips the flag to `true`; opening tab B AFTER that toggle shows B starting already narrow, not reset to the default; toggling from B (now active) flips BOTH tabs back to `false`; switching back to A and toggling again flips both to `true`. This is PRD #336's revised "toggling one tab changes all of them, and a new tab adopts the live global value" criterion, asserted on the real field.
-- **Does not assert:** the resulting rendered geometry (covered by `orchestration/layout/003`); spawn-time PTY dims (covered by `orchestration/layout/006`).
+- **Agent:** none (`cat`-role orchestration tabs opened through `Action::SpawnPane`).
+- **Asserts:** on a 100-wide frame, a press on the Dashboard reports `Split: 25/75` and the next orchestration tab's role panes spawn at 73 columns; a second press reports `Split: 0/100` and the next tab spawns at 98; a third reports `Split: 34/66` and the next tab spawns at 64. Back on the Dashboard three presses report `25/75`, `0/100` and `33/67`.
+- **Does not assert:** the rendered grid or the resizing of panes already open (covered by `tabs/dashboard/001`); the spawn width of a new Dashboard pane.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/005 — `scope_orchestration_chord` claims the split toggle only on an orchestration tab in command mode, un-resolving it everywhere else so `Ctrl+l` reaches the pane's PTY as `0x0c`, and passes every other action through untouched (PRD #336, issue #439).

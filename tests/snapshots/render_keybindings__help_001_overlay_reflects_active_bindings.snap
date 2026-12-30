@@ -24,7 +24,7 @@ expression: text
         │  1-9                Jump to card N                  l / Right / Enter   Enter directory             │         
         │  Enter              Focus selected pane             h / Left / Bksp     Go up one level             │         
         │  w / Ctrl+w         Close selected agent (confirms) Space           Confirm current directory       │         
-        │  Ctrl+l             Toggle orch tab split ratio     /               Filter (case-insensitive)       │         
+        │  Ctrl+l             Cycle sidebar split stage       /               Filter (case-insensitive)       │         
         │  z / Ctrl+z         Zoom focused pane               Esc             Clear filter (twice = close)    │         
         │  /                  Filter agents                   q               Cancel                          │         
         │  Esc                Clear filter                                                                    │         

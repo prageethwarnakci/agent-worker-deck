@@ -39422,16 +39422,11 @@ mod tests {
         );
     }
 
-    /// Scenario: PRD #336 (post-review inversion) — the split is GLOBAL, not
-    /// per-tab. Open a single orchestration tab A, dispatch the real
-    /// `Action::ToggleOrchestrationSplit` against it, then open a second
-    /// orchestration tab B afterward: B must come up already narrow, adopting
-    /// the current global split rather than resetting to the 34/66 default.
-    /// Toggling again from B (now active) must flip A's flag too — the split
-    /// is one shared value observable from either tab, in either direction —
-    /// and a further toggle from A confirms the same holds switching back.
-    /// Also asserts the dispatch is a no-op on a non-orchestration tab, so the
-    /// action cannot mutate unrelated tab state.
+    /// Scenario: Press the split chord on the Dashboard, then from orchestration
+    /// tabs, opening a new tab after each press. One deck-wide stage cycles
+    /// default, narrow, hidden: the status line names the split of the tab the
+    /// press was made on, and each new tab's role panes start at that stage's
+    /// width (issue #10).
     #[spec("orchestration/layout/004")]
     #[test]
     fn orchestration_layout_004_orchestration_split_is_global_and_round_trips() {
@@ -39441,10 +39436,13 @@ mod tests {
         let mut ui = default_ui();
         let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
         let snapshot = AppState::default();
-        let frame_area = Rect::new(0, 0, 200, 50);
+        // 100 wide: role PTYs get 64 columns by default, 73 narrow and 98 with
+        // the sidebar hidden.
+        let frame_area = Rect::new(0, 0, 100, 40);
 
-        let toggle = |tm: &mut TabManager, ui: &mut UiState| {
-            dispatch_action(
+        let press = |tm: &mut TabManager, ui: &mut UiState| {
+            ui.status_message = None;
+            let _ = dispatch_action(
                 Action::ToggleOrchestrationSplit,
                 ui,
                 pc.as_ref(),
@@ -39455,14 +39453,8 @@ mod tests {
                 None,
                 frame_area,
             );
+            ui.status_message.as_ref().map(|(text, _)| text.clone())
         };
-
-        // On the Dashboard (the only tab so far) the action must do nothing.
-        toggle(&mut tm, &mut ui);
-        assert!(
-            matches!(tm.active_tab(), Tab::Dashboard { .. }),
-            "dispatch must not disturb the Dashboard tab"
-        );
 
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
@@ -39490,63 +39482,66 @@ mod tests {
             ],
         };
 
-        let split_of = |tm: &TabManager, idx: usize| match &tm.tabs()[idx] {
-            Tab::Orchestration { split_narrow, .. } => *split_narrow,
-            _ => panic!("tab {idx} should be an orchestration tab"),
+        // Opens a tab and returns the column widths its two roles spawned at.
+        let open = |tm: &mut TabManager, ui: &mut UiState, name: &str| {
+            crate::project_trust::approve_orchestration_for_test(tmp.path(), &cfg(name));
+            let req = NewPaneRequest {
+                dir: tmp.path().to_path_buf(),
+                name: name.to_string(),
+                command: String::new(),
+                orchestration_config: Some(cfg(name)),
+                seed_prompt: None,
+                authoring_kind: None,
+            };
+            let before = pc.recorded_spawn_dims().len();
+            let _ = dispatch_action(
+                Action::SpawnPane(Box::new(req)),
+                ui,
+                pc.as_ref(),
+                &state,
+                tm,
+                &snapshot,
+                &[],
+                None,
+                frame_area,
+            );
+            pc.recorded_spawn_dims()[before..]
+                .iter()
+                .map(|(_, cols)| *cols)
+                .collect::<Vec<_>>()
         };
 
-        // Open tab A alone, at the default split, and toggle it narrow.
-        tm.open_orchestration_tab(
-            &cfg("tab-a"),
-            tmp.path().to_str().expect("utf-8 tmp path"),
-            None,
-            None,
-            (24, 80),
-        )
-        .expect("open orchestration tab");
-        assert!(!split_of(&tm, 1), "tab A must start at the default split");
-
-        toggle(&mut tm, &mut ui);
-        assert!(split_of(&tm, 1), "tab A must be narrow after one toggle");
-
-        // Open tab B AFTER the toggle: it must adopt the current GLOBAL split
-        // (narrow), not reset to the old per-tab 34/66 default.
-        tm.open_orchestration_tab(
-            &cfg("tab-b"),
-            tmp.path().to_str().expect("utf-8 tmp path"),
-            None,
-            None,
-            (24, 80),
-        )
-        .expect("open orchestration tab");
-        assert!(
-            split_of(&tm, 2),
-            "a newly opened orchestration tab must adopt the current GLOBAL \
-             split, not reset to the 34/66 default"
+        // On the Dashboard, the only tab so far.
+        assert_eq!(
+            press(&mut tm, &mut ui).as_deref(),
+            Some("Split: 25/75"),
+            "the split chord must narrow the sidebar from the Dashboard"
+        );
+        assert_eq!(
+            open(&mut tm, &mut ui, "tab-a"),
+            vec![73, 73],
+            "a tab opened after narrowing on the Dashboard must spawn narrow"
         );
 
-        // B is now active (most recently opened). Toggling from B must flip
-        // BOTH tabs back to the default — the split is a single global value,
-        // not per-tab.
-        toggle(&mut tm, &mut ui);
-        assert!(!split_of(&tm, 2), "tab B must round-trip to the default");
-        assert!(
-            !split_of(&tm, 1),
-            "toggling from tab B must ALSO flip tab A — the split is global"
+        assert_eq!(press(&mut tm, &mut ui).as_deref(), Some("Split: 0/100"));
+        assert_eq!(
+            open(&mut tm, &mut ui, "tab-b"),
+            vec![98, 98],
+            "a tab opened while the sidebar is hidden must spawn full width"
         );
 
-        // Switch back to A and toggle again: the effect must be observable on
-        // B too, proving the global scope holds in either direction.
-        tm.switch_to(1);
-        toggle(&mut tm, &mut ui);
-        assert!(
-            split_of(&tm, 1),
-            "tab A must be narrow after toggling from A"
+        assert_eq!(press(&mut tm, &mut ui).as_deref(), Some("Split: 34/66"));
+        assert_eq!(
+            open(&mut tm, &mut ui, "tab-c"),
+            vec![64, 64],
+            "a third press must bring the default back"
         );
-        assert!(
-            split_of(&tm, 2),
-            "toggling from tab A must ALSO flip tab B — the split is global"
-        );
+
+        // The Dashboard reports its own default ratio.
+        tm.switch_to(0);
+        for expected in ["Split: 25/75", "Split: 0/100", "Split: 33/67"] {
+            assert_eq!(press(&mut tm, &mut ui).as_deref(), Some(expected));
+        }
     }
 
     /// Scenario: PRD #336 gap-fill — `orchestration/layout/004` pins that the
