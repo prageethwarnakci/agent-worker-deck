@@ -2576,6 +2576,8 @@ struct UiState {
     /// PRD #385 M2: every pane the last frame drew, with its outer rect, so a
     /// press selects in the pane under the pointer (set during render).
     drawn_pane_rects: Vec<(String, Rect)>,
+    /// Issue #10: whether the last frame drew the card sidebar.
+    sidebar_drawn: bool,
     /// Tracks last click time and position for double/triple-click detection.
     last_click: Option<LastClick>, // PRD #80 review FIX 4: region-aware multi-click state
     /// PRD #80: screen rects of the clickable buttons rendered this frame,
@@ -3348,6 +3350,7 @@ impl UiState {
             copy_mode: None,
             focused_pane_rect: None,
             drawn_pane_rects: Vec::new(),
+            sidebar_drawn: true,
             last_click: None,
             star_prompt_state: config::StarPromptState::default(),
             antigravity_notice_resume: UiMode::PaneInput,
@@ -14294,6 +14297,13 @@ fn dispatch_action(
             let focused_pane = pane.focused_pane_id();
             let target =
                 resolve_close_target(ui, tab_manager, snapshot, filtered, focused_pane.as_deref());
+            if let Some(CloseTarget::Session { session_id, .. }) = &target
+                && let Some(session) = snapshot.sessions.get(session_id)
+                && let Some(pane_id) = session.pane_id.as_deref()
+                && refuse_off_screen_agent(ui, pane_id)
+            {
+                return Flow::Continue;
+            }
             // `close_confirmation_for_action` stays the seam that decides whether
             // this action confirms at all and seeds the dialog
             // (`prompt/close-confirm/003`); the identity of what it confirms
@@ -14816,6 +14826,7 @@ fn dispatch_action(
             if let Some(sid) = selected_id
                 && let Some(session) = snapshot.sessions.get(sid)
                 && let Some(ref pane_id) = session.pane_id
+                && !refuse_off_screen_agent(ui, pane_id)
             {
                 let key_char = if approve { "y" } else { "n" };
                 match pane.write_to_pane(pane_id, key_char) {
@@ -25698,6 +25709,7 @@ fn render_frame(
     // It happens to be harmless today only because `max_columns_for_width(0)`
     // and `grid_columns(0)` both floor at 1.
     let draw_sidebar = dashboard_area.width > 0;
+    ui.sidebar_drawn = draw_sidebar;
 
     if state.sessions.is_empty() {
         if draw_sidebar {
@@ -26880,6 +26892,20 @@ struct DrawnPanes {
     /// PRD #385 M5: the pane copy mode is open on was not drawn (it closed,
     /// or is no longer on screen), so copy mode is to be closed.
     copy_mode_gone: bool,
+}
+
+/// Issue #10: with no sidebar drawn, approve, deny and close act on the agent
+/// on screen. Returns `true`, and says so on the status line, when `pane_id` is
+/// not that agent's.
+fn refuse_off_screen_agent(ui: &mut UiState, pane_id: &str) -> bool {
+    if ui.sidebar_drawn || ui.drawn_pane_rects.iter().any(|(id, _)| id == pane_id) {
+        return false;
+    }
+    ui.status_message = Some((
+        "The selected agent is not on screen.".to_string(),
+        std::time::Instant::now(),
+    ));
+    true
 }
 
 /// Keep what a frame drew on [`UiState`]: the rects the mouse is hit-tested
@@ -48462,6 +48488,175 @@ mod tests {
     // -----------------------------------------------------------------------
     // Bell transition detection tests
     // -----------------------------------------------------------------------
+
+    /// Two agents on the Dashboard, both waiting for a permission answer, with
+    /// `p0` focused. The frame is drawn through [`draw_frame`] before each key,
+    /// and keys go through [`handle_key_event`].
+    struct TwoAgentDeck {
+        ui: UiState,
+        ctrl: Arc<EmbeddedPaneController>,
+        inputs: Vec<crate::embedded_pane::SeamChildInput>,
+        tab_manager: TabManager,
+        state: SharedState,
+        snapshot: AppState,
+        zoomed: bool,
+    }
+
+    impl TwoAgentDeck {
+        const AREA: Rect = Rect::new(0, 0, 100, 30);
+
+        fn new(stage: SplitStage, zoomed: bool) -> Self {
+            let (ctrl, first) =
+                EmbeddedPaneController::for_scroll_seam_with_focused_pane("p0", 20, 60, b"", false);
+            let second = ctrl.add_scroll_seam_pane("p1", 20, 60, b"");
+            let ctrl = Arc::new(ctrl);
+            let tab_manager = TabManager::new(Arc::clone(&ctrl) as Arc<dyn PaneController>);
+            let mut snapshot = AppState::default();
+            for i in 0..2 {
+                let mut session = make_session(SessionStatus::WaitingForInput);
+                session.session_id = format!("s{i}");
+                session.pane_id = Some(format!("p{i}"));
+                snapshot.sessions.insert(format!("s{i}"), session);
+            }
+            let mut ui = default_ui();
+            ui.split_stage = stage;
+            Self {
+                ui,
+                ctrl,
+                inputs: vec![first, second],
+                tab_manager,
+                state: Arc::new(tokio::sync::RwLock::new(snapshot.clone())),
+                snapshot,
+                zoomed,
+            }
+        }
+
+        /// Select card `card`, draw a frame, then press `code` in command mode.
+        fn press(&mut self, card: usize, code: KeyCode, modifiers: KeyModifiers) {
+            self.ui.mode = UiMode::Normal;
+            self.ui.status_message = None;
+            self.ui.selected_index = Some(card);
+            let filtered = filter_sessions(&self.snapshot, &self.ui);
+            let tab_view = ActiveTabView::Dashboard {
+                exclude_pane_ids: vec![],
+                zoomed: self.zoomed,
+            };
+            let tab_bar = TabBarInfo {
+                show: false,
+                labels: vec!["Dashboard".into()],
+                active_index: 0,
+                orchestration_statuses: vec![],
+            };
+            let sources = FrameSources {
+                snapshot: &self.snapshot,
+                filtered: &filtered,
+                tick: 0,
+                has_pane_control: true,
+                pane: &*self.ctrl,
+                tab_view: &tab_view,
+                tab_bar: &tab_bar,
+                features: Features::test_with(false),
+                show_hook_notice: false,
+                wall_now: Utc::now(),
+            };
+            let mut terminal = Terminal::new(TestBackend::new(Self::AREA.width, Self::AREA.height))
+                .expect("TestBackend");
+            draw_frame(&mut terminal, &mut self.ui, &sources).expect("the frame draws");
+            let _ = handle_key_event(
+                KeyEvent::new(code, modifiers),
+                &mut self.ui,
+                &*self.ctrl,
+                &self.state,
+                &mut self.tab_manager,
+                &self.snapshot,
+                &filtered,
+                Self::AREA,
+            );
+        }
+
+        /// What each agent has been sent since the last call.
+        fn sent(&mut self) -> [Vec<u8>; 2] {
+            [self.inputs[0].drain_bytes(), self.inputs[1].drain_bytes()]
+        }
+
+        fn status(&self) -> Option<&str> {
+            self.ui
+                .status_message
+                .as_ref()
+                .map(|(text, _)| text.as_str())
+        }
+    }
+
+    const NO_SIDEBAR_VIEWS: [(SplitStage, bool); 2] =
+        [(SplitStage::Hidden, false), (SplitStage::Default, true)];
+
+    fn assert_answer_acts_on_agent_on_screen(key: char, done: &str) {
+        for (stage, zoomed) in NO_SIDEBAR_VIEWS {
+            let mut deck = TwoAgentDeck::new(stage, zoomed);
+            deck.press(1, KeyCode::Char(key), KeyModifiers::NONE);
+            assert_eq!(
+                deck.sent(),
+                [Vec::<u8>::new(), Vec::new()],
+                "{key} with the other card selected (zoomed={zoomed})"
+            );
+            assert_eq!(deck.status(), Some("The selected agent is not on screen."));
+            assert_eq!(deck.ui.mode, UiMode::Normal);
+
+            deck.press(0, KeyCode::Char(key), KeyModifiers::NONE);
+            assert_eq!(
+                deck.sent(),
+                [format!("{key}\r").into_bytes(), Vec::new()],
+                "{key} with the card on screen selected (zoomed={zoomed})"
+            );
+            assert_eq!(deck.status(), Some(done));
+        }
+        // With the sidebar drawn, the highlighted card is the one answered.
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        deck.press(1, KeyCode::Char(key), KeyModifiers::NONE);
+        assert_eq!(deck.sent(), [Vec::new(), format!("{key}\r").into_bytes()]);
+    }
+
+    /// Scenario: With the sidebar hidden, then with the pane zoomed, press `y`
+    /// with the other agent's card selected and see the status line say the
+    /// selected agent is not on screen; press it with the card on screen
+    /// selected and that agent is approved.
+    #[spec("dashboard/selection/022")]
+    #[test]
+    fn selection_022_approve_without_a_sidebar_acts_on_the_agent_on_screen() {
+        assert_answer_acts_on_agent_on_screen('y', "Permission approved.");
+    }
+
+    /// Scenario: With the sidebar hidden, then with the pane zoomed, press `n`
+    /// with the other agent's card selected and see the status line say the
+    /// selected agent is not on screen; press it with the card on screen
+    /// selected and that agent is denied.
+    #[spec("dashboard/selection/023")]
+    #[test]
+    fn selection_023_deny_without_a_sidebar_acts_on_the_agent_on_screen() {
+        assert_answer_acts_on_agent_on_screen('n', "Permission denied.");
+    }
+
+    /// Scenario: With the sidebar hidden, then with the pane zoomed, press
+    /// `Ctrl+W` with the other agent's card selected and see the status line say
+    /// the selected agent is not on screen; press it with the card on screen
+    /// selected and the close confirmation opens.
+    #[spec("dashboard/selection/024")]
+    #[test]
+    fn selection_024_close_without_a_sidebar_acts_on_the_agent_on_screen() {
+        for (stage, zoomed) in NO_SIDEBAR_VIEWS {
+            let mut deck = TwoAgentDeck::new(stage, zoomed);
+            deck.press(1, KeyCode::Char('w'), KeyModifiers::CONTROL);
+            assert_eq!(deck.ui.mode, UiMode::Normal, "zoomed={zoomed}");
+            assert_eq!(deck.status(), Some("The selected agent is not on screen."));
+
+            deck.press(0, KeyCode::Char('w'), KeyModifiers::CONTROL);
+            assert_eq!(deck.ui.mode, UiMode::CloseConfirm, "zoomed={zoomed}");
+        }
+        // With the sidebar drawn, the highlighted card is the one closed.
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        deck.press(1, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(deck.ui.mode, UiMode::CloseConfirm);
+    }
 
     pub(super) fn make_session(status: SessionStatus) -> SessionState {
         SessionState {
