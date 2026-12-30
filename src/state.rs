@@ -28005,8 +28005,8 @@ mod tests {
 
     /// Issue #67: the daemon publishes a spawned agent's card start after the
     /// spawn returns, so the agent's own hooks can arrive first. That start
-    /// leaves the status and tool they put on the card, and still resets the
-    /// card for a successor agent on the pane.
+    /// leaves the status, tool, pending question and shell-activity marker on
+    /// the card, and still resets the card for a successor agent on the pane.
     #[test]
     fn a_late_surfacing_start_keeps_what_the_agent_reported() {
         let surfaced = |agent: &str| {
@@ -28041,6 +28041,61 @@ mod tests {
                 status == SessionStatus::Working,
                 "{agent}"
             );
+        }
+
+        let question = crate::question::PendingQuestion {
+            id: "q-late".to_string(),
+            kind: crate::question::QuestionKind::Permission,
+            questions: vec![crate::question::Question {
+                prompt: "Approve Bash?".to_string(),
+                header: None,
+                options: vec![crate::question::QuestionOption {
+                    index: 1,
+                    label: "Yes".to_string(),
+                    description: None,
+                    role: crate::question::OptionRole::AllowOnce,
+                    maybe_hidden: false,
+                }],
+                multi_select: false,
+            }],
+            raised_at_ms: 2,
+            tool: None,
+            channel: crate::question::AnswerChannel::Keys,
+            subagent_id: None,
+            revision: None,
+        };
+        for (agent, kept, status) in [
+            ("agent-q", true, SessionStatus::WaitingForInput),
+            ("agent-next", false, SessionStatus::Idle),
+        ] {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            state.apply_event(quota_event(EventType::SessionStart, 1));
+            let mut asks = quota_event(EventType::PermissionRequest, 2);
+            asks.set_question(&question);
+            state.apply_event(asks);
+            state.apply_event(surfaced(agent));
+            let card = &state.sessions["gen-q"];
+            assert_eq!(card.status, status, "{agent}");
+            assert_eq!(
+                card.pending_question.as_ref().map(|q| q.id.as_str()),
+                kept.then_some("q-late"),
+                "{agent}"
+            );
+        }
+
+        for (agent, kept, status) in [
+            ("agent-q", true, SessionStatus::Working),
+            ("agent-next", false, SessionStatus::Idle),
+        ] {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            state.apply_event(quota_event(EventType::SessionStart, 1));
+            state.apply_event(quota_event(EventType::ShellBusy, 2));
+            state.apply_event(surfaced(agent));
+            let card = &state.sessions["gen-q"];
+            assert_eq!(card.status, status, "{agent}");
+            assert_eq!(card.shell_synthetic_working, kept, "{agent}");
         }
     }
 
