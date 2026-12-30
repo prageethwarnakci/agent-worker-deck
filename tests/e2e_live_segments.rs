@@ -1128,6 +1128,7 @@ fn probe_061_live_admission_reads_actual_osc_reply_and_native_histories() {
         let mut human = f.connect();
         human.write(reply);
         f.expect(reply.as_bytes());
+        f.wait_drawn(reply.as_bytes());
         let page = f.page();
         let first = f.probe();
         if native {
@@ -1390,6 +1391,7 @@ fn probe_061_live_slot_split_and_saturation_permutations() {
                         human.write(&reply);
                         f.expect(reply.as_bytes());
                     }
+                    f.wait_drawn(reply.as_bytes());
                     let before = f.page();
                     let result = f.probe();
                     let candidate = bel && (split || !retained);
