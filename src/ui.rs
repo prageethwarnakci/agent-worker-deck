@@ -457,8 +457,8 @@ struct TabBarInfo {
     labels: Vec<String>,
     active_index: usize,
     /// PRD #333: per-tab pane statuses, aligned with `labels` — `Some` for an
-    /// Orchestration tab (used to color its label), `None` for every other
-    /// tab.
+    /// Orchestration tab (used to color its label, active or not), `None` for
+    /// the Dashboard.
     orchestration_statuses: Vec<Option<Vec<SessionStatus>>>,
 }
 
@@ -23678,11 +23678,9 @@ struct TabStripRects {
 }
 
 /// PRD #333: `orchestration_statuses[i]` carries tab `i`'s pane statuses
-/// (`Some` for an Orchestration tab, `None` for every tab this feature
-/// doesn't touch) so an *inactive* tab's label can render in
-/// `palette::status_color()` of the highest-priority status among them. The
-/// active tab, and any tab whose aggregate resolves to Idle, render in the
-/// ordinary tab style — see the carve-out comment in the loop.
+/// (`Some` for an Orchestration tab, `None` for the Dashboard) so the tab's
+/// label renders in `palette::status_color()` of the highest-priority status
+/// among them, Idle included, whether or not the tab is active.
 fn render_tab_strip(
     frame: &mut Frame,
     area: Rect,
@@ -23701,7 +23699,7 @@ fn render_tab_strip(
     // click-to-switch (same width-fitting the `Tabs` widget previously used).
     let fitted_labels = fit_tab_labels(labels, area.width);
 
-    // Inactive tab labels render at full contrast (readable text); the active
+    // Inactive tab labels start from full contrast (readable text); the active
     // tab inverts the terminal's own fg/bg in place (Modifier::REVERSED) for a
     // self-contained, single-frame highlight that needs no absolute color. The
     // `│` divider between tabs is decoration, so it stays dim.
@@ -23725,27 +23723,19 @@ fn render_tab_strip(
             base_style
         };
         // PRD #333: an orchestration tab's label takes the color of the single
-        // highest-priority status among its panes instead of the base label
-        // color, so color means "something here needs attention". Two
-        // carve-outs (maintainer review on PR #356) keep the label readable:
-        //   - the ACTIVE tab is never tinted. Its highlight is `REVERSED`,
-        //     which swaps fg/bg, so an absolute fg would become the label's
-        //     *background* and draw the text in the terminal's background
-        //     color. It renders exactly like an active non-orchestration tab.
-        //   - an aggregate that resolves to Idle (including `Unknown`, which
-        //     `status_color` aliases to it) falls through to the base style
-        //     rather than painting `STATUS_IDLE` (a grey) onto read-critical
-        //     text — the low-contrast-on-light pattern PRD #13 removed from
-        //     `ui.rs`. An idle tab simply looks like an ordinary tab.
-        // Tabs this feature doesn't touch (`None`) are untouched.
+        // highest-priority status among its panes, Idle included (`Unknown`
+        // resolves to it too). On the active tab `REVERSED` swaps fg/bg, so
+        // that color shows as the block behind the label. An otherwise idle
+        // tab with an `Observing` card takes the Observing color instead. A
+        // tab without status data (`None`) keeps its style.
         let style = match orchestration_statuses.get(i).copied().flatten() {
-            Some(statuses) if i != active_index => {
+            Some(statuses) => {
                 let color = palette::status_color(&palette::highest_priority_status(statuses));
                 if color == palette::STATUS_IDLE {
                     if observing_tabs.get(i).copied().unwrap_or(false) {
                         style.fg(palette::STATUS_OBSERVING)
                     } else {
-                        style
+                        style.fg(color)
                     }
                 } else {
                     style.fg(color)
@@ -37937,7 +37927,8 @@ pub fn render_rename_bar_to_buffer(rename_text: &str, width: u16) -> ratatui::bu
 /// Orchestration tabs and its absence on the Dashboard tab) without a PTY.
 /// `closeable[i]` marks whether tab `i` carries a close affordance.
 /// `orchestration_statuses[i]` is `Some(pane statuses)` for an orchestration
-/// tab (PRD #333) or `None` for a tab this feature doesn't touch.
+/// tab (PRD #333), which colors its label active or not, or `None` for the
+/// Dashboard.
 pub fn render_tab_bar_to_buffer(
     labels: &[&str],
     closeable: &[bool],
@@ -64977,14 +64968,14 @@ mod tests {
         assert_eq!(terminal.backend().buffer()[(0, 0)].fg, Color::Yellow);
     }
 
-    /// Scenario: An orchestration tab whose cards are idle is tinted yellow while one of them is observing, and a tab with a working card keeps the working colour.
+    /// Scenario: The active orchestration tab and an inactive one, each with idle cards and one of them observing, are tinted yellow, and the active one keeps its highlight. An observing tab with a working card keeps the working colour, and an idle tab that is not observing takes the idle colour.
     #[spec("dashboard/observing/003")]
     #[test]
     fn observing_003_an_otherwise_idle_tab_is_tinted() {
         let idle = [SessionStatus::Idle];
         let working = [SessionStatus::Working];
-        let labels = ["Dashboard", "team", "busy"].map(str::to_string);
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 1))
+        let labels = ["Dashboard", "team", "later", "busy", "quiet"].map(str::to_string);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 1))
             .expect("a test terminal");
         terminal
             .draw(|frame| {
@@ -64992,16 +64983,32 @@ mod tests {
                     frame,
                     frame.area(),
                     &labels,
-                    &[false, true, true],
-                    0,
-                    &[None, Some(&idle[..]), Some(&working[..])],
-                    &[false, true, true],
+                    &[false, true, true, true, true],
+                    1,
+                    &[
+                        None,
+                        Some(&idle[..]),
+                        Some(&idle[..]),
+                        Some(&working[..]),
+                        Some(&idle[..]),
+                    ],
+                    &[false, true, true, true, false],
                 );
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(colour_of(buffer, "team"), Some(Color::Yellow));
+        assert_eq!(colour_of(buffer, "team"), Some(Color::Yellow), "active");
+        let row: String = (0..80).map(|x| buffer[(x, 0)].symbol()).collect();
+        let team = row[..row.find("team").expect("the active tab")]
+            .chars()
+            .count() as u16;
+        assert_eq!(
+            buffer[(team, 0)].modifier,
+            Modifier::REVERSED | Modifier::BOLD
+        );
+        assert_eq!(colour_of(buffer, "later"), Some(Color::Yellow), "inactive");
         assert_eq!(colour_of(buffer, "busy"), Some(palette::STATUS_WORKING));
+        assert_eq!(colour_of(buffer, "quiet"), Some(palette::STATUS_IDLE));
     }
 
     /// Scenario: With the idle bell on, an agent that ends its turn while work it handed out is open rings nothing, rings once when the last job closes and it is still idle, and not again.

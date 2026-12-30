@@ -124,7 +124,7 @@ These keys work in command mode (press `Ctrl+d` first if you are typing in a pan
 | `Ctrl+z` | Zoom the focused pane to the whole frame; press again to return |
 | `Ctrl+w` | Close the orchestration tab, stopping every role, after a confirmation |
 
-`Ctrl+PageDown` / `Ctrl+PageUp` switch tabs from anywhere ([Keyboard Shortcuts](keyboard-shortcuts.md)). A background tab's label takes the colour of its most urgent role.
+`Ctrl+PageDown` / `Ctrl+PageUp` switch tabs from anywhere ([Keyboard Shortcuts](keyboard-shortcuts.md)). Each orchestration tab's label takes the colour of its most urgent role, idle included; on the tab you are on, that colour shows as the highlight behind the label.
 
 ### Zooming the focused pane
 
