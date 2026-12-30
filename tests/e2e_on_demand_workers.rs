@@ -1720,11 +1720,10 @@ fn on_demand_020_reconnect_without_the_project_file_keeps_each_instance() {
     // Focus reviewer-2's pane by its card's number, as a user does with
     // the digit keys.
     let grid = reattached.snapshot_grid();
-    let number = grid
-        .lines()
-        .find(|line| has_role_card(line, "reviewer-2"))
-        .and_then(|line| {
-            line.split_whitespace()
+    let number = common::card_heading(&grid, "reviewer-2")
+        .and_then(|card| {
+            card.top
+                .split_whitespace()
                 .find_map(|word| word.parse::<u8>().ok().filter(|n| (1..=9).contains(n)))
         })
         .unwrap_or_else(|| panic!("reviewer-2's card has a number:\n{grid}"));

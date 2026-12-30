@@ -49972,7 +49972,7 @@ mod tests {
             card_rows(session, "lead", width, CardDensity::Compact).join("\n")
         };
         insta::assert_snapshot!(rows(&held, 80), @r"
-        ┌ 1 ClaudeCode ────────────────────────────────────────────────── ● Working held ┐
+        ┌ 1 ClaudeCode ──────────────────────────────────────────────── ● Working held ┐
         │lead  ✉1                                                                      │
         │Dir:  —                                                                       │
         │✉1 waiting for the agent to fetch it. Send it a prompt.                       │
@@ -60247,7 +60247,7 @@ mod tests {
     }
 
     /// The names in `expected`, in the top-to-bottom order the frame draws
-    /// their cards. Each name is matched on a card title row, so a name that
+    /// their cards. Each name is matched on a card name row, so a name that
     /// is missing from the frame fails loudly rather than being skipped.
     fn order_drawn_names<'a>(rows: &[String], expected: &[&'a str]) -> Vec<&'a str> {
         let mut found: Vec<(usize, &str)> = expected
@@ -60255,7 +60255,9 @@ mod tests {
             .map(|name| {
                 let row = rows
                     .iter()
-                    .position(|row| row.contains(&format!(" {name} ")))
+                    .position(|row| {
+                        row.contains(&format!("│{name} ")) || row.contains(&format!("┃{name} "))
+                    })
                     .unwrap_or_else(|| {
                         panic!("`{name}` has no card in the frame:\n{}", rows.join("\n"))
                     });

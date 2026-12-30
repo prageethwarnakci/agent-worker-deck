@@ -118,10 +118,7 @@ fn preserve_002_button_short_circuits_miss_falls_through() {
         .find_in_grid("bravo")
         .expect("bravo card should be on the dashboard");
     deck.click(col, row);
-    let bravo_selected = |g: &str| {
-        g.lines()
-            .any(|l| l.contains("bravo") && (l.contains('▸') || l.contains("> ")))
-    };
+    let bravo_selected = |g: &str| common::card_title_has(g, "bravo", "▸");
     deck.wait_until_grid("bravo card selected", bravo_selected);
 
     // (2) Short-circuit: clicking the [New Agent n/Ctrl+N] bar button fires its

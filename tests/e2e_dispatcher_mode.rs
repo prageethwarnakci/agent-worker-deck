@@ -2759,7 +2759,7 @@ fn dispatch_close_001_first_confirm_removes_the_dispatched_card() {
     assert!(
         common::wait_until(Duration::from_secs(10), || {
             let g = deck.snapshot_grid();
-            g.lines().any(|l| l.contains('▸') && l.contains(CARD))
+            common::card_title_has(&g, CARD, "\u{25b8}")
         }),
         "the dispatched card is not the selected one after the caller closed, so \
          Ctrl+W would not target it.\nGrid:\n{}",
@@ -2905,8 +2905,7 @@ fn dispatch_close_002_a_kept_dirty_worktree_is_announced_before_and_after_the_cl
     assert!(
         common::wait_until(Duration::from_secs(10), || {
             let g = deck.snapshot_grid();
-            g.lines()
-                .any(|l| l.contains('\u{25b8}') && l.contains(CARD))
+            common::card_title_has(&g, CARD, "\u{25b8}")
         }),
         "the dispatched card is not the selected one, so Ctrl+W would not target \
          it.\nGrid:\n{}",
@@ -3039,8 +3038,7 @@ fn dispatch_close_003_a_worktree_cleaned_while_the_dialog_is_open_is_not_reporte
     assert!(
         common::wait_until(Duration::from_secs(10), || {
             let g = deck.snapshot_grid();
-            g.lines()
-                .any(|l| l.contains('\u{25b8}') && l.contains(CARD))
+            common::card_title_has(&g, CARD, "\u{25b8}")
         }),
         "the dispatched card is not the selected one.\nGrid:\n{}",
         deck.snapshot_grid()
@@ -3267,8 +3265,7 @@ fn dispatch_close_004_close_keep_worktree_keeps_a_real_units_clean_worktree() {
     assert!(
         common::wait_until(Duration::from_secs(10), || {
             let g = deck.snapshot_grid();
-            g.lines()
-                .any(|l| l.contains('\u{25b8}') && l.contains(CARD))
+            common::card_title_has(&g, CARD, "\u{25b8}")
         }),
         "the dispatched card is not the selected one, so Ctrl+W would not target \
          it.\nGrid:\n{}",

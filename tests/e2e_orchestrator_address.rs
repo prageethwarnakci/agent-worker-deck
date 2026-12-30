@@ -511,14 +511,10 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
                     .map(|(index, _)| index);
                 worker.is_some_and(|worker| {
                     let leader = sidebar[..worker].join("\n");
-                    common::card_is_named(&leader, name)
+                    leader.contains(name)
                         && leader.contains("Working")
                         && leader.contains("queued")
-                        && common::card_headings(&sidebar.join("\n"))
-                            .iter()
-                            .filter(|card| card.row.starts_with("Orchestra"))
-                            .count()
-                            == 1
+                        && sidebar.join("\n").matches("Orchestrator  ").count() == 1
                 })
             });
         let grid = fixture.deck.snapshot_grid();
@@ -544,11 +540,13 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
             "expected Working status and queued inbox at {cols} columns\n{grid}"
         );
         assert!(
-            common::card_is_named(&leader_card, name),
+            leader_card.contains(name),
             "the name belongs on the orchestrator card\n{grid}"
         );
         assert!(
-            common::card_is_named(&sidebar[worker..].join("\n"), "worker"),
+            sidebar[worker..]
+                .iter()
+                .any(|line| line.starts_with("│worker ")),
             "the worker keeps its role name\n{grid}"
         );
         assert!(

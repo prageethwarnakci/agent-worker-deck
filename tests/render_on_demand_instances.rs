@@ -25,10 +25,13 @@ fn frame(names: &[&str]) -> String {
 fn on_demand_010_render_named_idle_instance_cards_and_flag_off_roles() {
     let before = frame(&["orchestrator", "reviewer-1", "reviewer-2"]);
     for name in ["orchestrator", "reviewer-1", "reviewer-2"] {
+        let rows: Vec<&str> = before.lines().collect();
         assert!(
-            before
-                .lines()
-                .any(|line| line.contains(name) && line.contains("Idle")),
+            rows.windows(2).any(|pair| {
+                pair[0].contains("Idle")
+                    && (pair[1].contains(&format!("│{name} "))
+                        || pair[1].contains(&format!("┃{name} ")))
+            }),
             "each instance has its own named Idle card: {name}\n{before}"
         );
     }

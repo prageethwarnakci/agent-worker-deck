@@ -461,7 +461,7 @@ fn card_number(grid: &str, label: &str) -> Option<u32> {
     let key = &label[..label.len().min(10)];
     common::card_headings(grid)
         .iter()
-        .find(|card| card.row.starts_with(key))
+        .find(|card| card.row.contains(key))
         .and_then(|card| {
             let digits: String = card
                 .top

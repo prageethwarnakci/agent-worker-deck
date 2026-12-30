@@ -1012,8 +1012,7 @@ fn handshake_013_a_never_attached_card_refuses_close_digit_and_enter_after_resta
             deck.wait_for_string("never-attached-card");
             deck.send_keys(b"\x1b[B");
             deck.wait_until_grid("old never-attached card selected before restart", |grid| {
-                grid.lines()
-                    .any(|line| line.contains('▸') && line.contains("never-attached-card"))
+                common::card_title_has(grid, "never-attached-card", "▸")
             });
             assert_eq!(
                 proxy.attach_count(),

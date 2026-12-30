@@ -718,7 +718,14 @@ fn journal_restore_202_superseded_startup_cannot_suppress_a_saved_shell() {
 }
 
 fn shell_card_visible(grid: &str) -> bool {
-    common::card_is_named(grid, "shell")
+    shell_card_count(grid) > 0
+}
+
+fn shell_card_count(grid: &str) -> usize {
+    common::card_headings(grid)
+        .iter()
+        .filter(|card| card.row == "shell" || card.row.starts_with("shell "))
+        .count()
 }
 
 /// Scenario: Start the real TUI on A's coordinator, pause after its startup listing passes the gate and seeds its cards, then reconnect the subscriber to B's ordinary agent on reused pane 1. Resuming startup must leave B not titled Orchestrator after restart cleanup; the same flow without a restart keeps A's coordinator so titled.
@@ -821,7 +828,7 @@ fn journal_restore_223_failed_relist_cannot_duplicate_the_successors_saved_shell
             "fixture: only the failure case refuses B's decision-time list; trace: {trace:?}"
         );
         let grid = deck.snapshot_grid();
-        let shell_cards = grid.lines().filter(|line| shell_card_visible(line)).count();
+        let shell_cards = shell_card_count(&grid);
         assert!(
             shell_cards == 1 && !trace.iter().any(|line| line.starts_with("start:")),
             "a failed re-list means unknown, not an empty daemon: keep B's existing saved shell without replay or duplicate cards (fail_relist={fail_relist}, shell_cards={shell_cards}); trace: {trace:?}\n{grid}"
@@ -850,7 +857,7 @@ fn journal_restore_244_exhausted_startup_listings_cannot_replay_the_saved_worksp
         );
     }
     let grid = deck.snapshot_grid();
-    let shell_cards = grid.lines().filter(|line| shell_card_visible(line)).count();
+    let shell_cards = shell_card_count(&grid);
     assert!(
         shell_cards == 1 && !trace.iter().any(|line| line.starts_with("start:")),
         "startup listings that were all dropped mean what runs is not known, not an empty \

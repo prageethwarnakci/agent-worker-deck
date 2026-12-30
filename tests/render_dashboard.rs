@@ -1804,7 +1804,7 @@ fn status_038_the_inbox_line_degrades_and_the_name_is_not_cut() {
     for (width, top, name_row, dir_row) in [
         (
             24,
-            "┌ 1 ClaudeCode ● Idle ┐",
+            "┌ 1 ClaudeCode  ● Idle ┐",
             "reviewer  ✉2 queued",
             "Dir:  dot-agent-deck-…",
         ),
