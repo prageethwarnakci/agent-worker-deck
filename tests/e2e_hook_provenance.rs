@@ -214,7 +214,7 @@ fn open_orchestration(deck: &TuiDeck) {
 }
 
 /// `(worker pane id, orchestrator registry agent id)` once both role panes are
-/// registered — the pane id the forgery will claim, and the orchestrator's
+/// registered for routing — the pane id the forgery will claim, and the orchestrator's
 /// agent.
 fn orchestration_ids(deck: &TuiDeck) -> (String, String) {
     let (worker, orchestrator, _) = orchestration_ids_with_pane(deck);
@@ -226,7 +226,7 @@ fn orchestration_ids(deck: &TuiDeck) -> (String, String) {
 fn orchestration_ids_with_pane(deck: &TuiDeck) -> (String, String, String) {
     let ids = RefCell::new(None);
     let ready = common::wait_until(Duration::from_secs(20), || {
-        let records = common::agent_records_on(deck.attach_socket_path());
+        let records = common::routable_role_records_on(deck.attach_socket_path());
         let worker = records
             .iter()
             .find_map(|record| match &record.tab_membership {
@@ -383,13 +383,13 @@ struct RolePane {
 }
 
 /// The live orchestration tabs, keyed by their per-tab `orchestration_id`, each
-/// as `role name → pane`.
+/// as `role name → pane`. A pane is listed once the daemon can route to it.
 fn orchestration_tabs(
     deck: &TuiDeck,
 ) -> std::collections::BTreeMap<String, std::collections::HashMap<String, RolePane>> {
     let mut tabs: std::collections::BTreeMap<String, std::collections::HashMap<String, RolePane>> =
         std::collections::BTreeMap::new();
-    for record in common::agent_records_on(deck.attach_socket_path()) {
+    for record in common::routable_role_records_on(deck.attach_socket_path()) {
         let (
             Some(TabMembership::Orchestration {
                 role_name,

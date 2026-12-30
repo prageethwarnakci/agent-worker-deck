@@ -70,20 +70,30 @@ fn role_record(deck: &TuiDeck, role: &str) -> Option<dot_agent_deck::agent_pty::
         })
 }
 
-/// The orchestrator's pane id, once every role of the orchestration is live.
+/// The orchestrator's pane id, once every role of the orchestration is live and
+/// registered for routing.
 fn wait_for_roles(deck: &TuiDeck) -> String {
     let orchestrator = RefCell::new(None);
     let ready = common::wait_until(Duration::from_secs(20), || {
-        let Some(record) = role_record(deck, "orchestrator") else {
+        let routable = common::routable_role_records_on(deck.attach_socket_path());
+        let role = |name: &str| {
+            routable.iter().find(|record| {
+                matches!(
+                    &record.tab_membership,
+                    Some(TabMembership::Orchestration { role_name, .. }) if role_name == name
+                )
+            })
+        };
+        let Some(record) = role("orchestrator") else {
             return false;
         };
         if [STEADY, FRESH, QUITTER]
             .iter()
-            .any(|role| role_record(deck, role).is_none())
+            .any(|name| role(name).is_none())
         {
             return false;
         }
-        *orchestrator.borrow_mut() = record.pane_id_env;
+        *orchestrator.borrow_mut() = record.pane_id_env.clone();
         true
     });
     assert!(
