@@ -205,7 +205,8 @@ fn pane_column_left_edge(grid: &str) -> u16 {
 /// mode so the chord stays available to the role pane's agent. Then `Ctrl+d` to
 /// command mode, press `Ctrl+l` and wait for the boundary to move to the
 /// narrower-sidebar 25%-width position (sidebar visibly narrows, pane column
-/// visibly widens), and press `Ctrl+l` again to confirm it returns to 34%.
+/// visibly widens), press `Ctrl+l` again to hide the sidebar, and once more to
+/// confirm it returns to 34% (issue #10).
 #[spec("tabs/orchestration/007")]
 #[test]
 fn orchestration_007_ctrl_l_toggles_pane_column_split() {
@@ -268,14 +269,25 @@ fn orchestration_007_ctrl_l_toggles_pane_column_split() {
         deck.snapshot_grid()
     );
 
-    // Second Ctrl+l: back to the 34/66 default.
+    // Second Ctrl+l: the sidebar is hidden and the pane column is the frame.
+    deck.send_bytes(b"\x0c");
+    let hidden = deck.wait_for_grid_predicate_within(Duration::from_secs(5), |grid| {
+        orchestrator_box_edge(grid) == Some(0)
+    });
+    assert!(
+        hidden,
+        "a second Ctrl+l did not hide the sidebar within 5s\nGrid:\n{}",
+        deck.snapshot_grid()
+    );
+
+    // Third Ctrl+l: back to the 34/66 default.
     deck.send_bytes(b"\x0c");
     let restored = deck.wait_for_grid_predicate_within(Duration::from_secs(5), |grid| {
         orchestrator_box_edge(grid).is_some_and(|e| (40..=41).contains(&e))
     });
     assert!(
         restored,
-        "a second Ctrl+l did not restore the 34/66 default split within 5s — \
+        "a third Ctrl+l did not restore the 34/66 default split within 5s — \
          pane-column edge stayed at {}\nGrid:\n{}",
         pane_column_left_edge(&deck.snapshot_grid()),
         deck.snapshot_grid()
@@ -287,9 +299,8 @@ fn orchestration_007_ctrl_l_toggles_pane_column_split() {
 /// Enter. `cat -v` renders the received control byte as the two characters
 /// `^L`, so the pane echoes `<sentinel>^L` only if the raw `0x0c` actually
 /// reached the PTY. `Action::ToggleOrchestrationSplit` must not claim `Ctrl+l`
-/// off an orchestration tab (`scope_orchestration_chord`), otherwise the
-/// keystroke is swallowed — the dispatcher no-ops there — and the pane never
-/// sees the byte. Regression guard for the Greptile P1 on PR #342.
+/// while a pane is being typed into (`scope_orchestration_chord`), otherwise
+/// the keystroke is swallowed and the pane never sees the byte. Regression guard for the Greptile P1 on PR #342.
 ///
 /// Deliberately asserts on `cat -v`'s own rendering rather than on a shell's
 /// readline `clear-screen` side effect: whether readline redraws depends on the
@@ -318,8 +329,8 @@ fn orchestration_008_ctrl_l_forwards_to_pty_on_non_orchestration_tab() {
         forwarded,
         "Ctrl+l never reached the `cat -v` pane on a non-orchestration tab: \
          expected {needle:?} in the grid. The global resolver claimed Ctrl+l as \
-         Action::ToggleOrchestrationSplit even though the active tab is a \
-         Dashboard tab, so the byte was swallowed instead of forwarded \
+         Action::ToggleOrchestrationSplit even though the pane was being \
+         typed into, so the byte was swallowed instead of forwarded \
          (PRD #336 scope violation).\nGrid:\n{}",
         deck.snapshot_grid()
     );

@@ -3644,6 +3644,41 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the status-message wording.
 - **Platform coverage:** mac+linux+windows.
 
+##### dashboard/selection/022 — With no sidebar drawn (hidden stage or zoom), `y` in command mode acts only when the selected agent is the one on screen (issue #10).
+- **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
+- **Asserts:** with the sidebar hidden, then zoomed, `y` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `y` and Enter to that agent and reports `Permission approved.`. With the sidebar drawn, `y` acts on the highlighted card.
+- **Does not assert:** orchestration tabs; the live binary.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/selection/023 — With no sidebar drawn (hidden stage or zoom), `n` in command mode acts only when the selected agent is the one on screen (issue #10).
+- **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
+- **Asserts:** with the sidebar hidden, then zoomed, `n` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `n` and Enter to that agent and reports `Permission denied.`. With the sidebar drawn, `n` acts on the highlighted card.
+- **Does not assert:** orchestration tabs; the live binary.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/selection/024 — With no sidebar drawn (hidden stage or zoom), `Ctrl+W` in command mode acts only when the selected agent is the one on screen (issue #10).
+- **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none (two synthetic cards, one pane focused).
+- **Asserts:** with the sidebar hidden, then zoomed, `Ctrl+W` with the other card selected stays in command mode and reports `The selected agent is not on screen.`; with the card on screen selected it opens the close confirmation. With the sidebar drawn, `Ctrl+W` opens the confirmation for the highlighted card.
+- **Does not assert:** the confirmed close itself; orchestration tabs; the live binary.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/selection/025 — With no sidebar drawn (hidden stage or zoom), `T` in command mode acts only when the selected agent is the one on screen (issue #10).
+- **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes, with the interrupted work list handed in; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none (two synthetic cards, one pane focused, a saved task held for an agent that is neither).
+- **Asserts:** with the sidebar hidden, then zoomed, `T` with the other card selected reports `The selected agent is not on screen.`; with the card on screen selected, and with the sidebar drawn and the highlighted card selected, the press goes on to look up that card's saved task.
+- **Does not assert:** the send itself; orchestration tabs; the live binary.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/selection/026 — With no sidebar drawn (hidden stage or zoom), `g` in command mode and its confirmation act only when the selected agent is the one on screen (issue #10).
+- **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none (two synthetic cards, one pane focused).
+- **Asserts:** with the sidebar hidden, then zoomed, `g` with the other card selected opens no dialog and reports `The selected agent is not on screen.`; with the dialog opened for the card on screen and the other pane then on screen, Enter and `[Yes]` report the same and write neither pane anything. With the sidebar drawn, `g` opens the dialog for the highlighted card.
+- **Does not assert:** the request the daemon receives; orchestration tabs; the live binary.
+- **Platform coverage:** mac+linux+windows.
+
 #### dashboard/filter
 
 ##### dashboard/filter/001 — `/` opens the filter input; typing narrows visible cards by display-name substring.
@@ -6017,6 +6052,15 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 ### Modes / tabs
 
+#### tabs/dashboard
+
+##### tabs/dashboard/001 — In command mode `Ctrl+l` cycles the sidebar through default, narrow and hidden on the Dashboard, and the same stage holds on every orchestration tab (issue #10).
+- **Layer:** L2 (real-binary PTY via the vt100 `TuiDeck` harness, `tests/e2e_dashboard_pane_column.rs`; lane 1, runs in CI).
+- **Agent:** none (a `bash` pane on the Dashboard and the `orch-deck` fixture's two `cat` roles).
+- **Asserts:** on 200 columns the Dashboard pane box starts at column 66, then 50, then 0 with neither the sidebar title nor the pane's card drawn; while hidden, `Ctrl+l` typed into the shell clears its screen without moving the split and the shell reports 198 columns; a newly opened orchestration tab comes up hidden with no role cards, `j`/`k` still move between roles, a third press shows the default 34/66 (column 68) with the cards back, and the Dashboard is at column 66 again.
+- **Does not assert:** that the stage resets on the next launch; zoom on top of a hidden sidebar (`orchestration/layout/008` covers zoom over narrow).
+- **Platform coverage:** mac+linux.
+
 #### tabs/navigation
 
 ##### tabs/navigation/001 — `Ctrl+PageDown` / `Ctrl+PageUp` switch tabs from any mode (including from inside a focused pane).
@@ -6084,18 +6128,18 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** PTY resizing of the reclaimed area (`resize_panes_to_layout`); the L1 geometry math (covered by `orchestration/layout/002`); a real LLM agent (all three roles are shell stand-ins); dashboard-tab (non-orchestration) collapsed frames.
 - **Platform coverage:** mac+linux.
 
-##### tabs/orchestration/007 — In command mode `Ctrl+l` toggles an orchestration tab's sidebar/pane-column split between the default 34/66 and a narrower-sidebar 25/75 and back, while in PaneInput the same chord does nothing to the split (PRD #336).
+##### tabs/orchestration/007 — In command mode `Ctrl+l` cycles an orchestration tab's sidebar/pane-column split between the default 34/66, a narrower-sidebar 25/75, a hidden sidebar and back, while in PaneInput the same chord does nothing to the split (PRD #336, issue #10).
 - **Layer:** L2 (real-binary PTY via the vt100 `TuiDeck` harness, `tests/e2e_orchestration_pane_column.rs`).
 - **Agent:** none (`orch-deck` fixture — two stub `cat` roles, no LLM tokens spent).
-- **Asserts:** opening a real orchestration tab on a 120-column PTY renders the role-pane column's left edge at the default 34%-width boundary (col 40/41); `Ctrl+l` pressed while still in PaneInput does NOT move it (the chord belongs to the role pane's agent there); after `Ctrl+d` to command mode, `Ctrl+l` moves the boundary to the narrower-sidebar 25%-width position (col 29/30) and a second press restores 34%. The boundary is read from the `orchestrator` role-pane box's top-left corner (exactly `panes_area.x`), matching any corner glyph — PRD #341 renders the focused pane's border heavier in command mode, so pinning one glyph would break on the mode switch.
+- **Asserts:** opening a real orchestration tab on a 120-column PTY renders the role-pane column's left edge at the default 34%-width boundary (col 40/41); `Ctrl+l` pressed while still in PaneInput does NOT move it (the chord belongs to the role pane's agent there); after `Ctrl+d` to command mode, `Ctrl+l` moves the boundary to the narrower-sidebar 25%-width position (col 29/30) a second press hides the sidebar (col 0) and a third restores 34%. The boundary is read from the `orchestrator` role-pane box's top-left corner (exactly `panes_area.x`), matching any corner glyph — PRD #341 renders the focused pane's border heavier in command mode, so pinning one glyph would break on the mode switch.
 - **Does not assert:** the global scope of the toggle across multiple open orchestration tabs (covered by `orchestration/layout/004`); persistence of the toggled state across restart (out of scope per PRD #336); remapping the chord via config.
 - **Platform coverage:** mac+linux.
 
-##### tabs/orchestration/008 — `Ctrl+l` still forwards to a live pane's PTY when the active tab is NOT an orchestration tab (PRD #336 scope guard).
+##### tabs/orchestration/008 — `Ctrl+l` still forwards to a live pane's PTY while a Dashboard pane is being typed into (PRD #336 scope guard).
 - **Layer:** L2 (real-binary PTY via the vt100 `TuiDeck` harness, `tests/e2e_orchestration_pane_column.rs`).
 - **Agent:** none (a `cat -v` pane on the Dashboard, no LLM tokens spent).
-- **Asserts:** on a Dashboard (non-orchestration) tab with a live `cat -v` pane in PaneInput mode, typing a unique sentinel then pressing `Ctrl+l` then Enter makes the pane echo `<sentinel>^L` — `cat -v` renders the received `0x0c` as the two characters `^L`, so the echo appears only if the raw byte actually reached the PTY. Pins the PRD #336 scope rule that `Action::ToggleOrchestrationSplit` claims `Ctrl+l` only on an orchestration tab; regression coverage for the Greptile P1 on PR #342, where the global resolver claimed it unconditionally and swallowed the key on every other tab.
-- **Does not assert:** the orchestration-tab toggle behavior itself (covered by `tabs/orchestration/007`); other non-Dashboard tab types (Dashboard is sufficient to prove the missing tab-context check). Deliberately does NOT rely on a shell's readline `clear-screen` side effect, which depends on the host terminal setup and made an earlier version of this test fail where forwarding was in fact correct.
+- **Asserts:** on a Dashboard (non-orchestration) tab with a live `cat -v` pane in PaneInput mode, typing a unique sentinel then pressing `Ctrl+l` then Enter makes the pane echo `<sentinel>^L` — `cat -v` renders the received `0x0c` as the two characters `^L`, so the echo appears only if the raw byte actually reached the PTY. Pins the PRD #336 scope rule that `Action::ToggleOrchestrationSplit` claims `Ctrl+l` only in command mode; regression coverage for the Greptile P1 on PR #342, where the global resolver claimed it unconditionally and swallowed the key on every other tab.
+- **Does not assert:** the split cycle itself (covered by `tabs/orchestration/007` and `tabs/dashboard/001`); the same forwarding on an orchestration tab. Deliberately does NOT rely on a shell's readline `clear-screen` side effect, which depends on the host terminal setup and made an earlier version of this test fail where forwarding was in fact correct.
 - **Platform coverage:** mac+linux.
 
 ##### tabs/orchestration/009 — An orchestration tab's tab-bar label renders in the color of the single highest-priority state among its panes, Idle included (PRD #333, issue 14).
@@ -9343,29 +9387,29 @@ without depending on the config struct API.
 ##### orchestration/layout/003 — `Ctrl+l` resolves to `Action::ToggleOrchestrationSplit`, and an orchestration tab's frame geometry is the default 34/66 split untoggled and the narrower-sidebar 25/75 split toggled (PRD #336).
 - **Layer:** L1 (pure-data `compute_frame_layout` geometry + `key_action_for_mode`, the public L1 seam over the same mode-aware resolver chain the event loop runs; no PTY, no TestBackend render). Lives in `src/ui.rs`'s own `#[cfg(test)]` module because `compute_frame_layout` and `ActiveTabView` are module-private. Note the seam applies each scoping pass's MODE term but is deliberately tab-agnostic — it answers for the most permissive tab, and the tab half is applied at the live call site. Both halves are covered by `orchestration/layout/005`, which also pins what this chord does in the OTHER mode.
 - **Agent:** none.
-- **Asserts:** resolving a simulated `Ctrl+l` `KeyEvent` through `key_action_for_mode` with the default keybinding config yields `Action::ToggleOrchestrationSplit` specifically (not merely "some action"); an untoggled orchestration tab's `dashboard_area`/`panes_area` widths are 34/66; a toggled one's are 25/75. The split travels on `ActiveTabView::Orchestration::split_narrow`, so the test sets it directly on the render snapshot with no shared state to seed or reset.
+- **Asserts:** resolving a simulated `Ctrl+l` `KeyEvent` through `key_action_for_mode` with the default keybinding config yields `Action::ToggleOrchestrationSplit` specifically (not merely "some action"); an untoggled orchestration tab's `dashboard_area`/`panes_area` widths are 34/66; a toggled one's are 25/75. The split travels on `ActiveTabView::Orchestration::split_stage`, so the test sets it directly on the render snapshot with no shared state to seed or reset.
 - **Does not assert:** the visible rendered grid (covered by the PTY-attached `tabs/orchestration/007`); the real dispatch and its global scope across tabs (covered by `orchestration/layout/004`).
 - **Platform coverage:** mac+linux+windows.
 
-##### orchestration/layout/004 — The orchestration split is GLOBAL: toggling one orchestration tab changes every other one too, including a tab opened later, which adopts the current global split instead of the 34/66 default (PRD #336).
+##### orchestration/layout/004 — One sidebar stage for the whole deck: the split chord cycles default, narrow and hidden from the Dashboard as well as from an orchestration tab, and a tab opened later adopts the current stage (PRD #336, issue #10).
 - **Layer:** L1 (`dispatch_action` dispatched directly against a `CapturingPaneController`; no PTY, no TestBackend render).
-- **Agent:** none (two `cat`-role orchestration tabs opened through `TabManager::open_orchestration_tab`).
-- **Asserts:** dispatching `Action::ToggleOrchestrationSplit` on the Dashboard tab is a no-op (it cannot mutate unrelated tab state); opening tab A alone starts at the default (`split_narrow == false`) and toggling it flips the flag to `true`; opening tab B AFTER that toggle shows B starting already narrow, not reset to the default; toggling from B (now active) flips BOTH tabs back to `false`; switching back to A and toggling again flips both to `true`. This is PRD #336's revised "toggling one tab changes all of them, and a new tab adopts the live global value" criterion, asserted on the real field.
-- **Does not assert:** the resulting rendered geometry (covered by `orchestration/layout/003`); spawn-time PTY dims (covered by `orchestration/layout/006`).
+- **Agent:** none (`cat`-role orchestration tabs opened through `Action::SpawnPane`).
+- **Asserts:** on a 100-wide frame, a press on the Dashboard reports `Split: 25/75` and the next orchestration tab's role panes spawn at 73 columns; a second press reports `Split: 0/100` and the next tab spawns at 98; a third reports `Split: 34/66` and the next tab spawns at 64. Back on the Dashboard three presses report `25/75`, `0/100` and `33/67`, and one more from the first orchestration tab reports `25/75`. After the second and third presses, and after each of the last four, every open orchestration tab holds the current stage.
+- **Does not assert:** the rendered grid or the resizing of panes already open (covered by `tabs/dashboard/001`); the spawn width of a new Dashboard pane.
 - **Platform coverage:** mac+linux+windows.
 
-##### orchestration/layout/005 — `scope_orchestration_chord` claims the split toggle only on an orchestration tab in command mode, un-resolving it everywhere else so `Ctrl+l` reaches the pane's PTY as `0x0c`, and passes every other action through untouched (PRD #336, issue #439).
+##### orchestration/layout/005 — `scope_orchestration_chord` claims the split toggle only on a tab with a split, in command mode, un-resolving it everywhere else so `Ctrl+l` reaches the pane's PTY as `0x0c`, and passes every other action through untouched (PRD #336, issue #439).
 - **Layer:** L1 (pure function plus `key_action_for_mode`, the public L1 seam over the same mode-aware resolver chain the event loop runs; no PTY, no render). Lives in `src/ui.rs`'s own `#[cfg(test)]` module because `scope_orchestration_chord` is module-private.
 - **Agent:** none.
-- **Asserts:** a simulated `Ctrl+l` `KeyEvent` resolves through `key_action_for_mode` to `Action::ToggleOrchestrationSplit` specifically in `UiMode::Normal`, not merely to "some action"; `Some(ToggleOrchestrationSplit)` survives `scope_orchestration_chord` only for (orchestration tab, `UiMode::Normal`) and becomes `None` off an orchestration tab in any mode, and on an orchestration tab in `PaneInput`/`Filter`/`Help`/`NewPaneForm` (so the key falls through to the `PaneInput` forwarding path). The mode half mirrors `close_pane` (PRD #241 M1), which is command-mode only so `Ctrl+w` still reaches the PTY as word-delete. Then the payoff end to end, and the half issue #439 added: the SAME chord through the SAME seam in `UiMode::PaneInput` must NOT come back as `ToggleOrchestrationSplit` and must instead forward `0x0c` to the pane's PTY as readline's clear-screen — the shape `orchestration/layout/007` asserts for `Ctrl+Z` and `0x1a`. Also that `NewPane`, `DetachToNormal` and `None` pass through unchanged for every tab/mode pair, proving the guard is surgical rather than a general-purpose filter. Verified with teeth: deleting the split-toggle `scope_orchestration_chord` pass from `key_action_for_mode` — the pre-#439 state, where the seam applied only two of the three scoping passes — fails this test with `got Some(ToggleOrchestrationSplit)`, while `orchestration/layout/003` and `/007` both stay green, so this is the only test that catches it.
+- **Asserts:** a simulated `Ctrl+l` `KeyEvent` resolves through `key_action_for_mode` to `Action::ToggleOrchestrationSplit` specifically in `UiMode::Normal`, not merely to "some action"; `Some(ToggleOrchestrationSplit)` survives `scope_orchestration_chord` only for (tab with a split, `UiMode::Normal`) and becomes `None` on a tab without one in any mode, and on a tab with one in `PaneInput`/`Filter`/`Help`/`NewPaneForm` (so the key falls through to the `PaneInput` forwarding path). The mode half mirrors `close_pane` (PRD #241 M1), which is command-mode only so `Ctrl+w` still reaches the PTY as word-delete. Then the payoff end to end, and the half issue #439 added: the SAME chord through the SAME seam in `UiMode::PaneInput` must NOT come back as `ToggleOrchestrationSplit` and must instead forward `0x0c` to the pane's PTY as readline's clear-screen — the shape `orchestration/layout/007` asserts for `Ctrl+Z` and `0x1a`. Also that `NewPane`, `DetachToNormal` and `None` pass through unchanged for every tab/mode pair, proving the guard is surgical rather than a general-purpose filter. Verified with teeth: deleting the split-toggle `scope_orchestration_chord` pass from `key_action_for_mode` — the pre-#439 state, where the seam applied only two of the three scoping passes — fails this test with `got Some(ToggleOrchestrationSplit)`, while `orchestration/layout/003` and `/007` both stay green, so this is the only test that catches it.
 - **Does not assert:** that the event loop actually calls the scoping pass (covered end-to-end by `tabs/orchestration/008`); the TAB term through `key_action_for_mode`, which is not knowable at that seam — it answers for the most permissive tab and the live call site supplies the tab kind, so the tab half is only reachable here through the pure function directly.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/006 — A role pane spawned while the GLOBAL orchestration split is already narrow gets its PTY sized at the 75%-width column, not the 66%-width default (PRD #336, PR #342).
 - **Layer:** L1 (`dispatch_action` dispatched directly against a `CapturingPaneController` extended to record each spawn's `(rows, cols)`; no PTY, no TestBackend render).
 - **Agent:** none (two 2-role `cat` orchestration tabs opened through the real `Action::SpawnPane` dispatch path).
-- **Asserts:** open tab A through `Action::SpawnPane` at the default split; toggle the GLOBAL split narrow via `Action::ToggleOrchestrationSplit` dispatched from tab A (the only way a real user reaches the narrow state, since the toggle only resolves on an active orchestration tab); then open tab B, also through `Action::SpawnPane`, while the global is already narrow. Every role pane spawned for tab B must be recorded with `cols == 73` (the 75%-width inner column on a 100-wide frame), not `64` (the 66%-width default) — the `dispatch_action` new-tab-open branch must read `tab_manager.orchestration_split_narrow()` rather than a hardcoded `false` when computing `spawn_dims`. This is the spawn-time-dims gap `orchestration/layout/004` explicitly left uncovered. Verified with teeth: reverting the seed to a hardcoded `false` at the call site reproduces the pre-fix bug and fails this test with `left: 64, right: 73`.
-- **Does not assert:** the restore/hydrate call site in `run_tui`'s `apply_snapshot` branch, which reads the same `tab_manager.orchestration_split_narrow()` at its own spawn-dims call — not reachable at L1 (embedded in `run_tui`, which needs a real `Terminal` and a disk-loaded `SavedSession`, with no factored-out testable seam) and, per the current call graph, not distinguishable at ANY layer today: that branch runs exactly once, before the event loop starts, when `TabManager`'s global is still at its just-constructed default (`false`) — so `tab_manager.orchestration_split_narrow()` and the old hardcoded `false` currently always agree there, and no test could show them diverging without also changing when restore can run.
+- **Asserts:** open tab A through `Action::SpawnPane` at the default split; toggle the GLOBAL split narrow via `Action::ToggleOrchestrationSplit` dispatched from tab A; then open tab B, also through `Action::SpawnPane`, while the global is already narrow. Every role pane spawned for tab B must be recorded with `cols == 73` (the 75%-width inner column on a 100-wide frame), not `64` (the 66%-width default) — the `dispatch_action` new-tab-open branch must read `tab_manager.split_stage()` rather than a hardcoded default when computing `spawn_dims`. Verified with teeth: reverting the seed to a hardcoded `false` at the call site reproduces the pre-fix bug and fails this test with `left: 64, right: 73`.
+- **Does not assert:** the restore/hydrate call site in `run_tui`'s `apply_snapshot` branch, which reads the same `tab_manager.split_stage()` at its own spawn-dims call — not reachable at L1 (embedded in `run_tui`, which needs a real `Terminal` and a disk-loaded `SavedSession`, with no factored-out testable seam) and, per the current call graph, not distinguishable at ANY layer today: that branch runs exactly once, before the event loop starts, when `TabManager`'s global is still at its just-constructed default — so `tab_manager.split_stage()` and a hardcoded default currently always agree there, and no test could show them diverging without also changing when restore can run.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/007 — `scope_zoom` claims the plain `z` zoom toggle only on an orchestration tab in command mode, un-resolving it everywhere else so the letter reaches the agent, and `Ctrl+Z` never becomes a second zoom binding (PRD #313).

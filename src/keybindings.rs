@@ -55,9 +55,9 @@ pub enum Action {
     Dashboard,
     NewPane,
     ClosePane,
-    /// PRD #336: toggle the orchestration sidebar/pane-column split between
-    /// the default 34/66 ratio and a narrower-sidebar 25/75. Global across
-    /// orchestration tabs, though only pressable from one.
+    /// PRD #336: cycle the sidebar/pane-column split between the default
+    /// ratio, a narrower-sidebar 25/75 and hidden. Global across the
+    /// Dashboard and orchestration tabs, pressable from either.
     ToggleOrchestrationSplit,
     /// PRD #313: zoom the focused role pane to the whole frame, hiding the
     /// orchestration sidebar. Per-tab and claimed only on an Orchestration tab
@@ -142,7 +142,7 @@ pub struct ActionSpec {
 /// The `default` notations mirror the authoritative hardcoded checks in
 /// `src/ui.rs` as of this branch:
 /// - global Ctrl+ shortcuts: `Ctrl+d` (dashboard/command mode), `Ctrl+n`
-///   (new pane), `Ctrl+w` (close pane), `Ctrl+l` (toggle orchestration split), `Ctrl+z` (PRD #313: zoom the focused pane);
+///   (new pane), `Ctrl+w` (close pane), `Ctrl+l` (cycle the sidebar split), `Ctrl+z` (PRD #313: zoom the focused pane);
 ///   `1`..`9` jump to a card. `Ctrl+z` is claimed ONLY in command mode, so in a
 ///   pane it still reaches the agent as `0x1a` job control — the same
 ///   command-mode-only narrowing `Ctrl+l` and `Ctrl+w` already use. (Quit is
@@ -178,7 +178,7 @@ pub const ACTIONS: &[ActionSpec] = &[
         section: Section::Global,
         name: "toggle_orchestration_split",
         default: "Ctrl+l",
-        description: "Toggle orchestration split",
+        description: "Cycle sidebar split stage",
     },
     ActionSpec {
         action: Action::ToggleZoom,

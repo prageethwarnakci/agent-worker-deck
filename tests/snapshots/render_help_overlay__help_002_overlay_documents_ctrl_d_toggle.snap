@@ -32,7 +32,7 @@ expression: buf
    │  1-9                jump to card n                  l / right / enter   enter directory             │    
    │  enter              focus selected pane             h / left / bksp     go up one level             │    
    │  w / ctrl+w         close selected agent (confirms) space           confirm current directory       │    
-   │  ctrl+l             toggle orch tab split ratio     /               filter (case-insensitive)       │    
+   │  ctrl+l             cycle sidebar split stage       /               filter (case-insensitive)       │    
    │  z / ctrl+z         zoom focused pane               esc             clear filter (twice = close)    │    
    │  /                  filter agents                   q               cancel                          │    
    │  esc                clear filter                                                                    │    
