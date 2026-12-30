@@ -276,6 +276,15 @@ async fn connect_attach(server: &Server, id: &str) -> UnixStream {
 /// `marker`, or the timeout fires. Returns the accumulated bytes (only
 /// useful for diagnostics on failure).
 async fn read_until_contains(s: &mut UnixStream, marker: &[u8]) -> Vec<u8> {
+    read_until(s, marker, |acc| {
+        acc.windows(marker.len()).any(|w| w == marker)
+    })
+    .await
+}
+
+/// [`read_until_contains`] with the stop condition given by `done`; `marker`
+/// names what is waited for in the failure messages.
+async fn read_until(s: &mut UnixStream, marker: &[u8], done: impl Fn(&[u8]) -> bool) -> Vec<u8> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut acc: Vec<u8> = Vec::new();
     while tokio::time::Instant::now() < deadline {
@@ -283,7 +292,7 @@ async fn read_until_contains(s: &mut UnixStream, marker: &[u8]) -> Vec<u8> {
         match tokio::time::timeout(remaining, read_frame(s)).await {
             Ok(Some((KIND_STREAM_OUT, bytes))) => {
                 acc.extend_from_slice(&bytes);
-                if acc.windows(marker.len()).any(|w| w == marker) {
+                if done(&acc) {
                     return acc;
                 }
             }
@@ -312,15 +321,28 @@ async fn read_until_contains(s: &mut UnixStream, marker: &[u8]) -> Vec<u8> {
     );
 }
 
-/// Wait until the `/bin/sh` behind `s` runs what it is typed. The marker is
-/// computed by the shell, so the echo of the typed line cannot match it.
+/// Wait until the `/bin/sh` behind `s` has run a typed command and printed
+/// the prompt after its output. The marker is computed by the shell, so the echo
+/// of the typed line cannot match it. The prompt ends in `$ ` (`# ` for root):
+/// `$ ` from dash on Linux, `sh-3.2$ ` from macOS's `/bin/sh`.
 ///
-/// Issue #56: a resize test sent its resize while the shell was still starting,
-/// and on macOS `stty size` then read the size from before the resize. Why is
-/// not established.
+/// Issue #56: on macOS `stty size` once read the size from before a resize that
+/// was sent while the shell was starting. The likely cause is bash reading the
+/// terminal size and writing it back before each prompt, which overwrites a
+/// resize that lands between the two. That was traced on Linux with bash 5.3.9,
+/// not on macOS's bash 3.2.
 async fn wait_for_shell(s: &mut UnixStream) {
+    const MARKER: &[u8] = b"SHELL-UP-42";
     write_frame(s, KIND_STREAM_IN, b"echo \"SHELL-UP-$((6*7))\"\n").await;
-    read_until_contains(s, b"SHELL-UP-42").await;
+    read_until(s, b"SHELL-UP-42 and the prompt after it", |acc| {
+        acc.windows(MARKER.len())
+            .position(|w| w == MARKER)
+            .is_some_and(|at| {
+                let after = &acc[at + MARKER.len()..];
+                after.ends_with(b"$ ") || after.ends_with(b"# ")
+            })
+    })
+    .await;
 }
 
 async fn stream_contains_within(s: &mut UnixStream, marker: &[u8], timeout: Duration) -> bool {
