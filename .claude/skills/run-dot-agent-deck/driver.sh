@@ -87,18 +87,18 @@ cli_smoke() {
   echo "   init + validate OK in sandbox project"
 }
 
-# Prints up (the daemon answered), unknown (no answer within the status
-# timeout, which does not show that the daemon stopped) or down (any other
-# `daemon status` failure: nothing listening, but also a transport or protocol
-# error after connecting, which does not show that the daemon stopped either).
+# Prints up (the daemon answered), down (the sandbox socket is missing or
+# refuses the connection, so nothing is listening) or unknown (anything else: no
+# answer within the status timeout, or a transport or protocol error after
+# connecting, neither of which shows that the daemon stopped).
 daemon_state() {
   local err
   if err="$("$BIN" daemon status 2>&1 >/dev/null)"; then
     echo up
-  elif [[ "$err" == *"no response within"* ]]; then
-    echo unknown
-  else
+  elif [[ "$err" == *"No such file or directory"* || "$err" == *"Connection refused"* ]]; then
     echo down
+  else
+    echo unknown
   fi
 }
 

@@ -54,6 +54,7 @@ Config is valid.
    init + validate OK in sandbox project
 == TUI smoke ==
    screenshot (40 lines):
+   ... 40 screenshot lines ...
    TUI exited cleanly
    daemon stopped
 OK
@@ -88,7 +89,7 @@ Opens the dashboard against the user's REAL state — useful only as the develop
 
 ## Test
 
-Gate before commit with `cargo xtask affected-checks --run` ([CLAUDE.md](../../../CLAUDE.md) rules 2 and 5). For a code change it runs the fast tier, `cargo test-fast` (`nextest run --workspace`, `.cargo/config.toml`), not bare `cargo test`: without `--workspace` cargo tests the root package alone and the `xtask/*` members' tests run in no gate (CLAUDE.md rule 5). That tier covers the daemon protocol, PTY orchestration, delegate dispatch and F12 reattach paths, so most PRs that touch internals are verified by it, not by the driver. The driver is for the TUI/CLI surface and the screenshot artifact.
+Gate before commit with `cargo xtask affected-checks` (without `--run`), which prints the gates and tests a change needs; the tests themselves run in CI, not on this machine ([CLAUDE.md](../../../CLAUDE.md) rules 2 and 5). For a code change CI runs `cargo nextest run --workspace --exclude dot-agent-deck-desktop`, so the `xtask/*` members' tests are covered too. That tier covers the daemon protocol, PTY orchestration, delegate dispatch and F12 reattach paths, so most PRs that touch internals are verified by it, not by the driver. The driver is for the TUI/CLI surface and the screenshot artifact.
 
 ## Gotchas
 
@@ -106,6 +107,6 @@ Gate before commit with `cargo xtask affected-checks --run` ([CLAUDE.md](../../.
 | `TUI did not render within 8s` | The dashboard's first frame depends on the daemon coming up. Increase the timeout, or run `target/release/dot-agent-deck` under `RUST_LOG=debug` outside the driver to see what's stuck. |
 | `Ctrl+C did not open the quit dialog` or `TUI did not exit after choosing Stop` | Check the dumped `capture-pane`. |
 | `daemon still running after Stop` | The quit dialog's options or their order changed, or the daemon failed to shut down. |
-| `Address already in use` from socket bind | Every driver run starts in a fresh sandbox, so the socket is not left over from an earlier driver run: something else is bound to the same socket path, or a daemon from this run is still alive. Stop that process by its own pid, and never remove anything under `$XDG_RUNTIME_DIR/dot-agent-deck` from an ordinary shell, which belongs to the real deck; the driver's tempdir is removed by its `trap`. |
-| `daemon did not answer after Stop, so it is not confirmed stopped` | The daemon gave no answer to `daemon status` after the Stop choice, which does not show that it exited. Check by hand whether the sandbox daemon is still running and stop it by its pid; the driver then still removes its tempdir. |
+| `Address already in use` from socket bind | Every driver run starts in a fresh sandbox, so the socket is not left over from an earlier driver run: something else is bound to the same socket path, or a daemon from this run is still alive. Stop that process by its own pid, and never remove anything under `$XDG_RUNTIME_DIR/dot-agent-deck` from an ordinary shell, which belongs to the real deck. By the time you read the message the driver's `trap` has already removed its tempdir. |
+| `daemon did not answer after Stop, so it is not confirmed stopped` | The daemon gave no answer to `daemon status` after the Stop choice, which does not show that it exited. Check by hand whether the sandbox daemon is still running and stop it by its pid; the driver has already removed its tempdir by the time you read this message. |
 | `hooks install` modified my shell rc files | You ran `dot-agent-deck hooks install` without sandboxing. Restore from git or undo manually. The driver never runs `hooks install`. |

@@ -18,6 +18,8 @@
 #
 # Usage: scripts/audit-vendored-upstream.sh [cargo-audit options...]
 # The options go to `cargo audit` as they are, e.g. `--db <dir> --no-fetch`.
+# The script runs from the repository root, so a relative path in an option
+# (such as `--db`) is read from the root, not from where you started it.
 
 set -euo pipefail
 
@@ -74,6 +76,6 @@ awk -v names=" ${names[*]} " '
 ' "$root/Cargo.lock" > "$view/Cargo.lock"
 
 echo "audit-vendored-upstream: auditing the upstream releases of: ${names[*]}"
-# Run from the repository root so cargo audit finds .cargo/audit.toml.
+# Run from the repository root.
 cd "$root"
 cargo audit --file "$view/Cargo.lock" "$@"

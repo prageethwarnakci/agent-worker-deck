@@ -4628,27 +4628,52 @@ fn current_startup_hydration(
 }
 
 /// The daemon process and the pane ids that startup's saved dispatcher lines
-/// are reconciled against, from a committed listing: `listed` agents named,
-/// `hydrated` of them attached, `listed_on` the process that answered. `None`
-/// when the process is unnamed, and when the listing named agents but none
-/// attached, since what runs is then not known and another TUI's lines would
-/// be removed. An empty listing is the daemon saying it runs nothing, and is
+/// are reconciled against: `complete` is whether every agent the committed
+/// listing named has a pane here under the id its own environment carries
+/// (`HydrationListing::is_complete`), `hydrated`
+/// the panes attached, `listed_on` the process that answered the listing. `None`
+/// when the listing is not complete, since what runs is then not known and
+/// another TUI's live dispatcher would lose its line, and when the process is
+/// unnamed. An empty listing is complete: the daemon saying it runs nothing,
 /// read against the listing's own process, not the event stream's.
 fn dispatcher_reconcile_target(
-    listed: usize,
+    complete: bool,
     hydrated: &[HydratedPane],
     listed_on: &crate::daemon_client::Incarnation,
 ) -> Option<(String, HashSet<String>)> {
-    if listed > 0 && hydrated.is_empty() {
+    if !complete {
         return None;
     }
     let daemon = listed_on.as_deref()?.to_string();
     Some((daemon, hydrated.iter().map(|h| h.pane_id.clone()).collect()))
 }
 
+/// Startup's last step on the saved dispatcher lines: remove those of the
+/// panes the committed listing shows are gone. Nothing is done for a listing
+/// that was dropped or failed, one that is not complete
+/// ([`dispatcher_reconcile_target`]), or when the file could not be read.
+pub(crate) fn reconcile_startup_dispatcher_letters(
+    letters: &mut DispatcherLetters,
+    listing: StartupListing,
+    lines: Option<&crate::orchestrator_names::LinesOnFile>,
+    complete: bool,
+    listed_on: &crate::daemon_client::Incarnation,
+    hydrated: &[HydratedPane],
+) {
+    if !matches!(listing, StartupListing::Committed) {
+        return;
+    }
+    let Some(lines) = lines else {
+        return;
+    };
+    if let Some((daemon, live)) = dispatcher_reconcile_target(complete, hydrated, listed_on) {
+        letters.reconcile(lines, &daemon, &live);
+    }
+}
+
 /// What startup hydration's listing came to ([`commit_startup_hydration`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StartupListing {
+pub(crate) enum StartupListing {
     /// A listing of the event stream's process was committed (an empty one
     /// included: that daemon runs nothing), or there was none to take.
     Committed,
@@ -21593,15 +21618,15 @@ pub fn run_tui(
             preferred_start_tab = first_orchestration_tab_index.unwrap_or(0);
             tab_manager.switch_to(preferred_start_tab);
         };
-        // What the committed listing said on its own: how many agents it named
-        // and the daemon process that answered it.
+        // What the committed listing said on its own: whether every agent it
+        // named has a pane here, and the daemon process that answered it.
         let listing_said =
-            std::cell::RefCell::new((0usize, crate::daemon_client::Incarnation::UNNAMED));
+            std::cell::RefCell::new((false, crate::daemon_client::Incarnation::UNNAMED));
         let hydrated = commit_startup_hydration(
             &state,
             || {
                 embedded.hydrate_listing_from_daemon().map(|found| {
-                    *listing_said.borrow_mut() = (found.listed, found.incarnation);
+                    *listing_said.borrow_mut() = (found.is_complete(), found.incarnation);
                     found.panes
                 })
             },
@@ -21621,23 +21646,26 @@ pub fn run_tui(
             .reconcile(|| embedded.live_orchestrations());
         let hydrated = hydrated.into_panes();
         // Issue #37: the saved dispatcher lines of the daemon process whose
-        // listing was committed stay for the panes hydration attached to, and
-        // for the lines written after the early read of the file. That is
-        // narrower than the daemon's listing: a pane whose attach failed or
-        // timed out, one cut by the hydration cap and one given a new local id
-        // are not in it, so such a live dispatcher loses its saved line and
-        // may take another letter. The process is the one the listing itself
-        // named, and nothing is done unless the listing named panes that
-        // attached, or named none. Nothing is done for a listing that was
-        // dropped or failed: what runs is not known.
-        if matches!(startup_listing, StartupListing::Committed)
-            && let Some(lines) = &dispatcher_lines
+        // listing was committed are removed for the panes not in it, but only
+        // when every agent the listing named has a pane here, or it named none.
+        // Lines written after the early read of the file stay, and so do the
+        // lines of other daemon processes. A pane that did not attach (a failed
+        // attach, one cut by the hydration cap, one without a pane id) makes the
+        // listing incomplete, and nothing is removed: what runs is not known.
+        // So does a pane given a new local id because its agent's record had
+        // none that could be used: the ids saved by another deck are then not
+        // the ids of the live set.
+        // Nothing is done for a listing that was dropped or failed either.
         {
-            let (listed, listed_on) = &*listing_said.borrow();
-            if let Some((daemon, live)) = dispatcher_reconcile_target(*listed, &hydrated, listed_on)
-            {
-                ui.dispatcher_letters.reconcile(lines, &daemon, &live);
-            }
+            let (complete, listed_on) = &*listing_said.borrow();
+            reconcile_startup_dispatcher_letters(
+                &mut ui.dispatcher_letters,
+                startup_listing,
+                dispatcher_lines.as_ref(),
+                *complete,
+                listed_on,
+                &hydrated,
+            );
         }
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         hydrated_panes = hydrated;
@@ -32559,8 +32587,8 @@ fn render_session_card(
     // against. Passed in, never read here, so a card renders as a pure function
     // of its inputs — see `format_elapsed`.
     now: DateTime<Utc>,
-    // Issue #33: whether this session's card reads `Observing`, from
-    // [`SessionState::reads_observing`].
+    // Issue #33: whether this session's card reads `Observing`, as
+    // [`card_reads_observing`] decides.
     observing: bool,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
@@ -40830,22 +40858,82 @@ mod tests {
     }
 
     #[test]
-    fn dispatcher_reconcile_target_follows_the_listing_not_the_event_stream() {
+    fn dispatcher_reconcile_target_needs_a_complete_listing_on_a_named_process() {
         use crate::daemon_client::Incarnation;
         let named = Incarnation::from(Some("d".to_string()));
-        // An empty listing: the daemon that answered runs nothing.
-        let (daemon, live) = dispatcher_reconcile_target(0, &[], &named).expect("empty, named");
+        // An empty complete listing: the daemon that answered runs nothing.
+        let (daemon, live) = dispatcher_reconcile_target(true, &[], &named).expect("empty, named");
         assert_eq!(daemon, "d");
         assert!(live.is_empty());
-        // An empty listing from a daemon that named no process: nothing is done.
-        assert!(dispatcher_reconcile_target(0, &[], &Incarnation::UNNAMED).is_none());
-        // Agents listed and none attached: what runs is not known.
-        assert!(dispatcher_reconcile_target(2, &[], &named).is_none());
-        // Some attached: those are the live ones, on the listing's process.
+        // A complete listing from a daemon that named no process: nothing is done.
+        assert!(dispatcher_reconcile_target(true, &[], &Incarnation::UNNAMED).is_none());
+        // Not every listed agent has a pane (none, or only some, attached):
+        // what runs is not known.
+        assert!(dispatcher_reconcile_target(false, &[], &named).is_none());
         let panes = [hydrated("3", "a3", None, None)];
-        let (daemon, live) = dispatcher_reconcile_target(2, &panes, &named).expect("attached");
+        assert!(dispatcher_reconcile_target(false, &panes, &named).is_none());
+        // A complete listing: the attached panes are the live ones.
+        let (daemon, live) = dispatcher_reconcile_target(true, &panes, &named).expect("complete");
         assert_eq!(daemon, "d");
         assert_eq!(live, HashSet::from(["3".to_string()]));
+    }
+
+    /// The startup step on the saved dispatcher lines, on a file kept by real
+    /// `DispatcherLetters`: lines are removed only for a committed, complete
+    /// listing, and a partial one leaves another TUI's live dispatchers alone.
+    #[test]
+    fn startup_dispatcher_reconcile_removes_lines_only_for_a_complete_committed_listing() {
+        use crate::daemon_client::Incarnation;
+        let named = Incarnation::from(Some("d".to_string()));
+        let run = |listing: StartupListing, complete: bool, panes: &[HydratedPane]| {
+            let dir = crate::test_temp::tempdir().expect("state dir");
+            let mut saved = DispatcherLetters::persisted_at(dir.path().to_path_buf());
+            for pane in ["1", "2"] {
+                saved.seen_on(pane, "d");
+            }
+            saved.names(&["1".to_string(), "2".to_string()]);
+            let mut letters = DispatcherLetters::persisted_at(dir.path().to_path_buf());
+            let lines = letters.lines_on_file();
+            reconcile_startup_dispatcher_letters(
+                &mut letters,
+                listing,
+                lines.as_ref(),
+                complete,
+                &named,
+                panes,
+            );
+            // A fresh reader of the file: what is still saved for `d`.
+            let mut next = DispatcherLetters::persisted_at(dir.path().to_path_buf());
+            for pane in ["3", "4"] {
+                next.seen_on(pane, "d");
+            }
+            next.names(&["3".to_string(), "4".to_string()])
+        };
+        let attached = [hydrated("1", "a1", None, None)];
+        // Complete and committed: pane 2 is gone, so its line goes and B is
+        // free again; pane 1 is live and keeps A.
+        assert_eq!(
+            run(StartupListing::Committed, true, &attached),
+            ["Dispatcher(B)", "Dispatcher(C)"],
+            "pane 1 keeps A; pane 2's letter is free again"
+        );
+        // Partial: nothing is removed, so both saved letters stay taken.
+        assert_eq!(
+            run(StartupListing::Committed, false, &attached),
+            ["Dispatcher(C)", "Dispatcher(D)"],
+        );
+        // Dropped or failed listings do nothing either.
+        for listing in [StartupListing::Dropped, StartupListing::Failed] {
+            assert_eq!(
+                run(listing, true, &attached),
+                ["Dispatcher(C)", "Dispatcher(D)"]
+            );
+        }
+        // A verified empty listing frees both letters.
+        assert_eq!(
+            run(StartupListing::Committed, true, &[]),
+            ["Dispatcher(A)", "Dispatcher(B)"]
+        );
     }
 
     // PRD #76 M2.12: pin the hydration partition's bucket semantics so
