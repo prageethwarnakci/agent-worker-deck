@@ -17689,10 +17689,26 @@ impl AppState {
         // against the session as it stood BEFORE the frame — see
         // [`question_cleared_by`]. A question the frame itself raises is set
         // after the status arms below, so it is never cleared by its own frame.
-        let clears_question = session
-            .pending_question
-            .as_ref()
-            .is_some_and(|q| question_cleared_by(q, event));
+        // Issue #67, PRD #2905: the daemon draws a card for the agent it
+        // spawned once the spawn returns, and the agent may have reported by
+        // then. That start says only that the agent began, so it takes back
+        // nothing the agent has said since: neither a startup question, nor
+        // what its own hooks put on the card.
+        let surfaced_late = event.is_card_surface_session_start() && {
+            let surfaced = event
+                .metadata
+                .get(crate::event::SURFACED_AGENT_ID_METADATA_KEY)
+                .map(String::as_str);
+            session.at_startup_question(surfaced)
+                || (session.native_hooks_reported
+                    && surfaced.is_some()
+                    && session.agent_id.as_deref() == surfaced)
+        };
+        let clears_question = !surfaced_late
+            && session
+                .pending_question
+                .as_ref()
+                .is_some_and(|q| question_cleared_by(q, event));
         // PR #1698 review: a question this frame leaves pending keeps the card
         // on Needs Input when the frame only ends ANOTHER call — a parallel
         // call's end is not the agent moving past the prompt it still shows.
@@ -17731,17 +17747,6 @@ impl AppState {
         });
 
         let at_startup_question = session.at_startup_question(event.agent_id.as_deref());
-        // PRD #2905: the daemon draws a card for the agent it spawned once
-        // the spawn returns, and the agent may have asked its startup question
-        // by then. That start says only that the agent began, so it does not
-        // take back a question the agent asked since.
-        let surfaced_at_question = event.is_card_surface_session_start()
-            && session.at_startup_question(
-                event
-                    .metadata
-                    .get(crate::event::SURFACED_AGENT_ID_METADATA_KEY)
-                    .map(String::as_str),
-            );
         let mut asserted_status = match event.event_type {
             // Issue #714: still blocked and this frame proves no work — it is
             // journalled below like any other, but asserts no status.
@@ -17896,7 +17901,7 @@ impl AppState {
             {
                 false
             }
-            EventType::SessionStart if surfaced_at_question => false,
+            EventType::SessionStart if surfaced_late => false,
             EventType::SessionStart => {
                 session.status = SessionStatus::Idle;
                 session.active_tool = None;
@@ -18215,6 +18220,7 @@ impl AppState {
         if !matches!(event.event_type, EventType::ShellBusy | EventType::Unknown)
             && !subagent_left_status
             && !codex_output_left_status
+            && !surfaced_late
         {
             session.shell_synthetic_working = false;
         }
@@ -28069,6 +28075,102 @@ mod tests {
                 "{:#?}",
                 client.sessions
             );
+        }
+    }
+
+    /// Issue #67: the daemon publishes a spawned agent's card start after the
+    /// spawn returns, so the agent's own hooks can arrive first. That start
+    /// leaves the status, tool, pending question and shell-activity marker on
+    /// the card, and still resets the card for a successor agent on the pane.
+    #[test]
+    fn a_late_surfacing_start_keeps_what_the_agent_reported() {
+        let surfaced = |agent: &str| {
+            let mut start = quota_event(EventType::SessionStart, 3);
+            start.session_id = placeholder_session_id("pane-q");
+            start.agent_id = None;
+            for (key, value) in [
+                (
+                    crate::event::SESSION_START_ORIGIN_METADATA_KEY,
+                    crate::event::CARD_SURFACE_SESSION_START_ORIGIN,
+                ),
+                (crate::event::SURFACED_AGENT_ID_METADATA_KEY, agent),
+            ] {
+                start.metadata.insert(key.to_string(), value.to_string());
+            }
+            start
+        };
+        for (agent, status) in [
+            ("agent-q", SessionStatus::Working),
+            ("agent-next", SessionStatus::Idle),
+        ] {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            state.apply_event(quota_event(EventType::SessionStart, 1));
+            state.apply_event(quota_event(EventType::ToolStart, 2));
+            state.apply_event(surfaced(agent));
+            assert_eq!(state.sessions.len(), 1);
+            let card = &state.sessions["gen-q"];
+            assert_eq!(card.status, status, "{agent}");
+            assert_eq!(
+                card.active_tool.is_some(),
+                status == SessionStatus::Working,
+                "{agent}"
+            );
+        }
+
+        let question = crate::question::PendingQuestion {
+            id: "q-late".to_string(),
+            kind: crate::question::QuestionKind::Permission,
+            questions: vec![crate::question::Question {
+                prompt: "Approve Bash?".to_string(),
+                header: None,
+                options: vec![crate::question::QuestionOption {
+                    index: 1,
+                    label: "Yes".to_string(),
+                    description: None,
+                    role: crate::question::OptionRole::AllowOnce,
+                    maybe_hidden: false,
+                }],
+                multi_select: false,
+            }],
+            raised_at_ms: 2,
+            tool: None,
+            channel: crate::question::AnswerChannel::Keys,
+            subagent_id: None,
+            revision: None,
+        };
+        for (agent, kept, status) in [
+            ("agent-q", true, SessionStatus::WaitingForInput),
+            ("agent-next", false, SessionStatus::Idle),
+        ] {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            state.apply_event(quota_event(EventType::SessionStart, 1));
+            let mut asks = quota_event(EventType::PermissionRequest, 2);
+            asks.set_question(&question);
+            state.apply_event(asks);
+            state.apply_event(surfaced(agent));
+            let card = &state.sessions["gen-q"];
+            assert_eq!(card.status, status, "{agent}");
+            assert_eq!(
+                card.pending_question.as_ref().map(|q| q.id.as_str()),
+                kept.then_some("q-late"),
+                "{agent}"
+            );
+        }
+
+        for (agent, kept, status) in [
+            ("agent-q", true, SessionStatus::Working),
+            ("agent-next", false, SessionStatus::Idle),
+        ] {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            state.apply_event(quota_event(EventType::SessionStart, 1));
+            state.apply_event(quota_event(EventType::ShellBusy, 2));
+            state.apply_event(surfaced(agent));
+            let card = &state.sessions["gen-q"];
+            assert_eq!(card.status, status, "{agent}");
+            assert_eq!(card.shell_synthetic_working, kept, "{agent}");
         }
     }
 
