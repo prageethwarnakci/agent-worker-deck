@@ -4629,7 +4629,8 @@ fn current_startup_hydration(
 
 /// The daemon process and the pane ids that startup's saved dispatcher lines
 /// are reconciled against: `complete` is whether every agent the committed
-/// listing named has a pane here (`HydrationListing::is_complete`), `hydrated`
+/// listing named has a pane here under the id its own environment carries
+/// (`HydrationListing::is_complete`), `hydrated`
 /// the panes attached, `listed_on` the process that answered the listing. `None`
 /// when the listing is not complete, since what runs is then not known and
 /// another TUI's live dispatcher would lose its line, and when the process is
@@ -4651,7 +4652,7 @@ fn dispatcher_reconcile_target(
 /// panes the committed listing shows are gone. Nothing is done for a listing
 /// that was dropped or failed, one that is not complete
 /// ([`dispatcher_reconcile_target`]), or when the file could not be read.
-fn reconcile_startup_dispatcher_letters(
+pub(crate) fn reconcile_startup_dispatcher_letters(
     letters: &mut DispatcherLetters,
     listing: StartupListing,
     lines: Option<&crate::orchestrator_names::LinesOnFile>,
@@ -4672,7 +4673,7 @@ fn reconcile_startup_dispatcher_letters(
 
 /// What startup hydration's listing came to ([`commit_startup_hydration`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StartupListing {
+pub(crate) enum StartupListing {
     /// A listing of the event stream's process was committed (an empty one
     /// included: that daemon runs nothing), or there was none to take.
     Committed,
@@ -21651,6 +21652,9 @@ pub fn run_tui(
         // lines of other daemon processes. A pane that did not attach (a failed
         // attach, one cut by the hydration cap, one without a pane id) makes the
         // listing incomplete, and nothing is removed: what runs is not known.
+        // So does a pane given a new local id because its agent's record had
+        // none that could be used: the ids saved by another deck are then not
+        // the ids of the live set.
         // Nothing is done for a listing that was dropped or failed either.
         {
             let (complete, listed_on) = &*listing_said.borrow();

@@ -450,14 +450,13 @@ impl DispatcherLetters {
     }
 
     /// `live` are the panes startup hydration attached to, on the daemon
-    /// process `daemon`: not the daemon's whole listing, since a pane whose
-    /// attach failed or timed out, one cut by the hydration cap and one given a
-    /// new local id are not in it. A line of that process that was in `before`
-    /// and is for a pane not among `live` is removed: its pane was closed while
-    /// no TUI watched, or it is a live one that was not attached, which then
-    /// loses its saved line and may take another letter. A line written after
-    /// `before` was taken, by another TUI, stays, and so do the lines of other
-    /// daemon processes.
+    /// process `daemon`. A line of that process that was in `before` and is for
+    /// a pane not among `live` is removed, so the caller passes only the live
+    /// set of a listing that named every running agent and kept each agent's
+    /// own pane id: a pane that was not attached, or was given a new local id,
+    /// would otherwise lose its saved line and may take another letter. A line
+    /// written after `before` was taken, by another TUI, stays, and so do the
+    /// lines of other daemon processes.
     pub(crate) fn reconcile(&mut self, before: &LinesOnFile, daemon: &str, live: &HashSet<String>) {
         let gone: HashSet<&Entry> = before
             .0
@@ -810,6 +809,27 @@ mod tests {
                 ("2".to_string(), 1, Some("d".to_string()))
             ]
         );
+    }
+
+    /// A write that fails leaves the closed panes waiting to be removed from
+    /// the file, and they are kept to the newest `STORE_CAP`.
+    #[test]
+    fn closed_dispatchers_stay_bounded_when_the_file_cannot_be_written() {
+        let dir = state();
+        let mut dispatchers = dispatchers_at(&dir);
+        dispatchers.seen_on("first", "d");
+        dispatchers.names(&panes(&["first"]));
+        // A directory where the file belongs: it cannot be written over.
+        let file = dir.path().join(DISPATCHER_STORE_DIR).join(STORE_FILE);
+        std::fs::remove_file(&file).expect("the file written first");
+        std::fs::create_dir(&file).expect("a directory in its place");
+        for index in 0..STORE_CAP * 2 {
+            let pane = format!("p{index}");
+            dispatchers.seen_on(&pane, "d");
+            dispatchers.names(&panes(&[&pane]));
+        }
+        assert!(file.is_dir(), "the write did not go through");
+        assert_eq!(dispatchers.gone.len(), STORE_CAP);
     }
 
     /// A pane keeps its letter while it is among the open ones, a lone one

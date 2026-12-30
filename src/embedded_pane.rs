@@ -34,27 +34,34 @@ pub struct HydrationListing {
     /// How many agents the listing named, before the hydration cap and before
     /// any attach failed.
     pub listed: usize,
+    /// How many panes were given a new local id because the agent's record
+    /// carried no usable one (none, an invalid one, or one another pane here
+    /// already held).
+    pub fresh_ids: usize,
     /// The daemon process that answered the listing: unnamed from a daemon or
     /// a controller that names none.
     pub incarnation: Incarnation,
 }
 
 impl HydrationListing {
-    /// Whether every agent the listing named has a pane here: none failed to
-    /// attach, none was cut by the hydration cap and none was left out for
-    /// want of a pane id. Only then do the panes say which agents the daemon
-    /// runs, and an empty listing is the daemon saying it runs none.
+    /// Whether every agent the listing named has a pane here under the id its
+    /// own environment carries: none failed to attach, none was cut by the
+    /// hydration cap, none was left out for want of a pane id and none was
+    /// given a new local id. Only then do the panes' ids say which agents the
+    /// daemon runs, as another deck saved them, and an empty listing is the
+    /// daemon saying it runs none.
     pub fn is_complete(&self) -> bool {
-        self.panes.len() == self.listed
+        self.panes.len() == self.listed && self.fresh_ids == 0
     }
 }
 
 /// Move `next` past a pane id the daemon already uses, so a pane made here
-/// cannot take it. An id at or near `u64::MAX` moves nothing: the counter is
-/// not used up by an id a daemon sent, so a pane started from the form still
-/// gets an id while that agent lives and after a restart hydrates it again.
-/// The pane keeps its id as an ordinary id, and [`next_free_id`] skips an id
-/// a live pane holds, so a later id cannot collide with it.
+/// cannot take it. The counter does not move when `parsed + 1` would reach
+/// `u64::MAX`, that is for the largest and the next-to-largest id only: an id
+/// a few below them (`u64::MAX - 2`, say) still moves it to `u64::MAX - 1`,
+/// which leaves room for one more pane. The pane keeps its id as an ordinary
+/// id, and [`next_free_id`] skips an id a live pane holds, so a later id
+/// cannot collide with it.
 fn bump_next_id_past(next: &mut u64, parsed: u64) {
     match parsed.checked_add(1) {
         Some(after) if after < u64::MAX && parsed >= *next => *next = after,
@@ -2679,9 +2686,11 @@ impl EmbeddedPaneController {
     /// - An agent past the hydration cap: left out.
     ///
     /// The pane id is chosen before the attach. Every valid
-    /// `DOT_AGENT_DECK_PANE_ID` the listing carries is reserved first, so an
-    /// agent without one is not given the number another agent's environment
-    /// holds.
+    /// `DOT_AGENT_DECK_PANE_ID` the listing carries, those of agents past the
+    /// hydration cap included, is reserved first, so an agent without one is
+    /// not given the number another agent's environment holds. A pane given a
+    /// new local id in place of its agent's is counted in
+    /// [`HydrationListing::fresh_ids`].
     ///
     /// Returns one [`HydratedPane`] per successfully attached agent, in
     /// the order returned by the daemon. Callers register each pane id
@@ -2736,6 +2745,21 @@ impl EmbeddedPaneController {
         // itself a signal worth logging.
         let mut records = records;
         let listed = records.len();
+        // The ids the daemon's own records carry in their environment, all
+        // reserved before any record is given an id, and before the listing is
+        // cut to the cap, so a record without one cannot take the number
+        // another record's agent already carries, shown here or not. The
+        // counter moves past each of them too (see `bump_next_id_past`).
+        let mut reserved: HashSet<String> = HashSet::new();
+        for record in &records {
+            if let Some(id) = &record.pane_id_env
+                && agent_pty::is_valid_pane_id_env(id)
+                && reserved.insert(id.clone())
+                && let Ok(parsed) = id.parse::<u64>()
+            {
+                bump_next_id_past(&mut self.next_id.lock().unwrap(), parsed);
+            }
+        }
         if records.len() > HYDRATE_MAX_PANES {
             tracing::debug!(
                 received = records.len(),
@@ -2753,20 +2777,7 @@ impl EmbeddedPaneController {
         // we already allocated this pass) cannot HashMap::insert-overwrite
         // an earlier pane in `wire_stream_pane`.
         let mut used_ids: HashSet<String> = HashSet::new();
-        // The ids the daemon's own records carry in their environment, all
-        // reserved before any record is given an id, so a record without one
-        // cannot take the number a later record's agent already carries. The
-        // counter moves past each of them too (see `bump_next_id_past`).
-        let mut reserved: HashSet<String> = HashSet::new();
-        for record in &records {
-            if let Some(id) = &record.pane_id_env
-                && agent_pty::is_valid_pane_id_env(id)
-                && reserved.insert(id.clone())
-                && let Ok(parsed) = id.parse::<u64>()
-            {
-                bump_next_id_past(&mut self.next_id.lock().unwrap(), parsed);
-            }
-        }
+        let mut fresh_ids = 0usize;
         // PRD #1666 part 2 (G-fix4): each attach is bound to the daemon process
         // that listed the agent, so a daemon restarted in between is not
         // attached under the listed id.
@@ -2797,6 +2808,7 @@ impl EmbeddedPaneController {
                     && !self.panes.lock().unwrap().contains_key(id)
             };
             let taken: HashSet<String> = used_ids.union(&reserved).cloned().collect();
+            let reused = matches!(&record.pane_id_env, Some(id) if reusable(id));
             let pane_id = match record.pane_id_env.clone() {
                 Some(id) if reusable(&id) => Some(id),
                 Some(id) => {
@@ -2809,6 +2821,9 @@ impl EmbeddedPaneController {
                 }
                 None => self.allocate_id(&taken),
             };
+            if !reused && pane_id.is_some() {
+                fresh_ids += 1;
+            }
             let Some(pane_id) = pane_id else {
                 // Not attached: the agent keeps running on the daemon, and the
                 // user is told it is not shown.
@@ -2940,6 +2955,7 @@ impl EmbeddedPaneController {
         Some(HydrationListing {
             panes: hydrated,
             listed,
+            fresh_ids,
             incarnation: incarnation.unwrap_or_default(),
         })
     }
@@ -8428,7 +8444,13 @@ mod tests {
             let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
 
             let listing = controller.hydrate_listing_from_daemon().expect("listed");
-            assert!(listing.is_complete(), "every listed agent attached");
+            assert_eq!(
+                listing.panes.len(),
+                listing.listed,
+                "every listed agent attached"
+            );
+            assert_eq!(listing.fresh_ids, 1, "one pane got a new local id");
+            assert!(!listing.is_complete(), "a pane kept no id of its agent");
             let id_of = |agent: &str| {
                 listing
                     .panes
@@ -8471,6 +8493,78 @@ mod tests {
                 .create_pane(Some("/bin/cat"), None)
                 .expect("a new pane still gets an id while those agents live");
             assert!(!kept.contains(&new_id), "{new_id} is already in use");
+        }
+
+        /// What startup does to the dispatcher lines another deck saved for the
+        /// panes 10, 20 and 30 on the daemon process `d`, once `listing` was
+        /// hydrated: the letters two new dispatchers (panes 8 and 9) are then
+        /// given on that daemon. Letters C and D mean the line of pane 30 was
+        /// removed; D and E mean no line was.
+        fn letters_after_startup_reconcile(listing: &HydrationListing) -> Vec<String> {
+            use crate::daemon_client::Incarnation;
+            use crate::orchestrator_names::DispatcherLetters;
+            let dir = crate::test_temp::tempdir().expect("state dir");
+            let mut saved = DispatcherLetters::persisted_at(dir.path().to_path_buf());
+            let saved_panes = ["10", "20", "30"].map(String::from);
+            for pane in &saved_panes {
+                saved.seen_on(pane, "d");
+            }
+            saved.names(&saved_panes);
+            let mut letters = DispatcherLetters::persisted_at(dir.path().to_path_buf());
+            let lines = letters.lines_on_file();
+            crate::ui::reconcile_startup_dispatcher_letters(
+                &mut letters,
+                crate::ui::StartupListing::Committed,
+                lines.as_ref(),
+                listing.is_complete(),
+                &Incarnation::from(Some("d".to_string())),
+                &listing.panes,
+            );
+            let mut next = DispatcherLetters::persisted_at(dir.path().to_path_buf());
+            for pane in ["8", "9"] {
+                next.seen_on(pane, "d");
+            }
+            next.names(&["8".to_string(), "9".to_string()])
+        }
+
+        /// Scenario: another deck saved dispatcher lines for the panes 10, 20
+        /// and 30, and the daemon now runs agents that carry 10 and 20, so the
+        /// line of pane 30 is stale. When both ids are kept, startup frees the
+        /// letter of pane 30. When one agent has no id and another has an
+        /// invalid one, the panes are given new local ids and startup removes
+        /// no line.
+        #[test]
+        fn pane_hydration_004_startup_removes_no_dispatcher_line_when_a_pane_got_a_new_id() {
+            let runtime = runtime();
+
+            let (_dir, path, registry) = real_daemon(&runtime);
+            spawn_cat(&registry, Some("10"));
+            spawn_cat(&registry, Some("20"));
+            let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
+            let kept = controller.hydrate_listing_from_daemon().expect("listed");
+            assert!(kept.is_complete(), "both agents kept their ids");
+            assert_eq!(
+                letters_after_startup_reconcile(&kept),
+                ["Dispatcher(C)", "Dispatcher(D)"],
+                "the stale line of pane 30 is removed"
+            );
+
+            // The daemon does not record an invalid id, so that agent reaches
+            // the TUI as one without an id, like an agent of an older daemon.
+            let (_dir, path, registry) = real_daemon(&runtime);
+            spawn_cat(&registry, Some("10"));
+            spawn_cat(&registry, None);
+            spawn_cat(&registry, Some("not valid"));
+            let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
+            let fallen = controller.hydrate_listing_from_daemon().expect("listed");
+            assert_eq!(fallen.panes.len(), fallen.listed, "every agent attached");
+            assert_eq!(fallen.fresh_ids, 2);
+            assert!(!fallen.is_complete());
+            assert_eq!(
+                letters_after_startup_reconcile(&fallen),
+                ["Dispatcher(D)", "Dispatcher(E)"],
+                "no saved line is removed"
+            );
         }
 
         /// Scenario: the TUI has no pane id left to give, and the daemon runs
