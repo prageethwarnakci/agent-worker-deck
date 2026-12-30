@@ -3123,7 +3123,7 @@ fn pane_input_018_paneless_history_target_rejects_stream_input() {
                 writable: Writable::HistoryOnly,
             }),
             background: None,
-            background_revision: None,
+            background_revision: None, model: None,
         });
         let mut attached = connect_attach(&server, &agent_id).await;
         let marker = b"PANELESS-HISTORY-INPUT-LEAKED";
@@ -3188,6 +3188,7 @@ fn stream_write_revalidates_liveness_after_writer_lock() {
             }),
             background: None,
             background_revision: None,
+            model: None,
         };
         {
             let mut state = server.state.write().await;
@@ -3255,6 +3256,7 @@ async fn pane_input_005_stream_rejects_key_and_paste_after_live_transition_inner
         live_target: Some(live_target),
         background: None,
         background_revision: None,
+        model: None,
     };
     {
         let mut state = server.state.write().await;
@@ -3362,7 +3364,7 @@ fn pane_input_014_stream_liveness_race_returns_typed_rejection() {
                     writable,
                 }),
                 background: None,
-                background_revision: None,
+                background_revision: None, model: None,
             };
             {
                 let mut state = server.state.write().await;

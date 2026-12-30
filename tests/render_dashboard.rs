@@ -1980,6 +1980,7 @@ fn delivery_notice_card(notice: &str, width: u16) -> String {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     });
     let session = state.sessions.get("sess-card-stats").unwrap();
     let buffer = render_card_to_buffer(
@@ -2118,6 +2119,7 @@ fn status_009_card_labels_deck_subject_without_replacing_user_prompt() {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     });
     let session = state.sessions.get("sess-card-stats").unwrap();
     let buffer = render_card_to_buffer(
@@ -2325,6 +2327,7 @@ fn live_016_reconnected_card_reads_how_long_the_agent_has_been_quiet() {
             background: None,
             background_revision: None,
             input_held: None,
+            model: None,
         };
         let mut state = AppState::default();
         state.register_pane("pane-reconnect".to_string());
@@ -3157,6 +3160,7 @@ fn stats_001_narrow_bar_keeps_tools_total_and_omits_agent_breakdown() {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
     }
 
@@ -4280,6 +4284,7 @@ fn pane_010_untagged_event_keeps_one_card_on_the_pane() {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     });
 
     // The card list the dashboard would build for this pane.
@@ -4354,6 +4359,7 @@ fn filled_session() -> SessionState {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
     }
     for (name, detail) in [
@@ -4378,6 +4384,7 @@ fn filled_session() -> SessionState {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
     }
     SessionState {
@@ -4765,6 +4772,7 @@ fn pane_011_multibyte_session_id_renders_the_whole_deck() {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     });
     let poisoned = state
         .sessions
@@ -4905,6 +4913,7 @@ fn pane_012_hostile_display_name_cannot_corrupt_the_card() {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         state
             .sessions
@@ -5281,6 +5290,7 @@ fn pane_014_hostile_tool_text_cannot_corrupt_the_card() {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
         state
             .sessions
@@ -6022,7 +6032,7 @@ fn status_011_live_subscriber_updates_the_rendered_inbox_card() {
                 agent_id: Some("agent-card-stats".into()), agent_version: None,
                 schema_version: None, live_target: None,
                 background: None,
-                background_revision: None,
+                background_revision: None, model: None,
             };
             send.send(vec![notice, BroadcastMsg::Event(event)]).unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {

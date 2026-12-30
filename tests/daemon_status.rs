@@ -151,6 +151,7 @@ fn thinking_event(pane_id: &str, agent_id: &str, user_prompt: Option<&str>) -> A
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 

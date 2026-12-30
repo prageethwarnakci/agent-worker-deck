@@ -66,6 +66,7 @@ fn state_with(items: &[InboxAttentionItem]) -> AppState {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     });
     let summary: dot_agent_deck::inbox_hub::InboxSummary =
         serde_json::from_value(serde_json::json!({

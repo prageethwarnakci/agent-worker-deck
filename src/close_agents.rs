@@ -2167,6 +2167,7 @@ mod tests {
                     live_target: None,
                     background: None,
                     background_revision: None,
+                    model: None,
                 });
             assert_eq!(
                 self.state.read().await.pane_status_of(pane),
@@ -2488,6 +2489,7 @@ mod tests {
                     live_target: None,
                     background: None,
                     background_revision: None,
+                    model: None,
                 });
             })
         };

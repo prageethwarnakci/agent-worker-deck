@@ -1188,6 +1188,7 @@ pub(crate) fn report_event(session: &SessionState) -> AgentEvent {
         // Issue #1678: no aggregate, so a client keeps the card's held one.
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 

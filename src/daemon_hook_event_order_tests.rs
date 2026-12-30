@@ -459,6 +459,7 @@ fn held_question(session: &str, pane: &str, token: &str) -> String {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     let question = crate::question::claude_permission_request(
         "q-ordered".to_string(),

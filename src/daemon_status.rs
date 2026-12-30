@@ -305,6 +305,7 @@ mod tests {
             background: None,
             background_revision: None,
             input_held: None,
+            model: None,
         }
     }
 

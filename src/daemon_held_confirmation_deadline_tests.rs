@@ -33,6 +33,7 @@ fn question_event(agent_id: &str) -> AgentEvent {
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     let question = crate::question::claude_permission_request(
         QUESTION.to_string(),

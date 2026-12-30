@@ -1840,7 +1840,7 @@ fn restore_022_legacy_mode_snapshot_becomes_dashboard_card() {
 
     deck.wait_until_grid("legacy pane is shown on a dashboard card", |grid| {
         grid.lines()
-            .any(|line| line.contains("No agent · old-pane"))
+            .any(|line| line.contains("· old-pane") && line.contains("No agent"))
             && grid
                 .lines()
                 .next()
@@ -1920,7 +1920,7 @@ fn restore_023_legacy_mode_daemon_agent_becomes_dashboard_card() {
 
     deck.wait_until_grid("legacy daemon agent is shown on a dashboard card", |grid| {
         grid.lines()
-            .any(|line| line.contains("No agent · old-agent"))
+            .any(|line| line.contains("· old-agent") && line.contains("No agent"))
             && grid
                 .lines()
                 .next()
@@ -2038,7 +2038,7 @@ fn restore_024_tokenless_orchestration_agent_becomes_dashboard_card() {
         "token-less orchestration agent is a dashboard card",
         |grid| {
             grid.lines()
-                .any(|line| line.contains("No agent · old-orchestrator"))
+                .any(|line| line.contains("· old-orchestrator") && line.contains("No agent"))
                 && grid
                     .lines()
                     .next()

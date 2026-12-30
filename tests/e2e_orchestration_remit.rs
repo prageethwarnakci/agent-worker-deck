@@ -464,6 +464,7 @@ fn inject_compacting(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     let line = serde_json::to_string(&event).expect("serialize synthetic Compacting AgentEvent");
     common::write_hook_line(deck.hook_socket_path(), &line)
@@ -570,6 +571,7 @@ fn prime_active_tool(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     let line = serde_json::to_string(&event).expect("serialize synthetic ToolStart AgentEvent");
     common::write_hook_line(deck.hook_socket_path(), &line)
@@ -629,6 +631,7 @@ fn inject_clear_session_start(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     let line = serde_json::to_string(&event)
         .expect("serialize synthetic clear-originated SessionStart AgentEvent");
@@ -1522,6 +1525,7 @@ fn synthetic_event(
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 
@@ -1780,6 +1784,7 @@ fn assert_attached_tab_rearms_from_own_context(live_surface: bool) -> RearmedRun
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     };
     common::write_hook_line(
         &daemon.hook_socket,

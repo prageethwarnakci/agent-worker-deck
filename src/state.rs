@@ -1064,6 +1064,11 @@ pub struct SessionSnapshot {
     /// skew and refuses to relativise anything beyond it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_ms: Option<i64>,
+    /// Issue #12: the model the agent last reported, already cleaned and cut
+    /// ([`clean_model`]). Additive optional, the `blocked` precedent: no
+    /// `PROTOCOL_VERSION` bump.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// Issue #714: why the session is [`SessionStatus::Blocked`] — which limit,
     /// since when, until when (if the provider said), and the agent's own
     /// scrubbed message for display. `Some` only while
@@ -1649,6 +1654,7 @@ impl SessionState {
             last_activity_ms: Some(self.last_activity.timestamp_millis()),
             output_set_status: self.output_set_status,
             startup_question: self.at_startup_question(self.agent_id.as_deref()),
+            model: self.model(),
             blocked: self.blocked.clone(),
             subagent_wait: self.subagent_wait.clone(),
             // A pane property: `AppState::live_session_for` fills it.
@@ -1683,6 +1689,15 @@ impl SessionState {
     /// fixtures construct the struct by exhaustive literal.
     pub fn live_target(&self) -> Option<LiveTarget> {
         self.recent_events.iter().rev().find_map(|e| e.live_target)
+    }
+
+    /// Issue #12: the model the card's badge names, or `None` when no event has
+    /// reported one. Kept in the journal as [`Self::live_target`] is.
+    pub fn model(&self) -> Option<String> {
+        self.recent_events
+            .iter()
+            .rev()
+            .find_map(|e| e.model.clone())
     }
 
     /// PRD #1666 §2.8: what this card shows of its agent's inbox, from the
@@ -7891,7 +7906,20 @@ fn live_target_carrier_event(
         live_target,
         background: None,
         background_revision: None,
+        model: session.model(),
     }
+}
+
+/// Issue #12: the most characters of a model name a card keeps.
+const MAX_MODEL_CHARS: usize = 40;
+
+/// Issue #12: a reported model name as a card keeps it: control, bidi and
+/// invisible format characters stripped, trimmed, at most
+/// [`MAX_MODEL_CHARS`]. `None` when nothing is left.
+fn clean_model(raw: &str) -> Option<String> {
+    let model = crate::untrusted_text::label_line(raw.trim(), MAX_MODEL_CHARS);
+    let model = model.trim();
+    (!model.is_empty()).then(|| model.to_string())
 }
 
 /// The kept-card half of [`AppState::seed_hydrated_session`]: a card that
@@ -8068,6 +8096,18 @@ fn overlay_snapshot_fields(session: &mut SessionState, snap: &SessionSnapshot) {
     if let Some(live_target) = snap.live_target {
         push_live_target_carrier(session, live_target);
     }
+    // Issue #12: likewise the model, cleaned again as wire text.
+    if let Some(model) = snap.model.as_deref().and_then(clean_model)
+        && session.model().as_ref() != Some(&model)
+    {
+        let mut carrier = live_target_carrier_event(session, session.live_target());
+        carrier.model = Some(model);
+        if let Some((background, revision)) = held_background(session) {
+            carrier.background = background;
+            carrier.background_revision = Some(revision);
+        }
+        push_journal_carrier(session, carrier);
+    }
     // PRD #1666 §2.8: the notice explaining an Error comes back the way it first
     // arrived — as the deck's report event in the journal, which is where
     // `SessionState::delivery_notice` reads it. Wire text, so it is bounded and
@@ -8125,6 +8165,7 @@ fn push_status_reason_carrier(session: &mut SessionState, event_type: EventType,
         live_target: None,
         background: held.and_then(|(background, _)| background),
         background_revision: held.map(|(_, revision)| revision),
+        model: None,
     });
     while session.recent_events.len() > MAX_RECENT_EVENTS {
         pop_oldest_event(&mut session.recent_events);
@@ -8175,6 +8216,7 @@ fn push_delivery_notice_carrier(session: &mut SessionState, notice: String) {
         live_target: None,
         background: held.and_then(|(background, _)| background),
         background_revision: held.map(|(_, revision)| revision),
+        model: None,
     });
     while session.recent_events.len() > MAX_RECENT_EVENTS {
         pop_oldest_event(&mut session.recent_events);
@@ -8386,6 +8428,7 @@ pub(crate) fn set_card_restore_warning(session: &mut SessionState, warning: Opti
         live_target: None,
         background: held.and_then(|(background, _)| background),
         background_revision: held.map(|(_, revision)| revision),
+        model: None,
     });
     while session.recent_events.len() > MAX_RECENT_EVENTS {
         pop_oldest_event(&mut session.recent_events);
@@ -8476,6 +8519,7 @@ fn set_card_inbox(session: &mut SessionState, inbox: crate::inbox_display::CardI
         live_target: None,
         background: held.and_then(|(background, _)| background),
         background_revision: held.map(|(_, revision)| revision),
+        model: None,
     });
     while session.recent_events.len() > MAX_RECENT_EVENTS {
         pop_oldest_event(&mut session.recent_events);
@@ -9785,6 +9829,7 @@ impl AppState {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
     }
 
@@ -13891,6 +13936,7 @@ impl AppState {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             });
         }
         events
@@ -13937,6 +13983,7 @@ impl AppState {
                         live_target: None,
                         background: None,
                         background_revision: None,
+                        model: None,
                     },
                 }
             })
@@ -17520,6 +17567,15 @@ impl AppState {
                 .find_map(|e| e.live_target);
         }
 
+        // Issue #12: the model is producer text, cleaned here, where it enters.
+        // A later one replaces; an event without one (a blank one included)
+        // carries the card's forward.
+        event.model = event
+            .model
+            .take()
+            .and_then(|model| clean_model(&model))
+            .or_else(|| session.model());
+
         // Qodo, PR #1559: an outside card's journal is counted against
         // `MAX_UNPROVEN_JOURNAL_BYTES` as it changes.
         let mut journal_entry = if unproven {
@@ -18239,6 +18295,7 @@ impl AppState {
         // once the declaring event ages out of the bounded journal, as the
         // owner's path keeps it (PRD #20 blocker-2).
         event.live_target = session.live_target();
+        event.model = session.model();
         note_reporting_agent(session, &event);
         session.recent_events.push_back(event);
         while session.recent_events.len() > MAX_RECENT_EVENTS {
@@ -19051,6 +19108,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }
         }
 
@@ -19125,6 +19183,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -19335,6 +19394,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }
         }
 
@@ -19357,6 +19417,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         });
 
         // Even a report naming a DIFFERENT (stale) generation with a fresher
@@ -19843,6 +19904,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }
         }
         let registry = Arc::new(AgentPtyRegistry::new());
@@ -19909,6 +19971,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }
         }
         // The pending window: the owner read finds no published agent.
@@ -19984,6 +20047,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         let dealt_with = || {
             registry
@@ -20161,6 +20225,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }
         }
         let registry = Arc::new(AgentPtyRegistry::new());
@@ -20900,6 +20965,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         let clear = |pane: &str, agent_type: AgentType| {
             let mut e = event(pane, EventType::SessionStart, agent_type);
@@ -21818,6 +21884,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -21945,6 +22012,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         let mut state = AppState::default();
         state.register_pane("orchestrator".to_string());
@@ -21983,6 +22051,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         };
         let mut state = AppState::default();
         let before = std::time::Instant::now();
@@ -22031,6 +22100,7 @@ mod tests {
                 live_target: None,
                 background: None,
                 background_revision: None,
+                model: None,
             }
         }
 
@@ -23589,6 +23659,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -25592,6 +25663,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -26493,6 +26565,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -28502,6 +28575,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -29769,6 +29843,7 @@ mod tests {
             background: None,
             background_revision: None,
             input_held: None,
+            model: None,
         };
         let wire = serde_json::to_value(&snap).unwrap();
         assert_eq!(
@@ -29844,6 +29919,7 @@ mod tests {
             background: None,
             background_revision: None,
             input_held: None,
+            model: None,
         };
         let hydrated = |resets_at_ms| {
             let mut state = AppState::default();
@@ -31252,6 +31328,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 
@@ -31278,6 +31355,7 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 

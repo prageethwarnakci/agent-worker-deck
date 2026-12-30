@@ -83,6 +83,7 @@ fn realistic_thinking_event(pane_id: &str, agent_id: &str, cwd: &str, n: usize) 
         live_target: None,
         background: None,
         background_revision: None,
+        model: None,
     }
 }
 

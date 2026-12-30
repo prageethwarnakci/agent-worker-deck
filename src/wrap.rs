@@ -431,6 +431,7 @@ impl Emitter {
             live_target: Some(self.live_target),
             background: None,
             background_revision: None,
+            model: None,
         }
     }
 }
