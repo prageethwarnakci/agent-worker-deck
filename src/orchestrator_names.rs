@@ -613,6 +613,10 @@ impl DispatcherLetters {
         entries.extend(mine);
         if stored.as_ref() == Some(&entries) || store.write(&entries) {
             self.gone.clear();
+        } else {
+            // The write failed: keep the newest, as without a file.
+            let excess = self.gone.len().saturating_sub(STORE_CAP);
+            self.gone.drain(..excess);
         }
     }
 }
