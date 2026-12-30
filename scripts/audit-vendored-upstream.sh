@@ -18,6 +18,8 @@
 #
 # Usage: scripts/audit-vendored-upstream.sh [cargo-audit options...]
 # The options go to `cargo audit` as they are, e.g. `--db <dir> --no-fetch`.
+# The script runs from the repository root, so a relative path in an option
+# (such as `--db`) is read from the root, not from where you started it.
 
 set -euo pipefail
 

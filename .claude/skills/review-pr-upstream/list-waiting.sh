@@ -30,7 +30,7 @@
 # owner type was read as User, there are no teams and no note, and the run, unless
 # it fails with ERROR=true, prints REPO, ME, the JSON lines, WAITING_COUNT and
 # SUCCESS=true and nothing else, except that a truncated search also prints
-# TRUNCATED=true and a MESSAGE= (before WAITING_COUNT). On any failed read,
+# TRUNCATED=true and a MESSAGE= (before the JSON lines). On any failed read,
 # including a repository that does not exist or cannot be seen, ERROR=true plus
 # a MESSAGE=, no WAITING_COUNT and no SUCCESS, exit 0 — never a bare non-zero a
 # caller has to interpret.
