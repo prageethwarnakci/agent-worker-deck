@@ -382,7 +382,7 @@ What stands in its place for a remote deck is ssh's own authentication, and #741
 
 The app shells out to the system `ssh` and owns a long-lived `ssh -N -L` child per remote deck. Two alternatives were costed first, and both are worth recording because the next person to ask will otherwise re-run the measurement.
 
-**An in-process SSH client (`russh`) was measured out, and the deciding half is `cargo audit`.** `security` is an **expected** check on this repository. This tree now carries one audit ignore, `RUSTSEC-2026-0724` (zbus, reached only through `tauri-plugin-notification`), in `.cargo/audit.toml` with its reason there. Remove it when the notification plugin moves to zbus 6.9 or later, and before desktop builds are turned on. The table below is the measurement from when the tree had no ignore.
+**An in-process SSH client (`russh`) was measured out, and the deciding half is `cargo audit`.** `security` is an **expected** check on this repository. This tree carries no audit ignore, and the table below is that measurement.
 
 | variant | packages | new to this repo | `cargo audit` | `cargo check` |
 | --- | --- | --- | --- | --- |
