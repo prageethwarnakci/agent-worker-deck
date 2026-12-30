@@ -14060,6 +14060,10 @@ fn send_config_gen_prompt(
     tab_manager: &mut TabManager,
 ) {
     let pane_id = card.pane_id.as_str();
+    // Issue #10: checked again on confirm, against the frame drawn last.
+    if refuse_off_screen_agent(ui, pane_id) {
+        return;
+    }
     // PRD #1666 S5: the request is a message in the agent's inbox, not text
     // typed into its pane; the agent takes it the way it takes any other.
     // PRD #1666 part 2 (G-fix6): asked of the daemon process the selected card
@@ -14774,6 +14778,9 @@ fn dispatch_action(
                 && let Some(session) = snapshot.sessions.get(sid)
                 && let Some(card) = session.bound_pane()
             {
+                if refuse_off_screen_agent(ui, &card.pane_id) {
+                    return Flow::Continue;
+                }
                 ui.config_gen_target = Some(card);
                 ui.config_gen_agent = session.agent_id.clone();
                 ui.config_gen_exists = snapshot.project_config_exists(session);
@@ -15703,9 +15710,13 @@ fn dispatch_action(
         }
         Action::HideInterruptedWork => interrupted_work_view::hide_footer(ui),
         Action::SendSavedTask => {
-            let agent = selected_id
-                .and_then(|sid| snapshot.sessions.get(sid))
-                .and_then(|session| session.agent_id.clone());
+            let session = selected_id.and_then(|sid| snapshot.sessions.get(sid));
+            if let Some(session) = session
+                && refuse_off_screen_agent(ui, session.pane_id.as_deref().unwrap_or_default())
+            {
+                return Flow::Continue;
+            }
+            let agent = session.and_then(|session| session.agent_id.clone());
             interrupted_work_view::send_saved_task(ui, agent.as_deref());
         }
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
@@ -26894,9 +26905,10 @@ struct DrawnPanes {
     copy_mode_gone: bool,
 }
 
-/// Issue #10: with no sidebar drawn, approve, deny and close act on the agent
-/// on screen. Returns `true`, and says so on the status line, when `pane_id` is
-/// not that agent's.
+/// Issue #10: with no sidebar drawn, approve, deny, close, send saved task and
+/// generate config act only when the selected agent is the one on screen.
+/// Returns `true`, and says so on the status line, when `pane_id` is not on
+/// screen.
 fn refuse_off_screen_agent(ui: &mut UiState, pane_id: &str) -> bool {
     if ui.sidebar_drawn || ui.drawn_pane_rects.iter().any(|(id, _)| id == pane_id) {
         return false;
@@ -48534,8 +48546,13 @@ mod tests {
         /// Select card `card`, draw a frame, then press `code` in command mode.
         fn press(&mut self, card: usize, code: KeyCode, modifiers: KeyModifiers) {
             self.ui.mode = UiMode::Normal;
-            self.ui.status_message = None;
             self.ui.selected_index = Some(card);
+            self.draw_and_press(code, modifiers);
+        }
+
+        /// Draw a frame, then press `code` in whatever mode the deck is in.
+        fn draw_and_press(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+            self.ui.status_message = None;
             let filtered = filter_sessions(&self.snapshot, &self.ui);
             let tab_view = ActiveTabView::Dashboard {
                 exclude_pane_ids: vec![],
@@ -48656,6 +48673,132 @@ mod tests {
         let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
         deck.press(1, KeyCode::Char('w'), KeyModifiers::CONTROL);
         assert_eq!(deck.ui.mode, UiMode::CloseConfirm);
+    }
+
+    /// Give `deck` an attached daemon's list that holds a saved task for agent
+    /// `held`, so `T` is bound. Requests are recorded, not sent.
+    fn hold_saved_task(deck: &mut TwoAgentDeck, held: &str) {
+        use crate::interrupted_work::{
+            AutoRestoreOutcome, AutoRestoreOutcomeKind, AutoRestorePhase, AutoRestoreStatus,
+            InterruptedList,
+        };
+        let list = InterruptedList {
+            auto_restore: Some(AutoRestoreStatus {
+                process: "daemon".into(),
+                phase: AutoRestorePhase::Settled,
+                claimed: Vec::new(),
+                outcomes: vec![AutoRestoreOutcome {
+                    attempt: "attempt".into(),
+                    name: None,
+                    outcome: AutoRestoreOutcomeKind::StartedOver,
+                    reason: None,
+                    message: None,
+                    successor_agent: Some(held.into()),
+                    saved_task_held: true,
+                }],
+                starting: Vec::new(),
+                held: None,
+                reason: None,
+                decided_runs: None,
+                dismissed: false,
+            }),
+            ..InterruptedList::default()
+        };
+        let incarnation = crate::daemon_client::Incarnation::from(Some("daemon".to_string()));
+        interrupted_work_view::seam_record(&mut deck.ui);
+        interrupted_work_view::sync(&mut deck.ui, &incarnation);
+        let answer = interrupted_work_view::seam_answer(
+            &deck.ui,
+            Some(0),
+            &InterruptedSeamStep::Listed(list),
+        )
+        .expect("the list was asked for");
+        interrupted_work_view::apply(&mut deck.ui, answer);
+    }
+
+    /// Scenario: With a saved task held, and the sidebar hidden, then the pane
+    /// zoomed, press `T` with the other agent's card selected and see the status
+    /// line say the selected agent is not on screen; press it with the card on
+    /// screen selected, or with the sidebar drawn, and the selected card is
+    /// looked up for its saved task.
+    #[spec("dashboard/selection/025")]
+    #[test]
+    fn selection_025_saved_task_without_a_sidebar_acts_on_the_agent_on_screen() {
+        use crate::interrupted_work::SAVED_TASK_SELECT;
+        // The held task belongs to neither card, so a press that goes through
+        // answers on the status line and contacts no daemon.
+        for (stage, zoomed) in NO_SIDEBAR_VIEWS {
+            let mut deck = TwoAgentDeck::new(stage, zoomed);
+            hold_saved_task(&mut deck, "held");
+            deck.press(1, KeyCode::Char('T'), KeyModifiers::SHIFT);
+            assert_eq!(
+                deck.status(),
+                Some("The selected agent is not on screen."),
+                "zoomed={zoomed}"
+            );
+
+            deck.press(0, KeyCode::Char('T'), KeyModifiers::SHIFT);
+            assert_eq!(deck.status(), Some(SAVED_TASK_SELECT), "zoomed={zoomed}");
+        }
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        hold_saved_task(&mut deck, "held");
+        deck.press(1, KeyCode::Char('T'), KeyModifiers::SHIFT);
+        assert_eq!(deck.status(), Some(SAVED_TASK_SELECT));
+    }
+
+    /// Scenario: With the sidebar hidden, then the pane zoomed, press `g` with
+    /// the other agent's card selected and see that no dialog opens; open it for
+    /// the card on screen, move the other agent on screen, and confirm with
+    /// Enter or `[Yes]`: the status line says the selected agent is not on
+    /// screen and nothing is sent.
+    #[spec("dashboard/selection/026")]
+    #[test]
+    fn selection_026_generate_config_without_a_sidebar_acts_on_the_agent_on_screen() {
+        const REFUSED: &str = "The selected agent is not on screen.";
+        for (stage, zoomed) in NO_SIDEBAR_VIEWS {
+            let mut deck = TwoAgentDeck::new(stage, zoomed);
+            deck.press(1, KeyCode::Char('g'), KeyModifiers::NONE);
+            assert_eq!(deck.ui.mode, UiMode::Normal, "zoomed={zoomed}");
+            assert_eq!(deck.status(), Some(REFUSED));
+
+            deck.press(0, KeyCode::Char('g'), KeyModifiers::NONE);
+            assert_eq!(deck.ui.mode, UiMode::ConfigGenPrompt, "zoomed={zoomed}");
+            deck.ctrl.focus_pane("p1").expect("focus the other pane");
+            deck.draw_and_press(KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(deck.status(), Some(REFUSED), "Enter, zoomed={zoomed}");
+            assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+
+            deck.ctrl.focus_pane("p0").expect("focus the first pane");
+            deck.press(0, KeyCode::Char('g'), KeyModifiers::NONE);
+            deck.ctrl.focus_pane("p1").expect("focus the other pane");
+            // A key the dialog ignores, to draw the frame the click lands on.
+            deck.draw_and_press(KeyCode::Char('x'), KeyModifiers::NONE);
+            let first_card = String::from("s0");
+            dispatch_action(
+                Action::ConfigGenConfirm,
+                &mut deck.ui,
+                &*deck.ctrl,
+                &deck.state,
+                &mut deck.tab_manager,
+                &deck.snapshot,
+                &[],
+                Some(&first_card),
+                TwoAgentDeck::AREA,
+            );
+            assert_eq!(deck.status(), Some(REFUSED), "[Yes], zoomed={zoomed}");
+            assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+        }
+        // With the sidebar drawn, the dialog opens for the highlighted card.
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        deck.press(1, KeyCode::Char('g'), KeyModifiers::NONE);
+        assert_eq!(deck.ui.mode, UiMode::ConfigGenPrompt);
+        assert_eq!(
+            deck.ui
+                .config_gen_target
+                .as_ref()
+                .map(|card| &*card.pane_id),
+            Some("p1")
+        );
     }
 
     pub(super) fn make_session(status: SessionStatus) -> SessionState {

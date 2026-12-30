@@ -3644,25 +3644,39 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the status-message wording.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/selection/022 — With no sidebar drawn (hidden stage or zoom), `y` in command mode acts on the agent on screen (issue #10).
+##### dashboard/selection/022 — With no sidebar drawn (hidden stage or zoom), `y` in command mode acts only when the selected agent is the one on screen (issue #10).
 - **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
 - **Asserts:** with the sidebar hidden, then zoomed, `y` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `y` and Enter to that agent and reports `Permission approved.`. With the sidebar drawn, `y` acts on the highlighted card.
 - **Does not assert:** orchestration tabs; the live binary.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/selection/023 — With no sidebar drawn (hidden stage or zoom), `n` in command mode acts on the agent on screen (issue #10).
+##### dashboard/selection/023 — With no sidebar drawn (hidden stage or zoom), `n` in command mode acts only when the selected agent is the one on screen (issue #10).
 - **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
 - **Asserts:** with the sidebar hidden, then zoomed, `n` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `n` and Enter to that agent and reports `Permission denied.`. With the sidebar drawn, `n` acts on the highlighted card.
 - **Does not assert:** orchestration tabs; the live binary.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/selection/024 — With no sidebar drawn (hidden stage or zoom), `Ctrl+W` in command mode acts on the agent on screen (issue #10).
+##### dashboard/selection/024 — With no sidebar drawn (hidden stage or zoom), `Ctrl+W` in command mode acts only when the selected agent is the one on screen (issue #10).
 - **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none (two synthetic cards, one pane focused).
 - **Asserts:** with the sidebar hidden, then zoomed, `Ctrl+W` with the other card selected stays in command mode and reports `The selected agent is not on screen.`; with the card on screen selected it opens the close confirmation. With the sidebar drawn, `Ctrl+W` opens the confirmation for the highlighted card.
 - **Does not assert:** the confirmed close itself; orchestration tabs; the live binary.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/selection/025 — With no sidebar drawn (hidden stage or zoom), `T` in command mode acts only when the selected agent is the one on screen (issue #10).
+- **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes, with the interrupted work list handed in; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none (two synthetic cards, one pane focused, a saved task held for an agent that is neither).
+- **Asserts:** with the sidebar hidden, then zoomed, `T` with the other card selected reports `The selected agent is not on screen.`; with the card on screen selected, and with the sidebar drawn and the highlighted card selected, the press goes on to look up that card's saved task.
+- **Does not assert:** the send itself; orchestration tabs; the live binary.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/selection/026 — With no sidebar drawn (hidden stage or zoom), `g` in command mode and its confirmation act only when the selected agent is the one on screen (issue #10).
+- **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none (two synthetic cards, one pane focused).
+- **Asserts:** with the sidebar hidden, then zoomed, `g` with the other card selected opens no dialog and reports `The selected agent is not on screen.`; with the dialog opened for the card on screen and the other pane then on screen, Enter and `[Yes]` report the same and write neither pane anything. With the sidebar drawn, `g` opens the dialog for the highlighted card.
+- **Does not assert:** the request the daemon receives; orchestration tabs; the live binary.
 - **Platform coverage:** mac+linux+windows.
 
 #### dashboard/filter
