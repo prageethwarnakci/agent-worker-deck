@@ -89,7 +89,7 @@ Opens the dashboard against the user's REAL state — useful only as the develop
 
 ## Test
 
-Gate before commit with `cargo xtask affected-checks` (without `--run`), which prints the gates and tests a change needs; the tests themselves run in CI, not on this machine ([CLAUDE.md](../../../CLAUDE.md) rules 2 and 5). For a code change CI runs `cargo nextest run --workspace --exclude dot-agent-deck-desktop`, so the `xtask/*` members' tests are covered too. That tier covers the daemon protocol, PTY orchestration, delegate dispatch and F12 reattach paths, so most PRs that touch internals are verified by it, not by the driver. The driver is for the TUI/CLI surface and the screenshot artifact.
+Gate before commit with `cargo fmt --check`, the clippy command in [CLAUDE.md](../../../CLAUDE.md) rule 2 and `cargo xtask linkage-check`. `cargo xtask affected-checks` (without `--run`) only prints which gates and tests a change needs; the tests themselves run in CI, not on this machine (rule 5). For a code change CI runs `cargo nextest run --workspace --exclude dot-agent-deck-desktop`, so the `xtask/*` members' tests are covered too. That tier covers the daemon protocol, PTY orchestration, delegate dispatch and F12 reattach paths, so most PRs that touch internals are verified by it, not by the driver. The driver is for the TUI/CLI surface and the screenshot artifact.
 
 ## Gotchas
 

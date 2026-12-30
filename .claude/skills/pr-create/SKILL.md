@@ -10,7 +10,7 @@ Owns one arc: **committed work on a branch → a PR that is green, reviewed, and
 
 Out of scope on purpose:
 
-- **Merging.** Nothing here merges or arms auto-merge; it hands off. A dispatched unit never merges its own PR (the owner's decision of 2026-12-29; the one exception is a `/pr-review-queue` unit merging on the user's say-so typed in its own pane, and that merge goes through `merge-pr` step 1 as well), and agents never arm auto-merge ([CLAUDE.md rule 8](../../../CLAUDE.md)). A PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by the interactive session, or by a person, once rule 32 holds.
+- **Merging.** Nothing here merges or arms auto-merge; it hands off. A dispatched unit never merges its own PR (the owner's decision of 2026-12-29; the one exception is a `/pr-review-queue` unit merging on the user's say-so typed in its own pane, and that merge goes through `/merge-pr` as well, its watch of `main`'s run included), and agents never arm auto-merge ([CLAUDE.md rule 8](../../../CLAUDE.md)). A PR is merged through [`merge-pr`](../merge-pr/SKILL.md) by the interactive session, or by a person, once rule 32 holds.
 - **Closing the issue.** `Closes #<n>` in the PR body does it on merge.
 - **Implementation.** If a finding needs a code change, make it; if it needs a decision you cannot make, say so on the thread.
 
@@ -47,7 +47,7 @@ For each problem you leave out under an exception, name it, its issue and which 
 
 ## 2. Open it
 
-`gh pr create`, with a body that says what changed and why, how it was verified (name the tests), and `Closes #<n>` — or `Refs #<n>` for a PR that ships only part of a PRD, which leaves the PRD open (the orchestrator template's step 5 in `.dot-agent-deck.toml` has the rule).
+`gh pr create --repo prageethwarnakci/agent-worker-deck`, with a body that says what changed and why, how it was verified (name the tests), and `Closes #<n>` — or `Refs #<n>` for a PR that ships only part of a PRD, which leaves the PRD open (the orchestrator template's step 5 in `.dot-agent-deck.toml` has the rule).
 
 **Then put the screenshots from step 1 in the body**, now that the PR has a number:
 
@@ -113,10 +113,7 @@ A finding counts as **answered** when one of these holds, and nothing else count
 
 For each one: fix it, or reply saying why not. A finding with a thread is answered in its thread; **a summary item without one — Qodo's informational tier — is answered in one PR comment** (`gh pr comment <n> --repo prageethwarnakci/agent-worker-deck --body-file <file>`) that quotes each item's title and says what you did about it. Then **resolve the thread.**
 
-Resolving is not bookkeeping — it is half the job, and skipping it blocks the merge twice over:
-
-- `required_review_thread_resolution` is on, so an unresolved thread blocks the **merge button**;
-- an unresolved thread is also a finding left unanswered,, which the session reads as a finding not yet fixed, so the merge waits.
+Resolving is not bookkeeping — it is half the job. `main` has no ruleset here, so GitHub does not stop the merge, but an unresolved thread is a finding left unanswered, which the session reads as a finding not yet fixed, so the merge waits (CLAUDE.md rule 8).
 
 [`governance.md`](../../../docs/develop/governance.md#the-evidence-behind-claudemd-rule-8) has the PRs that sat on an unresolved thread.
 
@@ -146,7 +143,7 @@ Push fixes **before** requesting review (step 2). Greptile does not re-review �
 
 Run [`merge-pr`](../merge-pr/SKILL.md#the-issues-filed-from-this-work)'s check of the issues filed from this work, and finish what it sends back. Then report and stop: PR URL, check status, what you left out and which exception applies to each ("Fix what you found in this PR", above), each finding and what you did about it (with `unanswered-findings.sh`'s final `UNANSWERED_COUNT=` and the unresolved-thread count, both taken after the last `wait-reviews.sh`), each red you met and whether it was fixed or quarantined, and whether an automated review was obtained at all.
 
-A dispatched unit stops at the PR and reports its number, head SHA and CI state: it does not merge, with the one exception "Out of scope" names (a `/pr-review-queue` unit on the user's say-so typed in its own pane, through `merge-pr` step 1). The interactive session takes the PR through [`/merge-pr`](../merge-pr/SKILL.md) once CLAUDE.md rule 32's conditions hold, never by arming auto-merge ("Out of scope", above). When the session delegates the `reviewer` and `auditor` passes for this PR, including a pull request the orchestrator opened itself, its task asks each pass to report the path of its findings file, the full head SHA it covered, its verdict and the SHA-256 of the file, which is what `merge-pr` step 1 checks before it merges.
+A dispatched unit stops at the PR and reports its number, head SHA and CI state: it does not merge, with the one exception "Out of scope" names (a `/pr-review-queue` unit on the user's say-so typed in its own pane, through `/merge-pr`, its watch of `main`'s run included). The interactive session takes the PR through [`/merge-pr`](../merge-pr/SKILL.md) once CLAUDE.md rule 32's conditions hold, never by arming auto-merge ("Out of scope", above). When the session delegates the `reviewer` and `auditor` passes for this PR, including a pull request the orchestrator opened itself, its task asks each pass to report the path of its findings file, the full head SHA it covered, its verdict and the SHA-256 of the file, which is what `merge-pr` step 1 checks before it merges.
 
 ## Reference
 

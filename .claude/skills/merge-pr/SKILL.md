@@ -29,7 +29,7 @@ It prints `FILED=` for each issue created since the branch began that the PR nam
 
 ## 1. Right before the merge
 
-First check that this skill's own text is `origin/main`'s: run `git fetch origin`, then `git diff --quiet origin/main -- .claude/skills/merge-pr/SKILL.md`. When they differ, stop and tell the user: either the checkout is behind `origin/main`, or the pull request edits this skill, and a pull request that edits it is judged by `origin/main`'s text of it, not by the text in the checkout.
+First check that this skill's own text is `origin/main`'s: run `git fetch origin && git diff --quiet origin/main -- ':/.claude/skills/merge-pr/SKILL.md'` (the `:/` makes the path count from the repository root, whichever directory you are in). Any non-zero exit, an error included, stops the merge. When they differ, stop and tell the user: either the checkout is behind `origin/main`, or the pull request edits this skill, and a pull request that edits it is judged by `origin/main`'s text of it, not by the text in the checkout.
 
 Then run [the check above](#the-issues-filed-from-this-work). Then read the PR at its current head, not from memory:
 

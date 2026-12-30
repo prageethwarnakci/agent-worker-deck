@@ -174,7 +174,7 @@ reason = "the maintainer docs of the guard"
 
 [[allow]]
 path = "docs/develop/fork-plan.md"
-contains = "voice control"
+contains = "Removed by upstream: the command-entry lock, scheduled issue dispatch, voice control, the `Ctrl+T` layout."
 reason = "the rebuild plan names it among what upstream had removed"
 
 # ---- Not voice control (permanent) -------------------------------------------

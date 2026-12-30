@@ -38,7 +38,7 @@ git push origin "HEAD:refs/heads/chore/sync-$tag"
 Merge the pull request with a merge commit, not a squash or a rebase, and check that `main` then contains the tag. `<head-sha>` is the pull request's head commit, not the tag SHA recorded above: the output of `git rev-parse HEAD` after `git merge`, or after the last conflict-fix commit. The second command exits 0 when `main` contains the tag.
 
 ```bash
-gh pr merge <n> --merge --match-head-commit <head-sha>
+gh pr merge <n> --repo prageethwarnakci/agent-worker-deck --merge --match-head-commit <head-sha>
 git fetch origin && git merge-base --is-ancestor "$tag" origin/main
 ```
 
@@ -50,6 +50,7 @@ On a conflict over something in the list below, keep ours (CLAUDE.md rule 31). A
 - The project rules (`CLAUDE.md`) and the deck's orchestrations (`.dot-agent-deck.toml`): tests run in CI, a delegated reviewer and auditor gate each merge, experimental surfaces are on, and `mixed` uses the `claude-*-devbox` wrapper commands. Each team also has a `documenter` role, which upstream's teams do not.
 - `devbox.json`: those wrapper scripts, and `agent-*` and `oc-release` scripts that pass their arguments on, pin no model on OpenCode and run it with `--standalone`.
 - `tests/dogfood_config.rs`: accepts `--effort <level>` after a devbox script name, and recognises the wrapper scripts.
+- CLAUDE.md rules 22 and 24 carry different text here than upstream's rules under the same numbers (here 22 is "Desktop Code Is Kept as Upstream Has It; No Desktop Parity Is Required" and 24 is "The Product Is `agent-worker-deck`; Internal Names Stay"), so expect a conflict at those rules when upstream changes them and keep ours. `yaml-rust2` is a direct dependency in `xtask/linkage-check/Cargo.toml`, moved from the dev-dependencies into the dependencies (after `toml_edit`) because the `fork-declined-items` rule reads workflow files with it as library code; expect a conflict in that file if upstream edits the old place or the line, and keep ours.
 
 The rest is tracked in issues and may not be merged yet.
 
@@ -65,4 +66,3 @@ The rest is tracked in issues and may not be merged yet.
 - In the TUI an orchestrator's card is titled `Orchestrator`, lettered when several are open, where upstream shows the role name and an `ORCHESTRATOR` badge (issue 15, `src/orchestrator_names.rs`). Keep upstream's badge code out on a conflict in `src/ui.rs`; `orchestration/card-names/001` fails if a card draws it again. The desktop app keeps upstream's badge.
 - An **Observing** display state, in yellow, for an agent waiting on work it handed out; the status underneath stays `Idle`, with no protocol version bump (issue 33). Upstream shows such an agent as `Idle`.
 - In the TUI a dispatcher's card reads `Dispatcher` after its name, lettered (`Dispatcher(A)`, `Dispatcher(B)`) when several are open, where upstream shows only the name (issue 37, `src/orchestrator_names.rs`, `src/ui.rs`). The label comes from the authoring kind the daemon already records, so there is no protocol change. `dispatch/card-label/001` fails if a sync drops it. The TUI keeps the label itself (`UiState::pane_authoring_kinds`), set from the New agent form and from hydration, so it can fall out of step with the daemon until the next hydration (a dispatcher another client starts, or a kind the daemon sets later); a daemon-sent field, an additive optional one needing no `PROTOCOL_VERSION` bump, would fix that and is not built. The letters are saved by pane id and daemon process under the state directory's `dispatcher-letters` folder. The desktop app is unchanged.
-- CLAUDE.md rules 22 and 24 carry different text here than upstream's rules under the same numbers (here 22 is "Desktop Code Is Kept as Upstream Has It; No Desktop Parity Is Required" and 24 is "The Product Is `agent-worker-deck`; Internal Names Stay"), so expect a conflict at those rules when upstream changes them and keep ours. `yaml-rust2` is a direct dependency in `xtask/linkage-check/Cargo.toml`, moved from the dev-dependencies into the dependencies (after `toml_edit`) because the `fork-declined-items` rule reads workflow files with it as library code; expect a conflict in that file if upstream edits the old place or the line, and keep ours.

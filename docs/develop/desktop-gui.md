@@ -382,7 +382,7 @@ What stands in its place for a remote deck is ssh's own authentication, and #741
 
 The app shells out to the system `ssh` and owns a long-lived `ssh -N -L` child per remote deck. Two alternatives were costed first, and both are worth recording because the next person to ask will otherwise re-run the measurement.
 
-**An in-process SSH client (`russh`) was measured out, and the deciding half is `cargo audit`.** `security` is an **expected** check on this repository. This tree carries no audit ignore, and the table below is that measurement.
+**An in-process SSH client (`russh`) was measured out, and the deciding half is `cargo audit`.** `security` is an **expected** check on this repository. This tree carries no audit ignore. The table below was measured on an earlier tree that carried none either.
 
 | variant | packages | new to this repo | `cargo audit` | `cargo check` |
 | --- | --- | --- | --- | --- |
@@ -1634,11 +1634,11 @@ env PATH="/usr/bin:/bin:$PATH" pnpm test:browser
 
 `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1` also works, but it suppresses the check rather than fixing it, so a genuinely missing library then surfaces as a browser crash instead of a clear message.
 
-**Where it runs.** The `desktop-browser` job in `.github/workflows/ci.yml`, on every PR, under the same `changes` gate as `desktop-web`. It is **advisory**: `main` has no ruleset here, so no check is enforced by the repository; the checks expected to pass before a merge are listed in `CLAUDE.md` rule 32, and this job was new enough that its stability on a GitHub runner is unmeasured — the same reason `e2e-deterministic` was added advisory. Making it required needs a run history plus a deliberate `scripts/apply-branch-protection.sh` change, which is a repository-administration act rather than something a PR does.
+**Where it runs.** The `desktop-browser` job in `.github/workflows/ci.yml` runs only on upstream's repository (`vfarcic/dot-agent-deck`). It is skipped here, and `CLAUDE.md` rule 32 lists it among the expected skips.
 
 **JUnit reports (issue #1981 M10).** Under CI, all three desktop tiers write a JUnit report to `desktop/junit/` (gitignored): `vitest.xml` from `pnpm test`, `playwright.xml` from `pnpm test:browser`, and `driver.xml` from `pnpm test:driver`, which writes it locally too, through `desktop/scripts/junit-reporter.mjs` so that its cases sit inside a `<testsuite>`. GitHub Actions uploads the reports that exist, on passing and failing test runs, as `vitest-attempt-<n>`, `playwright-junit-attempt-<n>` and `desktop-driver-junit-attempt-<n>`: a job that fails before its tests start, at dependency installation for example, has no report to upload, and a skipped job uploads nothing.
 
-**Its relationship to the palette guards.** They are not redundant and neither replaces the other. `xtask/linkage-check/src/desktop_palette.rs` reads the stylesheet as text — no hard-coded colour outside the palette, the three `:root` blocks agreeing — and runs in the **required** `build` job. This tier resolves colours in an engine and runs in an advisory one. PRD #743's 399-declaration comparison in `chrome-headless-shell` was a one-off measurement rather than a checked-in gate, and nothing here reimplements it.
+**Its relationship to the palette guards.** They are not redundant and neither replaces the other. `xtask/linkage-check/src/desktop_palette.rs` reads the stylesheet as text — no hard-coded colour outside the palette, the three `:root` blocks agreeing — and runs in the **required** `build` job. This tier resolves colours in an engine and runs in a job that is skipped here. PRD #743's 399-declaration comparison in `chrome-headless-shell` was a one-off measurement rather than a checked-in gate, and nothing here reimplements it.
 
 ### Fonts: why a layout test passes locally and fails in CI
 

@@ -31,7 +31,7 @@ Standard harness guardrails for genuinely destructive actions still apply.
 
 6. **Report the settled state and act on it:**
    - **All checks green and no review findings:** report the PR URL, branch, and "checks green / reviews clean" — the run is complete pending the user's manual validation and merge. Stop.
-   - **Failing checks or review findings:** report the PR URL, branch, the specific failing workflows, and the findings, then fix them (delegate, push, re-poll until the checks settle green) **before** stopping. Do not conclude the run while the PR is red or carries an unresolved thread — an unresolved thread blocks the merge button *and* the approval.
+   - **Failing checks or review findings:** report the PR URL, branch, the specific failing workflows, and the findings, then fix them (delegate, push, re-poll until the checks settle green) **before** stopping. Do not conclude the run while the PR is red or carries an unresolved thread — an unresolved thread is a finding left unanswered, so the merge waits (CLAUDE.md rule 8).
 
    Either way, stop **before** merge — the user performs the final validation and merge.
 
