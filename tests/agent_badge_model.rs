@@ -73,7 +73,7 @@ fn agent_badge_006_model_is_an_optional_wire_field() {
     );
 }
 
-/// Scenario: Feed one session a model, a different one, then an event with none, and read the snapshot after each. Then feed a model holding bidi, zero-width and control characters, and an over-long one, and check what the snapshot keeps.
+/// Scenario: Feed one session a model, a different one, then an event with none, and read the snapshot after each. Then feed a model holding bidi, zero-width and control characters, the card title's `·` separator, and an over-long one, and check what the snapshot keeps.
 #[spec("dashboard/agent-badge/007")]
 #[test]
 fn agent_badge_007_snapshot_keeps_the_latest_clean_bounded_model() {
@@ -94,12 +94,19 @@ fn agent_badge_007_snapshot_keeps_the_latest_clean_bounded_model() {
         "an event without a model cleared it"
     );
 
+    apply(&mut state, event_json("thinking", 3, Some("Opus · other")));
+    assert_eq!(
+        snapshot_json(&state)["model"],
+        "Opus  other",
+        "a model name cannot contain the title separator"
+    );
+
     let hostile = "Son\u{202e}net\u{200b}\u{7}-ev\u{1b}il";
-    apply(&mut state, event_json("thinking", 3, Some(hostile)));
+    apply(&mut state, event_json("thinking", 4, Some(hostile)));
     assert_eq!(snapshot_json(&state)["model"], "Sonnet-evil");
 
     let long = "m".repeat(60);
-    apply(&mut state, event_json("thinking", 4, Some(&long)));
+    apply(&mut state, event_json("thinking", 5, Some(&long)));
     let snapshot = snapshot_json(&state);
     let kept = snapshot["model"].as_str().expect("a model string");
     let letters = kept.chars().filter(|c| *c == 'm').count();
@@ -190,7 +197,7 @@ fn invoke_hook(agent: &str, payload: &str) -> Value {
     panic!("the {agent} hook emitted no event");
 }
 
-/// Scenario: Run the real hook command on a Claude Code `SessionStart` and a Codex `PostToolUse` payload carrying `model`, and check each emitted event carries it. A `model` that is not a string must not lose the event.
+/// Scenario: Run the real hook command on a Claude Code `SessionStart` and a Codex `PostToolUse` payload carrying `model`, and check each emitted event carries it. A `model` that is not a string must not lose the event, and a Claude Code subagent's model is not reported.
 #[spec("dashboard/agent-badge/009")]
 #[test]
 fn agent_badge_009_claude_and_codex_hooks_report_the_model() {
@@ -208,6 +215,25 @@ fn agent_badge_009_claude_and_codex_hooks_report_the_model() {
 
     let event = invoke_hook("claude-code", &claude(json!("claude-opus-4-1")));
     assert_eq!(event["model"], "claude-opus-4-1", "Claude Code: {event}");
+
+    let tool = |subagent: Option<&str>| {
+        let mut payload = json!({
+            "session_id": "badge-claude",
+            "hook_event_name": "PreToolUse",
+            "model": "claude-haiku-4-5",
+            "tool_name": "Bash",
+            "tool_use_id": "shell-0",
+            "tool_input": {"command": "true"},
+        });
+        if let Some(id) = subagent {
+            payload["agent_id"] = json!(id);
+        }
+        invoke_hook("claude-code", &payload.to_string())
+    };
+    let event = tool(None);
+    assert_eq!(event["model"], "claude-haiku-4-5", "tool hook: {event}");
+    let event = tool(Some("agent-badge-child"));
+    assert!(event.get("model").is_none(), "subagent's model: {event}");
 
     let codex = json!({
         "session_id": "badge-codex",

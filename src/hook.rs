@@ -33,8 +33,11 @@ struct ClaudeCodeHookInput {
     // unexpected `source` shape, not just lose the field.
     #[serde(default, deserialize_with = "lenient_string")]
     source: Option<String>,
-    // Issue #12: Claude Code names the model on `SessionStart`, Codex on every
-    // hook. Lenient as `source` is: an unexpected shape costs the model only.
+    // Issue #12: Claude Code names the model on `SessionStart`, which can omit
+    // it, and from 2.1.345 on events such as `PreToolUse`, `PostToolUse`,
+    // `Stop` and `SubagentStop` too (inside a subagent, the subagent's). Codex
+    // names it on every hook. Lenient as `source` is: an unexpected shape costs
+    // the model only.
     #[serde(default, deserialize_with = "lenient_string")]
     model: Option<String>,
     // Issue #714: named for the same reason as `source`, and lenient for the

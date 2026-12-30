@@ -4082,7 +4082,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### dashboard/agent-badge/007 — The snapshot keeps the latest model, cleaned and bounded.
 - **Layer:** pure-data.
 - **Agent:** none.
-- **Asserts:** replacement, no clearing by an event without one, control, format and bidi characters stripped, at most 40.
+- **Asserts:** replacement, no clearing by an event without one, control, format and bidi characters and the title's `·` separator stripped, at most 40.
 - **Does not assert:** the vendor-prefix strip, which is display only (see 002).
 - **Platform coverage:** mac+linux.
 
@@ -4096,7 +4096,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### dashboard/agent-badge/009 — Claude Code and Codex hooks report the model.
 - **Layer:** subprocess.
 - **Agent:** none.
-- **Asserts:** the event emitted by `hook --agent claude-code` and `--agent codex` carries `model`; a non-string one does not lose the event.
+- **Asserts:** the event emitted by `hook --agent claude-code` and `--agent codex` carries `model`; a non-string one does not lose the event, and a Claude Code subagent's model is not reported.
 - **Does not assert:** a real agent's payload, or the `wrap` path.
 - **Platform coverage:** mac+linux.
 
@@ -4105,6 +4105,27 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Agent:** none.
 - **Asserts:** a captured payload's `modelName` arrives as the event's `model`.
 - **Does not assert:** a real `agy`.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/011 — The model gives way to the name on a narrow card.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** at 40 columns, the title of a plain, a lettered and a dispatcher card is the same with a model as without; at 80 it shows the model.
+- **Does not assert:** colours.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/012 — OpenCode and Pi badges keep the vendor prefix.
+- **Layer:** pure-data.
+- **Agent:** none.
+- **Asserts:** the badge words keep the prefix for OpenCode and Pi and drop it for Claude Code and Codex.
+- **Does not assert:** the drawn card (see 002).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/agent-badge/013 — The OpenCode plugin reports the root session's model.
+- **Layer:** subprocess.
+- **Agent:** none.
+- **Asserts:** 1.x message and 2.x step models arrive on the root's status reports, and a subagent's model is on none of the root's events.
+- **Does not assert:** a real OpenCode.
 - **Platform coverage:** mac+linux.
 
 #### status/badge

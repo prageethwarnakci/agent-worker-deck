@@ -9042,6 +9042,65 @@ await send("session.status", { sessionID: "ses_second", status: { type: "idle" }
         );
     }
 
+    /// Scenario: OpenCode 1.x updates a root session's message and a
+    /// subagent's, each naming a model, and 2.x starts a step naming one. The
+    /// root's reports carry the root's model, and no event of the root's card
+    /// takes the subagent's (issue #12).
+    #[cfg(unix)]
+    #[test]
+    #[spec("dashboard/agent-badge/013")]
+    fn agent_badge_013_opencode_reports_the_root_sessions_model() {
+        let Some(payloads) = run_plugin_driver(
+            r#"
+const hooks = await plugin({ directory: "/work" });
+const send = (type, properties) => hooks.event({ event: { type, properties } });
+const message = (sessionID, modelID) => send("message.updated", { info: { id: "msg_" + sessionID, sessionID, role: "assistant", modelID } });
+await send("session.created", { sessionID: "root", info: { id: "root", directory: "/work" } });
+await message("root", "root-model");
+await send("session.status", { sessionID: "root", status: { type: "busy" } });
+await send("session.created", { sessionID: "child", info: { id: "child", parentID: "root", directory: "/work" } });
+await message("child", "child-model");
+await send("session.status", { sessionID: "child", status: { type: "busy" } });
+await send("session.status", { sessionID: "root", status: { type: "idle" } });
+"#,
+            &[],
+        ) else {
+            return;
+        };
+        let statuses: Vec<_> = payloads
+            .iter()
+            .filter(|p| p["event"] == "session.status" && p.get("subagent_id").is_none())
+            .collect();
+        assert_eq!(statuses.len(), 2, "{payloads:#?}");
+        assert!(
+            statuses.iter().all(|p| p["model"] == "root-model"),
+            "{payloads:#?}"
+        );
+        for payload in &payloads {
+            let event =
+                crate::hook::build_opencode_event(serde_json::from_value(payload.clone()).unwrap())
+                    .expect("every payload maps to an event");
+            assert_ne!(event.model.as_deref(), Some("child-model"), "{payload}");
+        }
+
+        let Some((payloads, _)) = run_v2_driver(
+            r#"
+await emit("session.created", { sessionID: "s1", location: { directory: "/work" } });
+await emit("session.step.started", { sessionID: "s1", assistantMessageID: "a1", agent: "build", model: { id: "step-model", providerID: "anthropic" }, started: 1 });
+await emit("session.execution.started", { sessionID: "s1" });
+await sleep(200);
+"#,
+        ) else {
+            return;
+        };
+        assert!(
+            payloads
+                .iter()
+                .any(|p| p["event"] == "session.status" && p["model"] == "step-model"),
+            "{payloads:#?}"
+        );
+    }
+
     /// Scenario: OpenCode 1.x compacts a session (the sequence measured on
     /// 1.19.5 for `POST /session/<id>/summarize`): the user message that asks
     /// for it carries a `compaction` part before the summary is written. The

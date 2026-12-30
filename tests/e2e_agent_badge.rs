@@ -163,7 +163,11 @@ fn agent_badge_001_b_shows_and_hides_type_and_model_on_every_card() {
 #[spec("dashboard/agent-badge/002")]
 #[test]
 fn agent_badge_002_card_title_follows_the_reported_model() {
-    let deck = deck();
+    // Wide enough that a card title holds a model cut to 40 characters.
+    let deck = TuiDeck::builder()
+        .with_pty_size(270, 40)
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
     send_event(
         &deck,
         "norm-card",

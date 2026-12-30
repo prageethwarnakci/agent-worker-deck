@@ -7914,9 +7914,11 @@ fn live_target_carrier_event(
 const MAX_MODEL_CHARS: usize = 40;
 
 /// Issue #12: a reported model name as a card keeps it: control, bidi and
-/// invisible format characters stripped, trimmed, at most
-/// [`MAX_MODEL_CHARS`]. `None` when nothing is left.
+/// invisible format characters stripped, and the `·` that separates the parts
+/// of a card's title, trimmed, at most [`MAX_MODEL_CHARS`]. `None` when nothing
+/// is left.
 fn clean_model(raw: &str) -> Option<String> {
+    let raw = raw.replace('·', "");
     let model = crate::untrusted_text::label_line(raw.trim(), MAX_MODEL_CHARS);
     let model = model.trim();
     (!model.is_empty()).then(|| model.to_string())

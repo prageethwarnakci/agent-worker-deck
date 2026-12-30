@@ -32667,12 +32667,14 @@ fn render_ended_role_card(
 }
 
 /// Issue #12: the badge's words, `<type> (<model>)`, or the type alone when no
-/// model is known. The vendor's prefix is left off: the type already says whose
-/// model it is.
+/// model is known. The vendor's prefix is left off where the type already says
+/// whose model it is; OpenCode and Pi run any vendor's, so theirs stays.
 fn agent_badge_text(agent: &AgentType, model: Option<&str>) -> String {
+    let any_vendor = matches!(agent, AgentType::OpenCode | AgentType::Pi);
     let model = model.map(|model| {
         ["claude-", "gpt-", "gemini-", "llama-", "mistral-"]
             .iter()
+            .filter(|_| !any_vendor)
             .find_map(|prefix| {
                 model
                     .get(..prefix.len())
@@ -32807,11 +32809,12 @@ fn render_session_card(
     // Issue #12: a placeholder has no agent to name, so it has no badge.
     // Without one the badge segment stays, empty: the narrow-card fitting
     // below reads the segments by position.
-    let (badge, label_after_badge) = if show_badge && !is_placeholder {
+    let (badge, plain_badge, label_after_badge) = if show_badge && !is_placeholder {
         let badge = agent_badge_text(&shown_agent_type, session.model().as_deref());
-        (badge, label_after_badge)
+        (badge, shown_agent_type.to_string(), label_after_badge)
     } else {
-        (String::new(), label_after_badge.trim_start().to_string())
+        let label = label_after_badge.trim_start().to_string();
+        (String::new(), String::new(), label)
     };
     let title_segments: Vec<(String, Style)> = {
         let mut segs = vec![
@@ -32886,11 +32889,19 @@ fn render_session_card(
     // `flash_dot`'s `●` is ambiguous-width, so one column), so measuring in
     // columns left this budget as it was.
     let max_title = (area.width as usize).saturating_sub(badge_width + 2);
-    let title_width: usize = title_segments
-        .iter()
-        .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
-        .sum();
+    let width_of = |segments: &[(String, Style)]| -> usize {
+        segments
+            .iter()
+            .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+            .sum()
+    };
     let mut title_segments = title_segments;
+    // Issue #12: on a title that does not fit, the model gives way first, and
+    // what is left is fitted as a title without one.
+    if width_of(&title_segments) > max_title {
+        title_segments[1].0 = plain_badge;
+    }
+    let title_width = width_of(&title_segments);
     // Issue #2075: a question the agent is waiting on, and how long it has
     // waited — the desktop tile's badge, in the same words. It ends the title
     // where the whole title still fits beside it, and takes a row of its own
@@ -49392,6 +49403,83 @@ mod tests {
             drawn.contains(" · my-project · Dispatcher ") && !drawn.contains("No agent · "),
             "{drawn}"
         );
+    }
+
+    /// Scenario: draw 40-column cards for a plain name, a lettered
+    /// orchestrator title and a dispatcher, each with and without a reported
+    /// model. The title rows are the same, so the model gives way to the name;
+    /// an 80-column card shows it.
+    #[test]
+    #[spec("dashboard/agent-badge/011")]
+    fn agent_badge_011_the_model_gives_way_on_a_narrow_card() {
+        let title = |name: &str, kind: Option<&str>, model: Option<&str>, width: u16| -> String {
+            let mut session = make_session(SessionStatus::Thinking);
+            session.recent_events.push_back(badge_model_event(model));
+            let name = name.to_string();
+            let mut terminal = Terminal::new(TestBackend::new(width, 10)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_session_card(
+                        frame,
+                        frame.area(),
+                        &session,
+                        0,
+                        false,
+                        Some(&name),
+                        kind,
+                        Some(1),
+                        CardDensity::Normal,
+                        UiMode::Normal,
+                        None,
+                        Utc::now(),
+                        false,
+                        true,
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..width).map(|x| buffer[(x, 0)].symbol()).collect()
+        };
+        for (name, kind) in [
+            ("worker", None),
+            ("Orchestrator(A)", None),
+            ("my-project", Some("Dispatcher")),
+        ] {
+            let narrow = title(name, kind, Some("claude-opus-4-1"), 40);
+            assert_eq!(narrow, title(name, kind, None, 40), "{name}");
+            assert!(!narrow.contains("opus"), "{narrow}");
+            let wide = title(name, kind, Some("claude-opus-4-1"), 80);
+            assert!(wide.contains("ClaudeCode (opus-4-1)"), "{wide}");
+        }
+        let plain = title("worker", None, Some("claude-opus-4-1"), 40);
+        assert!(plain.contains("ClaudeCode · worker"), "{plain}");
+    }
+
+    /// Scenario: word the badge for each agent type with a model that carries
+    /// its vendor's prefix. OpenCode and Pi keep the prefix; the others drop
+    /// it.
+    #[test]
+    #[spec("dashboard/agent-badge/012")]
+    fn agent_badge_012_opencode_and_pi_keep_the_vendor_prefix() {
+        let text = |agent| agent_badge_text(&agent, Some("gpt-5.1"));
+        assert_eq!(text(AgentType::OpenCode), "OpenCode (gpt-5.1)");
+        assert_eq!(text(AgentType::Pi), "Pi (gpt-5.1)");
+        assert_eq!(text(AgentType::Codex), "Codex (5.1)");
+        assert_eq!(
+            agent_badge_text(&AgentType::ClaudeCode, Some("claude-opus-4-1")),
+            "ClaudeCode (opus-4-1)"
+        );
+    }
+
+    fn badge_model_event(model: Option<&str>) -> crate::event::AgentEvent {
+        serde_json::from_value(serde_json::json!({
+            "session_id": "badge",
+            "agent_type": "claude_code",
+            "event_type": "thinking",
+            "timestamp": "2026-12-30T12:00:00Z",
+            "model": model,
+        }))
+        .expect("an AgentEvent")
     }
 
     /// Scenario: draw one dispatcher, then a second and a third, close the
