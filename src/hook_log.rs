@@ -252,7 +252,10 @@ pub fn hook_log_path() -> PathBuf {
 /// Move a regular file of at least `max` bytes to `<path>.1`, replacing the old
 /// one. A symlink or anything else is left for the open to refuse. Two hooks
 /// rotating at once can replace `.1` with a nearly empty file and so lose up to
-/// `max` bytes of old lines; that is accepted for a best-effort log.
+/// `max` bytes of old lines; that is accepted for a best-effort log. When the
+/// file is gone at the rename, another process rotated first: that counts as
+/// success, and the caller goes on to open the path afresh. Any other rename
+/// error is returned.
 pub(crate) fn rotate_if_full(path: &Path, max: u64) -> io::Result<()> {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return Ok(());
@@ -263,7 +266,16 @@ pub(crate) fn rotate_if_full(path: &Path, max: u64) -> io::Result<()> {
     let mut rotated = path.as_os_str().to_owned();
     rotated.push(".1");
     let rotated = PathBuf::from(rotated);
-    std::fs::rename(path, rotated)
+    move_to_rotated(path, &rotated)
+}
+
+/// Rename `path` to `rotated`. A source that is already gone means another
+/// process rotated first, which is success; every other error is returned.
+fn move_to_rotated(path: &Path, rotated: &Path) -> io::Result<()> {
+    match std::fs::rename(path, rotated) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }
 
 /// Open for append without following a symlink, without blocking on a FIFO
@@ -533,5 +545,23 @@ mod tests {
             append_best_effort(&link, "line\n", HOOK_LOG_MAX_BYTES);
             assert_eq!(std::fs::read(&target).expect("read target"), b"");
         }
+    }
+
+    // A source that is gone means another process rotated first; a target that
+    // is a directory is still an error.
+    #[test]
+    fn hooks_bound_006_a_lost_rename_race_counts_as_rotated() {
+        let dir = crate::test_temp::tempdir().expect("create log directory");
+        let missing = dir.path().join(HOOK_LOG_FILE);
+        let rotated = dir.path().join("hook.log.1");
+        assert!(move_to_rotated(&missing, &rotated).is_ok());
+        assert!(!rotated.exists());
+
+        let source = dir.path().join("source.log");
+        std::fs::write(&source, b"x").expect("seed source");
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir(&blocked).expect("plant directory");
+        assert!(move_to_rotated(&source, &blocked).is_err());
+        assert!(source.exists());
     }
 }

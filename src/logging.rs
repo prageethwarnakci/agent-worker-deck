@@ -74,18 +74,20 @@ pub fn max_bytes_for(is_default: bool) -> u64 {
 /// The writer behind the default `deck.log`: appends to an already opened
 /// file and, at the first write after that file has reached `max` bytes,
 /// moves it to `<path>.1` (replacing the old one) and carries on in a fresh
-/// file. One process leaves at most about `2 * max` bytes while rotation
-/// succeeds.
+/// file.
 ///
-/// Each process that logs to the file (the TUI, the daemon, each `wrap`
-/// process and the hooks installer) rotates on its own, so one process can
-/// replace the older file early and the files together can pass `2 * max`
-/// for a while. A write is a single event: one that pushes the file over the
-/// limit can be split between the two files, and the file can end a little
-/// over `max`. After one failed rotation or reopen (for instance `<path>.1`
-/// is a directory, or the path became a symlink) this writer stops trying,
-/// writes one note into the log, and keeps appending to the file it holds, so
-/// the limit no longer holds for this process.
+/// The size is checked before a write and the whole buffer then goes into the
+/// file, so the event that crosses the limit lands whole in the older file,
+/// which can end over `max` by up to one event. Only a short write (a signal or
+/// a full disk) can split an event between the two files. Each process that
+/// logs to the file (the TUI, the daemon, each `wrap` process and the hooks
+/// installer) rotates on its own, so one process can replace the older file
+/// early. After one failed rotation or reopen (for instance `<path>.1` is a
+/// directory, or the path became a symlink) this writer stops trying, writes
+/// one note into the log, and keeps appending to the file it holds, so the
+/// limit no longer holds for this process. That file is `<path>.1` when the
+/// move succeeded and the reopen failed, and it is deleted when another process
+/// rotates again.
 ///
 /// Rotation and the open flags (`O_NOFOLLOW`, `O_NONBLOCK`, mode `0600`) are
 /// `hook.log`'s own, from [`crate::hook_log`]. The state directory's mode is
@@ -130,10 +132,10 @@ impl Write for &RotatingLogWriter {
                 Ok(fresh) => *file = fresh,
                 Err(e) => {
                     self.rotation_failed.store(true, Ordering::Relaxed);
-                    let _ = writeln!(
-                        file,
-                        "log rotation failed ({e}); not retrying in this process"
-                    );
+                    // One buffer, one write, so another process's line cannot
+                    // land in the middle of the note.
+                    let note = format!("log rotation failed ({e}); not retrying in this process\n");
+                    let _ = file.write_all(note.as_bytes());
                 }
             }
         }
