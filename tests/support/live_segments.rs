@@ -670,10 +670,17 @@ impl Fixture {
         let composer = if kind == "codex" {
             include_str!("codex_composer.py").to_owned()
         } else {
-            checked_replace(
+            let composer = checked_replace(
                 include_str!("claude_composer.py"),
                 "            result = subprocess.run([deck, 'inbox', 'fetch']",
                 "            if os.path.exists(base + '.fetch-paused') or (os.path.exists(base + '.fetch-notice-only') and b'dot-agent-deck: message ' not in line):\n                continue\n            result = subprocess.run([deck, 'inbox', 'fetch']",
+            );
+            // Say how many input bytes the last redraw covers
+            // ([`Fixture::wait_drawn`]): `.bytes` is written before it.
+            checked_replace(
+                &composer,
+                "            composer.append(value)\n    redraw()\n",
+                "            composer.append(value)\n    redraw()\n    with open(base + '.drawn.writing', 'w') as drawn:\n        drawn.write(str(os.path.getsize(base + '.bytes')))\n    os.replace(base + '.drawn.writing', base + '.drawn')\n",
             )
         };
         let composer = checked_replace(
@@ -1100,6 +1107,23 @@ impl Fixture {
             "input escaped or duplicated: expected {expected:?}, actual {:?}",
             self.input()
         );
+    }
+    /// Wait until the Claude stand-in has redrawn for `input`, everything
+    /// typed so far, and the daemon has taken that redraw. [`Self::expect`]
+    /// sees the bytes before the redraw, and output taken between a check's
+    /// scheduling and its write refuses it for the screen (issue #65). Claude
+    /// only: the Codex stand-in reports no redraw.
+    pub fn wait_drawn(&self, input: &[u8]) {
+        let drawn = input.len().to_string();
+        assert!(
+            common::wait_until(WAIT, || fs::read_to_string(self.path("drawn"))
+                .is_ok_and(|count| count == drawn)),
+            "the stand-in never redrew for {input:?}; input {:?}",
+            self.input()
+        );
+        // The redraw is in the terminal ahead of this inert title, so the
+        // daemon has taken it once it has taken the title.
+        self.emit(b"\x1b]2;drawn\x1b\\");
     }
     pub fn command(&self, value: Value) -> Value {
         assert!(!self.path("command").exists());
