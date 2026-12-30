@@ -131,7 +131,7 @@ regex = ['ctrl\s*[+-]\s*page\s*-?\s*down']
 [[question]]
 id = "keyboard-shortcuts-02"
 page = "keyboard-shortcuts"
-question = "On an orchestration tab in the dot-agent-deck TUI, which key toggles the sidebar/pane split between 34/66 and 25/75?"
+question = "In the dot-agent-deck TUI, which key cycles the sidebar/pane split between its default width, narrow (25/75) and hidden?"
 all = []
 any = []
 none = []

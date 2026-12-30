@@ -3496,8 +3496,8 @@ pub(crate) const DASHBOARD_LEFT_PERCENT: u16 = 33;
 pub(crate) const DASHBOARD_PANES_PERCENT: u16 = 67;
 pub(crate) const ORCHESTRATION_LEFT_PERCENT: u16 = 34;
 pub(crate) const ORCHESTRATION_PANES_PERCENT: u16 = 66;
-/// PRD #336: the narrower-sidebar split an orchestration tab toggles to with
-/// `Ctrl+l`, reclaiming ~9% of the frame width for the working pane column.
+/// PRD #336: the narrower-sidebar split the Dashboard and orchestration tabs
+/// cycle to with `Ctrl+l`, reclaiming ~9% of the frame width for the working pane column.
 pub(crate) const ORCHESTRATION_LEFT_PERCENT_NARROW: u16 = 25;
 pub(crate) const ORCHESTRATION_PANES_PERCENT_NARROW: u16 = 75;
 
@@ -7278,11 +7278,11 @@ pub enum Action {
     /// daemon to keep the worktree; a daemon that cannot keep it refuses and
     /// nothing is closed.
     ConfirmCloseKeepWorktree,
-    /// PRD #336: toggle the orchestration sidebar/pane-column split between
-    /// the default 34/66 ratio and the narrower-sidebar 25/75 (Ctrl+L). The
-    /// split is global — one press applies to every orchestration tab, open or
-    /// opened later — but the chord is only claimed on an orchestration tab:
-    /// on any other tab it reaches the PTY as ordinary input.
+    /// PRD #336: cycle the sidebar/pane-column split between the default
+    /// ratio, the narrower-sidebar 25/75 and hidden (Ctrl+L). The split is
+    /// global — one press applies to the Dashboard and every orchestration tab,
+    /// open or opened later — and the chord is only claimed in command mode:
+    /// while typing in a pane it reaches the PTY as ordinary input.
     ToggleOrchestrationSplit,
     /// PRD #313: zoom the focused role pane to the whole frame, hiding the
     /// sidebar and the non-focused panes (`z`). PER-TAB, unlike the split
@@ -13386,7 +13386,7 @@ fn command_mode_alias_action(kb: &KeybindingConfig, key: &KeyEvent) -> Option<Ac
 ///
 /// `chord` names the action being scoped — today
 /// `Action::ToggleOrchestrationSplit` (`Ctrl+L`, PRD #336). If `action`
-/// resolved to that variant outside (Orchestration tab, `UiMode::Normal`) it
+/// resolved to that variant outside (a tab with a split, `UiMode::Normal`) it
 /// becomes `None`; every other action, and `None`, passes through untouched.
 /// The variants are compared with [`std::mem::discriminant`] because
 /// [`Action`] derives no `PartialEq`, so a payload-carrying `chord` would match
@@ -39483,9 +39483,9 @@ mod tests {
 
     /// Scenario: Press the split chord on the Dashboard, then from orchestration
     /// tabs, opening a new tab after each press. One deck-wide stage cycles
-    /// default, narrow, hidden: the status line names the split of the tab the
-    /// press was made on, and each new tab's role panes start at that stage's
-    /// width (issue #10).
+    /// default, narrow, hidden: each press changes every open orchestration tab,
+    /// the status line names the split of the tab the press was made on, and
+    /// each new tab's role panes start at that stage's width (issue #10).
     #[spec("orchestration/layout/004")]
     #[test]
     fn orchestration_layout_004_orchestration_split_is_global_and_round_trips() {
@@ -39570,6 +39570,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
+        // The stage held by each open orchestration tab, in tab order.
+        let stages = |tm: &TabManager| {
+            tm.tabs()
+                .iter()
+                .filter_map(|tab| match tab {
+                    Tab::Orchestration { split_stage, .. } => Some(*split_stage),
+                    Tab::Dashboard { .. } => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
         // On the Dashboard, the only tab so far.
         assert_eq!(
             press(&mut tm, &mut ui).as_deref(),
@@ -39583,6 +39594,7 @@ mod tests {
         );
 
         assert_eq!(press(&mut tm, &mut ui).as_deref(), Some("Split: 0/100"));
+        assert_eq!(stages(&tm), [SplitStage::Hidden]);
         assert_eq!(
             open(&mut tm, &mut ui, "tab-b"),
             vec![98, 98],
@@ -39591,6 +39603,11 @@ mod tests {
 
         assert_eq!(press(&mut tm, &mut ui).as_deref(), Some("Split: 34/66"));
         assert_eq!(
+            stages(&tm),
+            [SplitStage::Default; 2],
+            "a press from tab B must change tab A too"
+        );
+        assert_eq!(
             open(&mut tm, &mut ui, "tab-c"),
             vec![64, 64],
             "a third press must bring the default back"
@@ -39598,26 +39615,41 @@ mod tests {
 
         // The Dashboard reports its own default ratio.
         tm.switch_to(0);
-        for expected in ["Split: 25/75", "Split: 0/100", "Split: 33/67"] {
+        for (expected, stage) in [
+            ("Split: 25/75", SplitStage::Narrow),
+            ("Split: 0/100", SplitStage::Hidden),
+            ("Split: 33/67", SplitStage::Default),
+        ] {
             assert_eq!(press(&mut tm, &mut ui).as_deref(), Some(expected));
+            assert_eq!(
+                stages(&tm),
+                [stage; 3],
+                "a press from the Dashboard must change every orchestration tab"
+            );
         }
+
+        // And from the first tab, with the two opened after it still open.
+        tm.switch_to(1);
+        assert_eq!(press(&mut tm, &mut ui).as_deref(), Some("Split: 25/75"));
+        assert_eq!(
+            stages(&tm),
+            [SplitStage::Narrow; 3],
+            "a press from tab A must change tabs B and C too"
+        );
     }
 
-    /// Scenario: PRD #336 gap-fill — `orchestration/layout/004` pins that the
-    /// GLOBAL split flag propagates to a newly opened tab's `split_narrow`
-    /// mirror field, but its own "Does not assert" line explicitly leaves
-    /// spawn-time PTY dims uncovered. This test dispatches the REAL
+    /// Scenario: PRD #336 gap-fill — a role pane spawned while the GLOBAL split
+    /// is already narrow must start at the narrow width. This test dispatches the REAL
     /// `Action::SpawnPane` (the production new-tab-open path inside
     /// `dispatch_action`, not `TabManager::open_orchestration_tab` called
     /// directly) so the exact branch that computes `spawn_dims` from
     /// `tab_manager.split_stage()` runs. Open tab A at the
-    /// default split, toggle the global narrow FROM tab A (the only way a
-    /// real user reaches the narrow state — `Ctrl+l` only resolves on an
-    /// active orchestration tab, `orchestration/layout/005`), then open tab B
+    /// default split, toggle the global narrow FROM tab A (`Ctrl+l` resolves
+    /// in command mode, `orchestration/layout/005`), then open tab B
     /// while the global is ALREADY narrow: tab B's role panes must be spawned
     /// at the 75%-width narrow column (73 inner cols on this 100-wide frame),
-    /// not the 66%-width default (64 cols) that a hardcoded `false` at the
-    /// spawn call site would still produce. Before PR #342's fix, a role PTY
+    /// not the 66%-width default (64 cols) that a hardcoded default stage at
+    /// the spawn call site would still produce. Before PR #342's fix, a role PTY
     /// opened while the deck was already narrow opened at 64 cols and only
     /// reflowed to 73 on the first frame.
     #[spec("orchestration/layout/006")]
@@ -39769,27 +39801,27 @@ mod tests {
             )
         };
 
-        // The ONLY combination that resolves: orchestration tab + command mode.
+        // The ONLY combination that resolves: a tab with a split + command mode.
         // (`Action` derives no `PartialEq`, so these assert on the variant.)
         assert!(
             matches!(
                 scope_orchestration_split(split(), true, UiMode::Normal),
                 Some(Action::ToggleOrchestrationSplit)
             ),
-            "orchestration tab + command mode must claim the toggle"
+            "a tab with a split in command mode must claim the toggle"
         );
 
-        // Wrong tab, any mode → un-resolved, so the chord reaches the PTY.
+        // Tab without a split, any mode → un-resolved, so the chord reaches the PTY.
         for mode in [UiMode::Normal, UiMode::PaneInput] {
             assert!(
                 scope_orchestration_split(split(), false, mode).is_none(),
-                "off an orchestration tab the toggle must be un-resolved so \
+                "on a tab without a split the toggle must be un-resolved so \
                  Ctrl+l reaches the focused pane's PTY ({mode:?})"
             );
         }
 
         // Right tab, wrong mode → un-resolved. This is the `close_pane`
-        // precedent (PRD #241 M1): typing in a role pane, Ctrl+l is the
+        // precedent (PRD #241 M1): typing in a pane, Ctrl+l is the
         // agent's clear-screen, not a layout command.
         for mode in [
             UiMode::PaneInput,
