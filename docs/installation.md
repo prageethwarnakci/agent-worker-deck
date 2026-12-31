@@ -26,7 +26,7 @@ Both clients show and control the same agents. If you are an agent installing DO
 
 - **The desktop app alone** needs no other install: it carries its own `dot-agent-deck` binary and starts the daemon from it when you press **Start daemon** ([How the desktop app gets a daemon](#how-the-desktop-app-gets-a-daemon)). On Linux the `.deb` also installs `/usr/bin/dot-agent-deck`, so the terminal UI and the CLI come with it. On macOS the app's copy is not on your `PATH`: install the CLI too if you want the terminal UI or the `dot-agent-deck` command, for example `dot-agent-deck remote add`.
 - **The terminal UI alone** is the `dot-agent-deck` binary from any [install method](#choose-an-install-method): the TUI, the daemon and the CLI.
-- **Both**: on Linux, the `.deb`. On macOS, install the CLI and the desktop app at the same release; upgrading either offers to upgrade the other ([Keep the CLI and the desktop app on the same release](upgrading.md#keep-the-cli-and-the-desktop-app-on-the-same-release)).
+- **Both**: on Linux, the `.deb`. On macOS, install the CLI and the desktop app at the same release; upgrading the desktop app offers to upgrade the CLI ([Keep the CLI and the desktop app on the same release](upgrading.md#keep-the-cli-and-the-desktop-app-on-the-same-release)).
 
 ## Desktop app
 
@@ -39,7 +39,7 @@ Releases carry the desktop app as one package per platform, at the same version 
 
 There is no desktop app for Windows yet. Until mid-2027, releases also carry the same two files under their earlier names, `dot-agent-deck-desktop-alpha-*`, with their own `checksums-desktop-alpha.txt`, so that a desktop app installed before the rename still finds its upgrade. Download the names without `alpha`.
 
-Download from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest). Its notes say whether its `.dmg` is signed. A release can ship without one or both desktop packages, so check its assets.
+Download from the [latest release](https://github.com/prageethwarnakci/agent-worker-deck/releases/latest). Its notes say whether its `.dmg` is signed. A release can ship without one or both desktop packages, so check its assets.
 
 ### Verify the download
 
@@ -47,8 +47,8 @@ Check the file's build provenance before installing it (for the unsigned `.deb` 
 
 ```bash
 gh attestation verify dot-agent-deck-desktop-macos-arm64.dmg \
-  --repo vfarcic/dot-agent-deck \
-  --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
+  --repo prageethwarnakci/agent-worker-deck \
+  --signer-workflow prageethwarnakci/agent-worker-deck/.github/workflows/release.yml
 ```
 
 Use the name of the file you downloaded. A pass reports a verified attestation. If it does not, do not install the file and do not override any warning your OS raises about it. The same check works on the CLI binaries and on `checksums.txt` and `checksums-desktop.txt`, but not on GitHub's **Source code** archives.
@@ -69,7 +69,7 @@ The app's own binary, `/Applications/Agent Deck.app/Contents/MacOS/dot-agent-dec
 
 ```bash
 curl -fsSL -O \
-  https://github.com/vfarcic/dot-agent-deck/releases/latest/download/dot-agent-deck-desktop-linux-amd64.deb
+  https://github.com/prageethwarnakci/agent-worker-deck/releases/latest/download/dot-agent-deck-desktop-linux-amd64.deb
 # check it as in "Verify the download", then:
 sudo apt install ./dot-agent-deck-desktop-linux-amd64.deb
 ```
@@ -99,7 +99,6 @@ These methods install the `dot-agent-deck` binary: the terminal UI, the daemon a
 
 | Method | Use it when |
 |---|---|
-| [Homebrew](#homebrew-macos--linux) | macOS or Linux, and `brew` is already installed |
 | [Download a binary](#download-binary) | No package manager, or you want a specific release file |
 | [Nix](#nix) | Nix with flakes, NixOS or home-manager (not Intel macOS) |
 | [Build from source](#build-from-source) | Contributing, or a platform with no published binary |
@@ -108,12 +107,7 @@ Then [check the install](#verify).
 
 ## Homebrew (macOS / Linux)
 
-```bash
-brew tap vfarcic/tap
-brew install dot-agent-deck
-```
-
-Pre-releases are a separate formula: `brew install vfarcic/tap/dot-agent-deck-beta`. The two formulas conflict, so uninstall one before installing the other. On Linux, either also installs the optional `dot-agent-deck-collector` ([CPU, memory and disk per run](telemetry-resources.md)), which does nothing until you start it.
+No Homebrew formula is published for `agent-worker-deck`. [Download a binary](#download-binary) instead.
 
 ## Download Binary
 
@@ -126,54 +120,54 @@ Release assets are named `dot-agent-deck-<os>-<arch>`:
 | macOS Intel | `dot-agent-deck-darwin-amd64` |
 | macOS Apple silicon | `dot-agent-deck-darwin-arm64` |
 
-Download yours, make it executable and put it on your `PATH` as `dot-agent-deck`:
+Download yours, make it executable and put it on your `PATH` as `agent-worker-deck`:
 
 ```bash
 ASSET=dot-agent-deck-linux-amd64   # pick from the table above
 mkdir -p ~/.local/bin
-curl -fsSL -o ~/.local/bin/dot-agent-deck \
-  "https://github.com/vfarcic/dot-agent-deck/releases/latest/download/$ASSET"
-chmod +x ~/.local/bin/dot-agent-deck
+curl -fsSL -o ~/.local/bin/agent-worker-deck \
+  "https://github.com/prageethwarnakci/agent-worker-deck/releases/latest/download/$ASSET"
+chmod +x ~/.local/bin/agent-worker-deck
 ```
 
-- If `dot-agent-deck --version` reports `command not found`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell's rc file and open a new shell.
-- On macOS, if the binary is refused because it was downloaded from the internet, run `xattr -d com.apple.quarantine ~/.local/bin/dot-agent-deck`.
+- If `agent-worker-deck --version` reports `command not found`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell's rc file and open a new shell.
+- On macOS, if the binary is refused because it was downloaded from the internet, run `xattr -d com.apple.quarantine ~/.local/bin/agent-worker-deck`.
 - For a specific release, replace `latest/download` with `download/<tag>`, for example `download/v0.44.0`.
 
 **Optional: check where the file came from**, with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
-gh attestation verify ~/.local/bin/dot-agent-deck \
-  --repo vfarcic/dot-agent-deck \
-  --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
+gh attestation verify ~/.local/bin/agent-worker-deck \
+  --repo prageethwarnakci/agent-worker-deck \
+  --signer-workflow prageethwarnakci/agent-worker-deck/.github/workflows/release.yml
 ```
 
 It should report a verified attestation. If it does not, delete the file and download it again from the release page.
 
 ## Nix
 
-Requires Nix with flakes enabled. The flake builds from source for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`; on an Intel Mac use Homebrew or a downloaded binary.
+Requires Nix with flakes enabled. The flake builds from source for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`; on an Intel Mac use a downloaded binary.
 
 Run it once without installing:
 
 ```bash
-nix run github:vfarcic/dot-agent-deck
-nix run github:vfarcic/dot-agent-deck -- hooks install   # arguments after -- reach the binary
+nix run github:prageethwarnakci/agent-worker-deck
+nix run github:prageethwarnakci/agent-worker-deck -- hooks install   # arguments after -- reach the binary
 ```
 
 Install it into your user profile:
 
 ```bash
-nix profile install github:vfarcic/dot-agent-deck
+nix profile install github:prageethwarnakci/agent-worker-deck
 ```
 
-To pin a release, append its tag: `github:vfarcic/dot-agent-deck/<tag>`. Tags from before the flake was added have no flake and fail to build.
+To pin a release, append its tag: `github:prageethwarnakci/agent-worker-deck/<tag>`. Tags from before the flake was added have no flake and fail to build.
 
 **As a flake input** (NixOS or home-manager):
 
 ```nix
 {
-  inputs.dot-agent-deck.url = "github:vfarcic/dot-agent-deck";
+  inputs.dot-agent-deck.url = "github:prageethwarnakci/agent-worker-deck";
   # Optional: build against your nixpkgs instead of the one this flake pins.
   # Your nixpkgs must then carry rustc 1.99.1 or newer.
   inputs.dot-agent-deck.inputs.nixpkgs.follows = "nixpkgs";

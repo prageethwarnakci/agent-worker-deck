@@ -84,7 +84,7 @@ impl Remote {
         let home = root.join("remote-home");
         let local = root.join("client-home");
         let stubs = root.join("stubs");
-        let installed = home.join(".local/bin/dot-agent-deck");
+        let installed = home.join(".local/bin/agent-worker-deck");
         let retained = root.join("retained-build");
         let attach = root.join("remote-attach.sock");
         let successor = root.join("successor.pid");

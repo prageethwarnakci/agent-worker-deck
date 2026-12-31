@@ -332,7 +332,7 @@ fn upgrade_dialog_003_show_command_plan_offers_only_close() {
             "missing plan line {line:?}\n{text}"
         );
     }
-    assert!(text.contains("brew upgrade dot-agent-deck"), "{text}");
+    assert!(text.contains("brew upgrade agent-worker-deck"), "{text}");
     assert!(text.contains("> Close"), "{text}");
     assert!(!flat_text.contains("Cancel"), "{text}");
     assert!(!text.contains("  Upgrade"), "{text}");

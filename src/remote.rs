@@ -1812,7 +1812,7 @@ pub struct RemoteEntry {
     pub install: Option<String>,
     /// Absolute path of the deck binary on the remote, recorded when it is not
     /// [`REMOTE_INSTALL_PATH`] — today, a Homebrew install's
-    /// `<prefix>/bin/dot-agent-deck`. `connect`, `remote doctor` and the hook
+    /// `<prefix>/bin/agent-worker-deck`. `connect`, `remote doctor` and the hook
     /// install run this path; `None` means [`REMOTE_INSTALL_PATH`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary: Option<RemoteBinaryPath>,
@@ -2398,7 +2398,7 @@ pub enum RemoteAddError {
     #[error("The remote's Homebrew prefix cannot be used: {detail}")]
     UnsafeHomebrewPrefix { detail: String },
     #[error(
-        "`brew upgrade dot-agent-deck` on remote failed (exit {status}): {stderr}\nThe remote's deck is installed by Homebrew, so it is upgraded through Homebrew and never by downloading a second copy."
+        "`brew upgrade agent-worker-deck` on remote failed (exit {status}): {stderr}\nThe remote's deck is installed by Homebrew, so it is upgraded through Homebrew and never by downloading a second copy."
     )]
     BrewUpgradeFailed { status: i32, stderr: String },
     /// PRD #164: the host is Windows, and its ssh server runs commands in
@@ -2484,10 +2484,10 @@ fn build_install_command(
     // concurrent upgrade's in-flight download.
     let install_cmd = format!(
         "mkdir -p ~/.local/bin \
-         && tmp=~/.local/bin/.dot-agent-deck.$$ \
+         && tmp=~/.local/bin/.agent-worker-deck.$$ \
          && curl -fsSL {url} -o \"$tmp\" \
          && chmod 0755 \"$tmp\" \
-         && mv \"$tmp\" ~/.local/bin/dot-agent-deck"
+         && mv \"$tmp\" ~/.local/bin/agent-worker-deck"
     );
     Ok((url, install_cmd))
 }
@@ -2580,7 +2580,7 @@ fn install_and_verify(
         // A non-interactive ssh shell typically doesn't have `~/.local/bin`
         // on PATH, so a bare `dot-agent-deck` lookup fails for binaries
         // placed at the standard install location.
-        let v = executor.run(target, "~/.local/bin/dot-agent-deck --version")?;
+        let v = executor.run(target, "~/.local/bin/agent-worker-deck --version")?;
         if v.status != 0 {
             return Err(RemoteAddError::VersionMismatch {
                 actual: format!("(exit {}) {}", v.status, scrub_remote_text(&v.stderr)),
@@ -2661,7 +2661,7 @@ fn replaced_but_unverified(binary: &str, check: RemoteAddError) -> RemoteAddErro
 struct RemoteInstall {
     /// An executable exists at [`REMOTE_INSTALL_PATH`].
     local_bin: bool,
-    /// The prefix of a Homebrew that has the `dot-agent-deck` formula
+    /// The prefix of a Homebrew that has the `agent-worker-deck` formula
     /// installed and linked, when there is one.
     homebrew_prefix: Option<String>,
     /// Formula that owns the linked binary, validated against the two names
@@ -2670,12 +2670,12 @@ struct RemoteInstall {
 }
 
 impl RemoteInstall {
-    /// The Homebrew install's `<prefix>/bin/dot-agent-deck` — the symlink
+    /// The Homebrew install's `<prefix>/bin/agent-worker-deck` — the symlink
     /// Homebrew keeps pointing at the current keg, so it survives upgrades
     /// where a `Cellar/<version>` path would not.
     fn homebrew_binary(&self) -> Option<RemoteBinaryPath> {
         let prefix = self.homebrew_prefix.as_deref()?;
-        RemoteBinaryPath::try_from(format!("{prefix}/bin/dot-agent-deck")).ok()
+        RemoteBinaryPath::try_from(format!("{prefix}/bin/agent-worker-deck")).ok()
     }
 }
 
@@ -2701,11 +2701,11 @@ fn install_probe_command() -> String {
             "for dad_brew in \"$(command -v brew 2>/dev/null)\" {brews}; do ",
             "[ -n \"$dad_brew\" ] && [ -x \"$dad_brew\" ] || continue; ",
             "dad_prefix=$(\"$dad_brew\" --prefix 2>/dev/null) || continue; ",
-            "[ -x \"$dad_prefix/bin/dot-agent-deck\" ] || continue; ",
-            "for dad_formula in dot-agent-deck dot-agent-deck-beta; do ",
+            "[ -x \"$dad_prefix/bin/agent-worker-deck\" ] || continue; ",
+            "for dad_formula in agent-worker-deck agent-worker-deck-beta; do ",
             "\"$dad_brew\" list --formula \"$dad_formula\" >/dev/null 2>&1 || continue; ",
             "dad_keg=$(\"$dad_brew\" --prefix \"$dad_formula\" 2>/dev/null) || continue; ",
-            "[ \"$dad_prefix/bin/dot-agent-deck\" -ef \"$dad_keg/bin/dot-agent-deck\" ] || continue; ",
+            "[ \"$dad_prefix/bin/agent-worker-deck\" -ef \"$dad_keg/bin/agent-worker-deck\" ] || continue; ",
             "echo \"homebrew=$dad_prefix\"; echo \"formula=$dad_formula\"; exit 0; ",
             "done; ",
             "done; ",
@@ -2759,8 +2759,9 @@ fn homebrew_binary_from(probe: CappedOutput) -> Result<Option<RemoteBinaryPath>,
         line.strip_prefix("homebrew=")
             .filter(|prefix| !prefix.is_empty())
     });
-    Ok(prefix
-        .and_then(|prefix| RemoteBinaryPath::try_from(format!("{prefix}/bin/dot-agent-deck")).ok()))
+    Ok(prefix.and_then(|prefix| {
+        RemoteBinaryPath::try_from(format!("{prefix}/bin/agent-worker-deck")).ok()
+    }))
 }
 
 /// Record in the deck list at `remotes_path` a Homebrew binary found and
@@ -2823,8 +2824,8 @@ fn detect_install(
     };
     let homebrew_formula = match (homebrew.is_empty(), formula) {
         (true, "") => None,
-        (false, "dot-agent-deck") => Some("dot-agent-deck"),
-        (false, "dot-agent-deck-beta") => Some("dot-agent-deck-beta"),
+        (false, "agent-worker-deck") => Some("agent-worker-deck"),
+        (false, "agent-worker-deck-beta") => Some("agent-worker-deck-beta"),
         _ => return Err(probe_failed(&probe.stdout)),
     };
     let install = RemoteInstall {
@@ -2912,7 +2913,7 @@ impl Installed {
 ///
 /// - **Homebrew** owns the install when [`detect_install`] finds the formula.
 ///   Nothing is downloaded and nothing is written to [`REMOTE_INSTALL_PATH`].
-///   `brew upgrade dot-agent-deck` runs only when `run_brew_upgrade` is set
+///   `brew upgrade agent-worker-deck` runs only when `run_brew_upgrade` is set
 ///   (`remote upgrade` without `--no-install`); `remote add` registers the
 ///   install as it is. Homebrew cannot install a chosen version, so the
 ///   version that landed is what is recorded, and a difference from
@@ -4148,29 +4149,32 @@ mod tests {
         );
         assert_eq!(
             RemoteDeckBinary::DefaultInstall.as_shell_word(),
-            "~/.local/bin/dot-agent-deck",
+            "~/.local/bin/agent-worker-deck",
             "the default keeps its `~` for the remote shell to expand"
         );
-        let homebrew = RemoteDeckBinary::try_from("/opt/homebrew/bin/dot-agent-deck").unwrap();
-        assert_eq!(homebrew.as_shell_word(), "/opt/homebrew/bin/dot-agent-deck");
+        let homebrew = RemoteDeckBinary::try_from("/opt/homebrew/bin/agent-worker-deck").unwrap();
+        assert_eq!(
+            homebrew.as_shell_word(),
+            "/opt/homebrew/bin/agent-worker-deck"
+        );
         for refused in [
             "",
             "/",
             "dot-agent-deck",
-            "bin/dot-agent-deck",
-            "~/bin/dot-agent-deck",
-            "~other/.local/bin/dot-agent-deck",
-            "/opt/my bin/dot-agent-deck",
-            "/opt/bin/dot-agent-deck\t",
-            "/opt/bin/dot-agent-deck\n",
-            "/opt/bin/dot-agent-deck;rm -rf ~",
-            "/opt/bin/dot-agent-deck&&id",
-            "/opt/bin/dot-agent-deck|id",
+            "bin/agent-worker-deck",
+            "~/bin/agent-worker-deck",
+            "~other/.local/bin/agent-worker-deck",
+            "/opt/my bin/agent-worker-deck",
+            "/opt/bin/agent-worker-deck\t",
+            "/opt/bin/agent-worker-deck\n",
+            "/opt/bin/agent-worker-deck;rm -rf ~",
+            "/opt/bin/agent-worker-deck&&id",
+            "/opt/bin/agent-worker-deck|id",
             "/opt/bin/$(id)",
             "/opt/bin/`id`",
             "/opt/bin/$HOME",
-            "/opt/bin/dot-agent-deck>x",
-            "/opt/bin/dot-agent-deck<x",
+            "/opt/bin/agent-worker-deck>x",
+            "/opt/bin/agent-worker-deck<x",
             "/opt/bin/'dot-agent-deck'",
             "/opt/bin/\"dot-agent-deck\"",
             "/opt/bin/dot*",
@@ -4188,7 +4192,8 @@ mod tests {
         }
         let row = RemoteEntry {
             binary: Some(
-                RemoteBinaryPath::try_from("/opt/homebrew/bin/dot-agent-deck".to_string()).unwrap(),
+                RemoteBinaryPath::try_from("/opt/homebrew/bin/agent-worker-deck".to_string())
+                    .unwrap(),
             ),
             ..entry_with_binary_none()
         };
@@ -4523,7 +4528,7 @@ mod tests {
             "install command must `mv` the temp file into place: {install_cmd}"
         );
         assert!(
-            install_cmd.contains(".dot-agent-deck."),
+            install_cmd.contains(".agent-worker-deck."),
             "install command must download to a sibling temp file: {install_cmd}"
         );
         assert!(
@@ -4838,7 +4843,8 @@ mod tests {
         assert!(msg.contains("cannot execute binary file"), "{msg}");
         assert!(msg.contains("an unverified build"), "{msg}");
 
-        let brew_probe = || ssh_ok("local-bin=\nhomebrew=/opt/homebrew\nformula=dot-agent-deck\n");
+        let brew_probe =
+            || ssh_ok("local-bin=\nhomebrew=/opt/homebrew\nformula=agent-worker-deck\n");
         let executor = ScriptedSsh::new([brew_probe(), ssh_ok(""), version_fails()]);
         let err = install_or_upgrade(
             &executor,
@@ -4857,7 +4863,7 @@ mod tests {
             matches!(
                 &err,
                 RemoteAddError::ReplacedButUnverified { binary, on_disk, .. }
-                    if binary == "/opt/homebrew/bin/dot-agent-deck" && on_disk == UNVERIFIED_BUILD
+                    if binary == "/opt/homebrew/bin/agent-worker-deck" && on_disk == UNVERIFIED_BUILD
             ),
             "{err:?}"
         );
@@ -4986,7 +4992,8 @@ mod tests {
             "{err}"
         );
 
-        let brew_probe = || ssh_ok("local-bin=\nhomebrew=/opt/homebrew\nformula=dot-agent-deck\n");
+        let brew_probe =
+            || ssh_ok("local-bin=\nhomebrew=/opt/homebrew\nformula=agent-worker-deck\n");
         let executor = ScriptedSsh::new([brew_probe(), unknown()]);
         let err = install_or_upgrade(
             &executor,
@@ -5327,9 +5334,9 @@ mod tests {
 /// string-matched. Stand-ins, named for what they stand in for:
 ///
 /// - `brew` is a script that answers `--prefix`, `list --formula
-///   dot-agent-deck` and `upgrade dot-agent-deck` the way Homebrew does,
-///   swapping a `Cellar/dot-agent-deck/<version>` keg in behind
-///   `<prefix>/bin/dot-agent-deck`, which is a symlink into the Cellar as a
+///   agent-worker-deck` and `upgrade agent-worker-deck` the way Homebrew does,
+///   swapping a `Cellar/agent-worker-deck/<version>` keg in behind
+///   `<prefix>/bin/agent-worker-deck`, which is a symlink into the Cellar as a
 ///   real brew install is.
 /// - `curl` is a script that writes a deck stand-in to its `-o` path, so the
 ///   `~/.local/bin` installer "succeeds" exactly as it does against a real
@@ -5459,17 +5466,19 @@ pub(crate) mod homebrew_remote_tests {
 
             if let Some(v) = fixture.brew {
                 let keg = |v: &str| {
-                    brew_prefix.join(format!("Cellar/dot-agent-deck/{v}/bin/dot-agent-deck"))
+                    brew_prefix.join(format!(
+                        "Cellar/agent-worker-deck/{v}/bin/agent-worker-deck"
+                    ))
                 };
                 write_script(&keg(v), &deck_script(v, &log));
                 std::fs::create_dir_all(brew_prefix.join("bin")).unwrap();
-                symlink(keg(v), brew_prefix.join("bin/dot-agent-deck")).unwrap();
+                symlink(keg(v), brew_prefix.join("bin/agent-worker-deck")).unwrap();
                 let new_keg = keg(fixture.tap);
                 let upgrade = if fixture.brew_upgrade_fails {
                     "echo 'Error: dot-agent-deck is pinned' >&2\nexit 1".to_string()
                 } else {
                     format!(
-                        "mkdir -p '{new_dir}'\ncat > '{new_keg}' <<'EOF'\n{deck}EOF\nchmod 0755 '{new_keg}'\nln -sfn '{new_keg}' \"$prefix/bin/dot-agent-deck\"",
+                        "mkdir -p '{new_dir}'\ncat > '{new_keg}' <<'EOF'\n{deck}EOF\nchmod 0755 '{new_keg}'\nln -sfn '{new_keg}' \"$prefix/bin/agent-worker-deck\"",
                         new_dir = new_keg.parent().unwrap().display(),
                         new_keg = new_keg.display(),
                         deck = deck_script(fixture.tap, &log),
@@ -5478,7 +5487,7 @@ pub(crate) mod homebrew_remote_tests {
                 write_script(
                     &brew_prefix.join("bin/brew"),
                     &format!(
-                        "#!/bin/sh\nprefix='{prefix}'\ncase \"$1\" in\n--prefix) if [ \"$2\" = dot-agent-deck ]; then printf '%s\\n' \"$prefix/Cellar/dot-agent-deck/{version}\"; else printf '%s\\n' \"$prefix\"; fi ;;\nlist) [ \"$2\" = --formula ] && [ \"$3\" = dot-agent-deck ] && [ -d \"$prefix/Cellar/dot-agent-deck\" ] ;;\nupgrade)\necho \"brew $*\" >> '{log}'\n{upgrade} ;;\n*) exit 1 ;;\nesac\n",
+                        "#!/bin/sh\nprefix='{prefix}'\ncase \"$1\" in\n--prefix) if [ \"$2\" = agent-worker-deck ]; then printf '%s\\n' \"$prefix/Cellar/agent-worker-deck/{version}\"; else printf '%s\\n' \"$prefix\"; fi ;;\nlist) [ \"$2\" = --formula ] && [ \"$3\" = agent-worker-deck ] && [ -d \"$prefix/Cellar/agent-worker-deck\" ] ;;\nupgrade)\necho \"brew $*\" >> '{log}'\n{upgrade} ;;\n*) exit 1 ;;\nesac\n",
                         prefix = brew_prefix.display(),
                         version = v,
                         log = log.display(),
@@ -5487,7 +5496,7 @@ pub(crate) mod homebrew_remote_tests {
             }
             if let Some(v) = fixture.local_bin {
                 write_script(
-                    &home.join(".local/bin/dot-agent-deck"),
+                    &home.join(".local/bin/agent-worker-deck"),
                     &deck_script(v, &log),
                 );
             }
@@ -5532,11 +5541,11 @@ pub(crate) mod homebrew_remote_tests {
         }
 
         pub(crate) fn local_bin_copy(&self) -> PathBuf {
-            self.home.join(".local/bin/dot-agent-deck")
+            self.home.join(".local/bin/agent-worker-deck")
         }
 
         pub(crate) fn brew_binary(&self) -> PathBuf {
-            self.brew_prefix.join("bin/dot-agent-deck")
+            self.brew_prefix.join("bin/agent-worker-deck")
         }
 
         pub(crate) fn version_of(&self, binary: &Path) -> String {
@@ -5605,10 +5614,10 @@ pub(crate) mod homebrew_remote_tests {
         });
         let stable_keg = remote
             .brew_prefix
-            .join("Cellar/dot-agent-deck/0.44.0/bin/dot-agent-deck");
+            .join("Cellar/agent-worker-deck/0.44.0/bin/agent-worker-deck");
         let beta_keg = remote
             .brew_prefix
-            .join("Cellar/dot-agent-deck-beta/0.44.0-rc.1/bin/dot-agent-deck");
+            .join("Cellar/agent-worker-deck-beta/0.44.0-rc.1/bin/agent-worker-deck");
         write_script(&stable_keg, &deck_script("0.44.0", &remote.log));
         write_script(&beta_keg, &deck_script("0.44.0-rc.1", &remote.log));
         std::fs::create_dir_all(remote.brew_prefix.join("bin")).unwrap();
@@ -5616,7 +5625,7 @@ pub(crate) mod homebrew_remote_tests {
         write_script(
             &remote.brew_prefix.join("bin/brew"),
             &format!(
-                "#!/bin/sh\ncase \"$1\" in\n--prefix) case \"$2\" in\ndot-agent-deck) echo '{stable}' ;;\ndot-agent-deck-beta) echo '{beta}' ;;\n*) echo '{prefix}' ;;\nesac ;;\nlist) [ \"$2\" = --formula ] && case \"$3\" in dot-agent-deck|dot-agent-deck-beta) true ;; *) false ;; esac ;;\nupgrade) echo \"brew $*\" >> '{log}' ;;\n*) exit 1 ;;\nesac\n",
+                "#!/bin/sh\ncase \"$1\" in\n--prefix) case \"$2\" in\nagent-worker-deck) echo '{stable}' ;;\nagent-worker-deck-beta) echo '{beta}' ;;\n*) echo '{prefix}' ;;\nesac ;;\nlist) [ \"$2\" = --formula ] && case \"$3\" in agent-worker-deck|agent-worker-deck-beta) true ;; *) false ;; esac ;;\nupgrade) echo \"brew $*\" >> '{log}' ;;\n*) exit 1 ;;\nesac\n",
                 prefix = remote.brew_prefix.display(),
                 stable = stable_keg.parent().unwrap().parent().unwrap().display(),
                 beta = beta_keg.parent().unwrap().parent().unwrap().display(),
@@ -5634,13 +5643,13 @@ pub(crate) mod homebrew_remote_tests {
         );
         assert_eq!(
             detect_install(&shell, &target).unwrap().homebrew_formula,
-            Some("dot-agent-deck-beta")
+            Some("agent-worker-deck-beta")
         );
         remote.register_legacy_entry("0.44.0-rc.1");
         let (upgraded, _) = remote.upgrade(BrewAt::OnPath, "0.44.0-rc.1", false);
         upgraded.expect("upgrade keeps the beta formula");
         assert!(
-            remote.log().contains("brew upgrade dot-agent-deck-beta"),
+            remote.log().contains("brew upgrade agent-worker-deck-beta"),
             "the beta formula, not stable, owns this install"
         );
         assert!(!remote.local_bin_copy().exists());
@@ -5679,7 +5688,7 @@ pub(crate) mod homebrew_remote_tests {
                 "{brew_at:?}: nothing may be downloaded: {log}"
             );
             assert!(
-                log.contains("brew upgrade dot-agent-deck"),
+                log.contains("brew upgrade agent-worker-deck"),
                 "{brew_at:?}: the upgrade must go through brew: {log}"
             );
             assert_eq!(
@@ -5770,6 +5779,44 @@ pub(crate) mod homebrew_remote_tests {
         let err = result.expect_err("version mismatch");
         assert_eq!(err.installed_version(), None);
         assert_eq!(err.installed_binary(), None);
+    }
+
+    /// Scenario: issue #24. The remote has upstream's Homebrew formula
+    /// installed and linked, and `remote upgrade` runs against it. Nothing is
+    /// run through `brew`, upstream's binary keeps its version, and the release
+    /// is installed as `~/.local/bin/agent-worker-deck`.
+    #[test]
+    fn upgrade_leaves_upstreams_homebrew_formula_alone() {
+        let remote = Remote::new(Fixture {
+            brew: None,
+            local_bin: None,
+            tap: "0.43.0",
+            brew_upgrade_fails: false,
+        });
+        let keg = remote
+            .brew_prefix
+            .join("Cellar/dot-agent-deck/0.40.0/bin/dot-agent-deck");
+        write_script(&keg, &deck_script("0.40.0", &remote.log));
+        let linked = remote.brew_prefix.join("bin/dot-agent-deck");
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        symlink(&keg, &linked).unwrap();
+        write_script(
+            &remote.brew_prefix.join("bin/brew"),
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n--prefix) if [ -n \"$2\" ]; then echo '{keg}'; else echo '{prefix}'; fi ;;\nlist) [ \"$3\" = dot-agent-deck ] ;;\nupgrade) echo \"brew $*\" >> '{log}' ;;\nesac\n",
+                keg = keg.parent().unwrap().parent().unwrap().display(),
+                prefix = remote.brew_prefix.display(),
+                log = remote.log.display(),
+            ),
+        );
+        remote.register_legacy_entry("0.40.0");
+
+        let (result, _) = remote.upgrade(BrewAt::OnPath, "0.43.0", false);
+        result.expect("the upgrade installs this repository's release");
+
+        assert!(!remote.log().contains("brew upgrade"), "{}", remote.log());
+        assert_eq!(remote.version_of(&linked), "dot-agent-deck 0.40.0");
+        assert!(remote.home.join(".local/bin/agent-worker-deck").exists());
     }
 
     /// Control: a remote with no Homebrew install keeps today's behaviour —
@@ -5935,7 +5982,7 @@ pub(crate) mod homebrew_remote_tests {
         result.expect("upgrade must succeed");
         let log = remote.log();
 
-        assert!(log.contains("brew upgrade dot-agent-deck"), "{log}");
+        assert!(log.contains("brew upgrade agent-worker-deck"), "{log}");
         assert!(!log.contains("curl "), "{log}");
         assert_eq!(
             remote.version_of(&remote.local_bin_copy()),
@@ -5948,7 +5995,7 @@ pub(crate) mod homebrew_remote_tests {
                 && out.contains(&brew_binary)
                 && out.contains(REMOTE_INSTALL_PATH)
                 && out.contains("uses the Homebrew one")
-                && out.contains("`ssh user@mac 'rm ~/.local/bin/dot-agent-deck'`"),
+                && out.contains("`ssh user@mac 'rm ~/.local/bin/agent-worker-deck'`"),
             "both installs, the one in use and the cleanup must be named: {out}"
         );
         assert_eq!(remote.entry().remote_binary(), brew_binary);
@@ -6342,11 +6389,11 @@ pub(crate) mod homebrew_remote_tests {
     fn a_registry_binary_with_shell_metacharacters_is_refused() {
         let legacy = "[[remotes]]\nname = \"old\"\ntype = \"ssh\"\nhost = \"u@h\"\nport = 22\nversion = \"0.40.0\"\nadded_at = \"2026-01-01T00:00:00Z\"\ninstall = \"homebrew\"\n";
         for hostile in [
-            "/opt/homebrew/bin/dot-agent-deck; rm -rf ~",
+            "/opt/homebrew/bin/agent-worker-deck; rm -rf ~",
             "/opt/homebrew/bin/$(id)",
-            "/opt/home brew/bin/dot-agent-deck",
-            "opt/homebrew/bin/dot-agent-deck",
-            "/opt/homebrew/bin/dot-agent-deck\n",
+            "/opt/home brew/bin/agent-worker-deck",
+            "opt/homebrew/bin/agent-worker-deck",
+            "/opt/homebrew/bin/agent-worker-deck\n",
         ] {
             let text = format!("{legacy}binary = {hostile:?}\n");
             assert!(
@@ -6354,11 +6401,11 @@ pub(crate) mod homebrew_remote_tests {
                 "{hostile:?} must be refused"
             );
         }
-        let text = format!("{legacy}binary = \"/opt/homebrew/bin/dot-agent-deck\"\n");
+        let text = format!("{legacy}binary = \"/opt/homebrew/bin/agent-worker-deck\"\n");
         let file: RemotesFile = toml::from_str(&text).expect("a safe path must parse");
         assert_eq!(
             file.remotes[0].remote_binary(),
-            "/opt/homebrew/bin/dot-agent-deck"
+            "/opt/homebrew/bin/agent-worker-deck"
         );
         let round_trip: RemotesFile =
             toml::from_str(&toml::to_string_pretty(&file).unwrap()).unwrap();
@@ -6558,7 +6605,7 @@ mod windows_host_tests {
             r"C:\Users\deck^&calc\dot-agent-deck.exe",
             "C:\\Users\\deck\n\\dot-agent-deck.exe",
             r"C:\Users\dé\dot-agent-deck.exe",
-            "/usr/local/bin/dot-agent-deck",
+            "/usr/local/bin/agent-worker-deck",
         ] {
             assert!(
                 WindowsBinaryPath::try_from(bad.to_string()).is_err(),
@@ -6596,7 +6643,7 @@ mod windows_host_tests {
         // A Unix binary's lines are what they were.
         assert_eq!(
             RemoteDeckBinary::DefaultInstall.command("--version"),
-            "~/.local/bin/dot-agent-deck --version"
+            "~/.local/bin/agent-worker-deck --version"
         );
         for unsafe_value in ["", "a\"b", "%PATH%", "a!b!", "a\r\nb"] {
             assert!(!cmd_value_is_safe(unsafe_value), "{unsafe_value:?}");
@@ -6620,7 +6667,8 @@ mod windows_host_tests {
             last_connected: None,
             install: None,
             binary: Some(
-                RemoteBinaryPath::try_from("/opt/homebrew/bin/dot-agent-deck".to_string()).unwrap(),
+                RemoteBinaryPath::try_from("/opt/homebrew/bin/agent-worker-deck".to_string())
+                    .unwrap(),
             ),
             id: None,
             user: None,
@@ -6638,7 +6686,7 @@ mod windows_host_tests {
 
         row.platform = Some("linux-amd64".into());
         assert_eq!(row.remote_shell(), RemoteShell::Posix);
-        assert_eq!(row.remote_binary(), "/opt/homebrew/bin/dot-agent-deck");
+        assert_eq!(row.remote_binary(), "/opt/homebrew/bin/agent-worker-deck");
     }
 
     /// `remote add` onto a cmd.exe host registers the deck `where` finds:

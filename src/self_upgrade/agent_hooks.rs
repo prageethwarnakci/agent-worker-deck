@@ -431,7 +431,7 @@ mod tests {
         );
         let behind = Outcome::BrewNotUpgraded {
             brew: PathBuf::from("/opt/homebrew/bin/brew"),
-            formula: "dot-agent-deck",
+            formula: "agent-worker-deck",
             reported: Some("0.47.0".into()),
             offered: "0.48.0".into(),
             refresh_failed: None,
@@ -591,7 +591,7 @@ mod tests {
             },
         );
         let upgraded = Outcome::BrewUpgraded {
-            formula: "dot-agent-deck",
+            formula: "agent-worker-deck",
             reported: Some("0.48.0".into()),
         };
         assert_eq!(

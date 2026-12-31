@@ -645,19 +645,27 @@ have sem   || curl -fsSL https://storage.googleapis.com/sem-cli-releases/get.sh 
 hash -r
 
 step "dot-agent-deck"
-if [ ! -x "$HOME/.local/bin/dot-agent-deck" ]; then
+DECK_BIN="$HOME/.local/bin/agent-worker-deck"
+if [ ! -x "$DECK_BIN" ]; then
   [ -n "$BIN_ARCH" ] || { echo "unsupported arch $(uname -m)" >&2; exit 1; }
+  asset="dot-agent-deck-linux-$BIN_ARCH"
+  base=https://github.com/prageethwarnakci/agent-worker-deck/releases/latest/download
   mkdir -p "$HOME/.local/bin"
-  curl -fsSL -o "$HOME/.local/bin/.dot-agent-deck.part" \
-    "https://github.com/vfarcic/dot-agent-deck/releases/latest/download/dot-agent-deck-linux-$BIN_ARCH"
-  chmod +x "$HOME/.local/bin/.dot-agent-deck.part"
-  mv "$HOME/.local/bin/.dot-agent-deck.part" "$HOME/.local/bin/dot-agent-deck"
+  curl -fsSL -o "$DECK_BIN.part" "$base/$asset"
+  want="$(curl -fsSL "$base/checksums.txt" | awk -v a="$asset" '{ n = $2; sub(/^\*/, "", n) } n == a { print $1 }')"
+  if [ -z "$want" ] || [ "$want" != "$(sha256sum "$DECK_BIN.part" | cut -d' ' -f1)" ]; then
+    rm -f "$DECK_BIN.part"
+    echo "bootstrap.sh: $asset does not match the release's checksums.txt; not installed" >&2
+    exit 1
+  fi
+  chmod +x "$DECK_BIN.part"
+  mv "$DECK_BIN.part" "$DECK_BIN"
 fi
 # `hooks install` defaults to Claude Code alone (so does `remote add`); install
 # for every agent the deck ingests hooks from. Pi needs no step: the deck
 # materializes its extension each time it spawns a Pi pane.
 for agent in claude-code opencode codex devin; do
-  "$HOME/.local/bin/dot-agent-deck" hooks install --agent "$agent" | sed "s/^/  [$agent] /"
+  "$DECK_BIN" hooks install --agent "$agent" | sed "s/^/  [$agent] /"
 done
 
 # -------- 6. the relay and the resource collector (--relay) ------------------
@@ -787,7 +795,7 @@ if [ "$RELAY_INSTALL" = 1 ]; then
   if [ ! -x "$COLLECTOR_BIN" ]; then
     [ -n "$BIN_ARCH" ] || { echo "unsupported arch $(uname -m)" >&2; exit 1; }
     asset="dot-agent-deck-collector-linux-$BIN_ARCH"
-    base=https://github.com/vfarcic/dot-agent-deck/releases/latest/download
+    base=https://github.com/prageethwarnakci/agent-worker-deck/releases/latest/download
     mkdir -p "$HOME/.local/bin"
     curl -fsSL -o "$COLLECTOR_BIN.part" "$base/$asset"
     want="$(curl -fsSL "$base/checksums.txt" | awk -v a="$asset" '{ n = $2; sub(/^\*/, "", n) } n == a { print $1 }')"

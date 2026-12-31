@@ -55,10 +55,10 @@ const PICKER_MAX_RETRIES: usize = 3;
 /// non-interactive ssh shell typically doesn't have `~/.local/bin` on PATH.
 ///
 /// Issue #1372 made the location a field on `RemoteEntry`, because a remote
-/// whose deck came from Homebrew has it at `<prefix>/bin/dot-agent-deck`
+/// whose deck came from Homebrew has it at `<prefix>/bin/agent-worker-deck`
 /// instead. A client older than that still runs this path unconditionally, so
 /// a remote whose only install is Homebrew's stays unreachable from one.
-pub const REMOTE_INSTALL_PATH: &str = "~/.local/bin/dot-agent-deck";
+pub const REMOTE_INSTALL_PATH: &str = "~/.local/bin/agent-worker-deck";
 
 /// Default budget for the version-probe ssh round-trip. Overridable via
 /// `DOT_AGENT_DECK_SSH_PROBE_TIMEOUT_SECS` — useful when a remote is reachable
@@ -1928,7 +1928,7 @@ mod tests {
     #[test]
     fn build_connect_command_has_t_flag_and_via_daemon_env() {
         let target = ssh_target("viktor@host.example.com", 22);
-        let cmd = build_connect_command(&target, "~/.local/bin/dot-agent-deck", false);
+        let cmd = build_connect_command(&target, "~/.local/bin/agent-worker-deck", false);
         let args = args_of(&cmd);
 
         // -t must be present (remote TUI requires a pty); install_path is
@@ -1975,7 +1975,7 @@ mod tests {
         // path verbatim — the remote shell expands `~`.
         let remote_cmd = args.last().expect("remote command must be present");
         assert!(
-            remote_cmd.contains("~/.local/bin/dot-agent-deck"),
+            remote_cmd.contains("~/.local/bin/agent-worker-deck"),
             "remote command must use install_path verbatim: {remote_cmd}"
         );
         assert!(
@@ -2050,7 +2050,7 @@ mod tests {
             key: Some(std::path::PathBuf::from("/tmp/key id_rsa")),
             jump: None,
         };
-        let cmd = build_connect_command(&target, "~/.local/bin/dot-agent-deck", false);
+        let cmd = build_connect_command(&target, "~/.local/bin/agent-worker-deck", false);
         let args = args_of(&cmd);
         // -p PORT must appear (custom port survives the round-trip).
         let p_pos = args.iter().position(|a| a == "-p").expect("missing -p");
@@ -2352,9 +2352,9 @@ mod tests {
 
         let entry = test_entry("mac-studio");
         for (missing_local_bin, fail_version, fail_hello, expected_path) in [
-            (true, false, false, "/opt/homebrew/bin/dot-agent-deck"),
-            (true, true, false, "/opt/homebrew/bin/dot-agent-deck"),
-            (true, false, true, "/opt/homebrew/bin/dot-agent-deck"),
+            (true, false, false, "/opt/homebrew/bin/agent-worker-deck"),
+            (true, true, false, "/opt/homebrew/bin/agent-worker-deck"),
+            (true, false, true, "/opt/homebrew/bin/agent-worker-deck"),
             (false, false, false, REMOTE_INSTALL_PATH),
         ] {
             let (_dir, path) = registry_with(&entry);
@@ -3805,7 +3805,7 @@ mod tests {
                 entry.install = Some(crate::remote::INSTALL_HOMEBREW.to_string());
                 entry.binary = Some(
                     crate::remote::RemoteBinaryPath::try_from(
-                        "/opt/homebrew/bin/dot-agent-deck".to_string(),
+                        "/opt/homebrew/bin/agent-worker-deck".to_string(),
                     )
                     .unwrap(),
                 );
@@ -3841,7 +3841,7 @@ mod tests {
 
         assert_eq!(
             *spawner.install_paths.borrow(),
-            vec!["/opt/homebrew/bin/dot-agent-deck".to_string()]
+            vec!["/opt/homebrew/bin/agent-worker-deck".to_string()]
         );
     }
 

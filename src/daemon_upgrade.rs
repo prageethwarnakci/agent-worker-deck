@@ -1772,8 +1772,8 @@ mod tests {
                     version: version.into(),
                     method,
                     binary: match method {
-                        InstallMethod::Homebrew => "/opt/homebrew/bin/dot-agent-deck".into(),
-                        _ => "~/.local/bin/dot-agent-deck".into(),
+                        InstallMethod::Homebrew => "/opt/homebrew/bin/agent-worker-deck".into(),
+                        _ => "~/.local/bin/agent-worker-deck".into(),
                     },
                 }),
                 calls: RefCell::new(Vec::new()),
@@ -1791,7 +1791,7 @@ mod tests {
                 result: Err(InstallError {
                     reason: reason.into(),
                     installed_version: Some(version.into()),
-                    installed_binary: Some("/opt/homebrew/bin/dot-agent-deck".into()),
+                    installed_binary: Some("/opt/homebrew/bin/agent-worker-deck".into()),
                 }),
                 calls: RefCell::new(Vec::new()),
             }
@@ -2046,7 +2046,7 @@ mod tests {
                 reason: reason.into(),
                 installed_version: Some("0.2.0".into()),
                 old_daemon_gone: false,
-                installed_binary: Some("/opt/homebrew/bin/dot-agent-deck".into()),
+                installed_binary: Some("/opt/homebrew/bin/agent-worker-deck".into()),
             }
         );
         assert_eq!(stages, [UpgradeStage::Installing]);
@@ -2076,7 +2076,7 @@ mod tests {
         // opening its sentence, not as nothing having changed.
         let unverified = UpgradeOutcome::Failed {
             stage: UpgradeStage::Installing,
-            reason: "~/.local/bin/dot-agent-deck on the remote was replaced, but the new binary did not pass its version check".into(),
+            reason: "~/.local/bin/agent-worker-deck on the remote was replaced, but the new binary did not pass its version check".into(),
             installed_version: Some(crate::remote::UNVERIFIED_BUILD.into()),
             old_daemon_gone: false,
             installed_binary: None,
@@ -2417,7 +2417,7 @@ mod tests {
                     reason: format!("refused: {reason:?}"),
                     installed_version: Some("0.2.0".into()),
                     old_daemon_gone: false,
-                    installed_binary: Some("~/.local/bin/dot-agent-deck".into()),
+                    installed_binary: Some("~/.local/bin/agent-worker-deck".into()),
                 }
             );
         }
@@ -2755,7 +2755,7 @@ mod tests {
     fn an_installed_build_too_old_to_probe_leaves_the_daemon_running() {
         let port = FakePort::new(
             vec![Err(PortError::InstalledBuildTooOld(
-                "the installed build at ~/.local/bin/dot-agent-deck is too old".into(),
+                "the installed build at ~/.local/bin/agent-worker-deck is too old".into(),
             ))],
             vec![],
         );
@@ -2866,20 +2866,20 @@ mod tests {
             binary: binary.into(),
         };
         for unsafe_binary in [
-            "/opt/homebrew/bin/dot-agent-deck; rm -rf ~",
-            "/opt/home brew/bin/dot-agent-deck",
+            "/opt/homebrew/bin/agent-worker-deck; rm -rf ~",
+            "/opt/home brew/bin/agent-worker-deck",
             "/opt/homebrew/bin/$(id)",
             "dot-agent-deck",
         ] {
             DaemonPort::installed(&port, &build(unsafe_binary));
             assert_eq!(
                 port.binary(),
-                "~/.local/bin/dot-agent-deck",
+                "~/.local/bin/agent-worker-deck",
                 "{unsafe_binary}"
             );
         }
-        DaemonPort::installed(&port, &build("/opt/homebrew/bin/dot-agent-deck"));
-        assert_eq!(port.binary(), "/opt/homebrew/bin/dot-agent-deck");
+        DaemonPort::installed(&port, &build("/opt/homebrew/bin/agent-worker-deck"));
+        assert_eq!(port.binary(), "/opt/homebrew/bin/agent-worker-deck");
     }
 
     /// The same case through the real ssh port: the remote binary exits with

@@ -11314,14 +11314,14 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/start/003 — Missing installs and unreachable remote hosts explain the failure.
 - **Layer:** L2 (lane 1, shared start functions, sandbox SSH shell shim).
 - **Agent:** none.
-- **Asserts:** probes and starts classify a missing binary as not-installed with a remedy naming `remote add` (and Homebrew), and an SSH connection refusal as host-unreachable naming the host; the suggested action is Reconnect and no daemon spawns.
+- **Asserts:** probes and starts classify a missing binary as not-installed with a remedy naming `remote add`, and an SSH connection refusal as host-unreachable naming the host; the suggested action is Reconnect and no daemon spawns.
 - **Does not assert:** real network failure, SSH authentication or host-key verification.
 - **Platform coverage:** linux+mac.
 
 ##### remote/start/004 — A Homebrew-only host is found, started and recorded (issue #1675).
 - **Layer:** L2 (lane 1, shared start functions, real daemon binary, sandbox SSH shell shim, stand-in `brew` on the remote PATH).
 - **Agent:** none.
-- **Asserts:** with the deck-list row recording no binary and `~/.local/bin/dot-agent-deck` missing, the check finds the Homebrew binary and reports not-running (not not-installed); the row now records `install = "homebrew"` and that binary; a start from the recorded row runs it, returns Started, and the daemon answers Hello at the configured socket with one spawn.
+- **Asserts:** with the deck-list row recording no binary and `~/.local/bin/agent-worker-deck` missing, the check finds the Homebrew binary and reports not-running (not not-installed); the row now records `install = "homebrew"` and that binary; a start from the recorded row runs it, returns Started, and the daemon answers Hello at the configured socket with one spawn.
 - **Does not assert:** a real Homebrew install or SSH server, the desktop's rendering, or a start that itself discovers the binary (the unit tests in `src/daemon_start.rs` cover that path).
 - **Platform coverage:** linux+mac.
 
@@ -11480,7 +11480,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### upgrade/upgrade-dialog/003 — Show-command plans (Homebrew without `brew` and Scoop) show readable instructions and offer only Close.
 - **Layer:** L1 (dialog state machine + `TestBackend` + `insta`).
 - **Agent:** none.
-- **Asserts:** the core's lines with `brew upgrade dot-agent-deck`; per-user and machine-wide Windows Scoop copies show, in order, quitting the TUI, stopping the daemon with the warning that its agents stop, the complete `agent-worker-deck daemon stop` command, and the complete Scoop update command, with `--global` and an administrator terminal for a machine-wide copy, followed by the bucket-refresh advice; `> Close` and no Cancel or Upgrade option; `y` does nothing and Enter and Escape close.
+- **Asserts:** the core's lines with `brew upgrade agent-worker-deck`; per-user and machine-wide Windows Scoop copies show, in order, quitting the TUI, stopping the daemon with the warning that its agents stop, the complete `agent-worker-deck daemon stop` command, and the complete Scoop update command, with `--global` and an administrator terminal for a machine-wide copy, followed by the bucket-refresh advice; `> Close` and no Cancel or Upgrade option; `y` does nothing and Enter and Escape close.
 - **Does not assert:** copying the command (the TUI has no copy button; the terminal's own selection copies it).
 - **Platform coverage:** mac+linux+windows.
 
@@ -11707,11 +11707,11 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** a download that answers no version at all (core unit tests).
 - **Platform coverage:** mac+linux.
 
-##### upgrade/cli-upgrade/005 — The other copy is looked for inside the test's own system folder, and found there.
+##### upgrade/cli-upgrade/005 — An installed desktop app is not offered, because this repository publishes none.
 - **Layer:** L2 (lane 1, real subprocess, fake release server, the `e2e`-only `DOT_AGENT_DECK_TEST_SYSTEM_ROOT` seam and a sandbox `dpkg-query`).
 - **Agent:** none.
-- **Asserts:** exit 0, and a second section headed `DOT Deck (desktop app): update available: …` saying it was installed from the `.deb`, for a bundled CLI the test put under the re-rooted `/usr/bin`.
-- **Does not assert:** the macOS `/Applications` lookup (core unit tests), upgrading the desktop copy.
+- **Asserts:** exit 0, the CLI's own plan, and no desktop app or `.deb` section, with a bundled CLI the test put under the re-rooted `/usr/bin` and a `dpkg-query` reporting its package installed.
+- **Does not assert:** the macOS `/Applications` lookup (core unit tests).
 - **Platform coverage:** linux amd64 (prints `SKIP:` elsewhere: the `.deb` ships for Linux amd64 only).
 
 ##### upgrade/cli-upgrade/006 — Ctrl+C while `upgrade --yes` runs a command stops that command and says it was cancelled.

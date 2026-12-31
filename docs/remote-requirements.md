@@ -28,7 +28,7 @@ What a host must provide before DOT Deck (`dot-agent-deck`) can register it with
 
 `remote add` reads only `uname -s -m`, not the distribution. Two things vary:
 
-- **glibc.** The Linux release binaries need glibc. On a musl distribution such as Alpine, install the deck from source or with [Nix](installation.md#nix), put it (or a symlink) at `~/.local/bin/dot-agent-deck`, and register with `--no-install --version <the version it reports>`. Build it with `DAD_VERSION=<x.y.z>` set or from a tagged checkout, since `remote add` refuses a version ending in `+unknown`.
+- **glibc.** The Linux release binaries need glibc. On a musl distribution such as Alpine, install the deck from source or with [Nix](installation.md#nix), put it (or a symlink) at `~/.local/bin/agent-worker-deck`, and register with `--no-install --version <the version it reports>`. Build it with `DAD_VERSION=<x.y.z>` set or from a tagged checkout, since `remote add` refuses a version ending in `+unknown`.
 - **systemd** is needed only to [run the daemon as a service](daemon-service.md).
 
 ### ssh access
@@ -77,7 +77,7 @@ If the host cannot reach something your laptop can (an internal git server behin
 
 | What | Where on the host |
 |---|---|
-| The binary | `~/.local/bin/dot-agent-deck`, or `<homebrew prefix>/bin/dot-agent-deck` ([Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)) |
+| The binary | `~/.local/bin/agent-worker-deck`, or `<homebrew prefix>/bin/agent-worker-deck` ([Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)) |
 | Configuration | `~/.config/dot-agent-deck/` |
 | Claude Code hooks | `~/.claude/settings.json` |
 | Hook socket | `$DOT_AGENT_DECK_SOCKET`; else `$XDG_RUNTIME_DIR/dot-agent-deck.sock`; else `dot-agent-deck-<uid>/hook.sock` in the temp directory (`$TMPDIR`, or `/tmp`) |
@@ -96,7 +96,7 @@ If the host cannot reach something your laptop can (an internal git server behin
 **Across reboots.** Agents do not survive a reboot, and the daemon stays down until a client starts it. To start it at boot and after a crash, run on the host:
 
 ```bash
-~/.local/bin/dot-agent-deck daemon install
+~/.local/bin/agent-worker-deck daemon install
 sudo loginctl enable-linger "$USER"
 ```
 
@@ -157,7 +157,7 @@ sudo pmset -a disksleep 0
 
 **Sockets are in the temp directory**, since macOS sets no `XDG_RUNTIME_DIR`, unless you set the socket variables in `~/.zshenv` ([Daemon socket security](#daemon-socket-security)).
 
-**Restarting after a reboot** needs the LaunchAgent that `~/.local/bin/dot-agent-deck daemon install` writes; launchd restarts it after a crash. It starts at GUI login, not at boot, so an unattended Mac needs automatic login (which FileVault blocks at startup), and it does not read your shell profile apart from `PATH`: put variables such as `ANTHROPIC_API_KEY` in its `EnvironmentVariables` ([Run the Daemon as a Service](daemon-service.md#macos)).
+**Restarting after a reboot** needs the LaunchAgent that `~/.local/bin/agent-worker-deck daemon install` writes; launchd restarts it after a crash. It starts at GUI login, not at boot, so an unattended Mac needs automatic login (which FileVault blocks at startup), and it does not read your shell profile apart from `PATH`: put variables such as `ANTHROPIC_API_KEY` in its `EnvironmentVariables` ([Run the Daemon as a Service](daemon-service.md#macos)).
 
 ## What is not required
 

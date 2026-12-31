@@ -10,7 +10,7 @@
 **Run several AI coding agents at once — Claude Code, Codex, OpenCode and others — and see what every one of them is doing, in a desktop app or in your terminal.**
 
 [![CI](https://github.com/vfarcic/dot-agent-deck/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vfarcic/dot-agent-deck/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/vfarcic/dot-agent-deck)](https://github.com/vfarcic/dot-agent-deck/releases/latest)
+[![Release](https://img.shields.io/github/v/release/vfarcic/dot-agent-deck)](https://github.com/prageethwarnakci/agent-worker-deck/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 <p align="center">
@@ -21,17 +21,11 @@
 
 ## Install
 
-**To install `agent-worker-deck`** (this repository's terminal UI and CLI, on Linux or macOS), [build it from source](docs/installation.md#build-from-source). The methods below install upstream's `dot-agent-deck`.
+**To install `agent-worker-deck`** (this repository's terminal UI and CLI, on Linux or macOS), [build it from source](docs/installation.md#build-from-source). Once it has a release, you can download it instead.
 
-**The desktop app** (macOS on Apple Silicon and Linux amd64): download the `.dmg` or the `.deb` from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest); [Installation → Desktop app](https://deck.devopstoolkit.ai/docs/installation.md) says how to install it.
+**The desktop app** (macOS on Apple Silicon and Linux amd64): download the `.dmg` or the `.deb` from the [latest release](https://github.com/prageethwarnakci/agent-worker-deck/releases/latest); [Installation → Desktop app](https://deck.devopstoolkit.ai/docs/installation.md) says how to install it.
 
-**The terminal UI and the CLI** (macOS and Linux; Windows through WSL):
-
-```bash
-brew tap vfarcic/tap && brew install dot-agent-deck
-```
-
-No Homebrew? [Installation](https://deck.devopstoolkit.ai/docs/installation.md) has the desktop app's details, the binary download and Nix.
+**The terminal UI and the CLI** (macOS and Linux; Windows through WSL): [Installation](docs/installation.md#download-binary) has the desktop app's details, the binary download and Nix.
 
 ## Your first agent
 

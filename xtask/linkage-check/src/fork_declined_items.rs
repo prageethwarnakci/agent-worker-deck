@@ -28,13 +28,16 @@
 //!    or rename one unseen. A new file is added to `KNOWN_WORKFLOWS` once it
 //!    has been checked.
 //!
+//! 7. No workflow step publishes to a Homebrew tap: a step running
+//!    `task homebrew-publish` carries the upstream-only gate (issue #24).
+//!
 //! **Only what files show.** A workflow can also be disabled in GitHub's
 //! settings, which is how the release, release-publish, tag-release, agent
 //! review and agentic maintenance workflows are off. No file records that, so
 //! enabling one of them does not fail this check.
 //!
-//! Upstream pointers that issue #24 still tracks (Homebrew tap, bootstrap
-//! script, download URLs in scripts and docs) are deliberately not checked.
+//! Other upstream pointers (the bootstrap script, download URLs in scripts and
+//! docs, the Taskfile's own Homebrew tasks) are not checked.
 
 use std::path::Path;
 
@@ -44,7 +47,7 @@ pub const NAME: &str = "fork-declined-items";
 
 pub const SUMMARY: &str = "What this repository removed or turned off stays that way: no \
      `.mcp.json`, Windows, desktop app, docs site, stale, main-red and `nix` jobs gated off, \
-     `build-macos` off on pull requests, a release repository that is this repository's own, and no workflow \
+     `build-macos` off on pull requests, a release repository that is this repository's own, no Homebrew tap publication, and no workflow \
      file this repository does not know. Workflows \
      disabled only in GitHub's settings are not visible to it.";
 
@@ -155,6 +158,7 @@ fn check_jobs(root: &Path, file: &str, doc: &Yaml, failures: &mut Vec<String>) {
     };
     for (id, job) in jobs {
         let Some(id) = id.as_str() else { continue };
+        check_tap_publish(file, id, job, failures);
         // A bare `if: false` is a YAML boolean, not a string.
         let condition = match &job["if"] {
             Yaml::String(s) => s.as_str(),
@@ -191,6 +195,25 @@ fn check_jobs(root: &Path, file: &str, doc: &Yaml, failures: &mut Vec<String>) {
             failures.push(format!(
                 "{WORKFLOW_DIR}/{file}: `{id}` is turned on for pull requests; its `if:` must \
                  require `{NOT_ON_PULL_REQUEST}`: {POINTER}"
+            ));
+        }
+    }
+}
+
+fn check_tap_publish(file: &str, id: &str, job: &Yaml, failures: &mut Vec<String>) {
+    let gated = |node: &Yaml| {
+        node["if"]
+            .as_str()
+            .is_some_and(|condition| requires(condition, UPSTREAM_GATE))
+    };
+    for step in job["steps"].as_vec().into_iter().flatten() {
+        let publishes = step["run"]
+            .as_str()
+            .is_some_and(|run| run.contains("task homebrew-publish"));
+        if publishes && !gated(step) && !gated(job) {
+            failures.push(format!(
+                "{WORKFLOW_DIR}/{file}: job `{id}` publishes a Homebrew formula to upstream's \
+                 tap; the step's `if:` must require `{UPSTREAM_GATE}`: {POINTER}"
             ));
         }
     }
@@ -430,6 +453,26 @@ mod tests {
     #[test]
     fn an_empty_tree_passes() {
         assert_eq!(run(tree(&[]).path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_homebrew_publish_step_must_be_gated() {
+        let step = "    runs-on: ubuntu-latest\n    steps:\n      - run: task homebrew-publish\n";
+        assert_one_failure(
+            &failures_for(
+                ".github/workflows/release-publish.yml",
+                &format!("jobs:\n  publish:\n{step}"),
+            ),
+            "publishes a Homebrew formula",
+        );
+        let gated = format!("{step}        if: {UPSTREAM_GATE}\n");
+        assert_eq!(
+            failures_for(
+                ".github/workflows/release-publish.yml",
+                &format!("jobs:\n  publish:\n{gated}"),
+            ),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

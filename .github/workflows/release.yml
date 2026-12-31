@@ -333,7 +333,7 @@ jobs:
               raise SystemExit
           pointer = ("\n\n---\n\n*These notes are truncated to fit GitHub's 125,000-character "
                      "limit on a release body. The complete entry is in "
-                     "[CHANGELOG.md](https://github.com/vfarcic/dot-agent-deck/blob/main/CHANGELOG.md).*\n")
+                     "[CHANGELOG.md](https://github.com/prageethwarnakci/agent-worker-deck/blob/main/CHANGELOG.md).*\n")
           budget = LIMIT - RESERVE - len(pointer)
           # ALWAYS an entry boundary when one exists, however early it falls.
           # This used to drop to `rfind("\n")` when the last `- **` sat in the
@@ -1999,11 +1999,11 @@ jobs:
             printf "### Desktop app\n\n"
             printf "The \`dot-agent-deck-desktop-<platform>.<ext>\` assets are DOT Deck's desktop app. Each platform's paragraph below says whether its asset is signed. The \`dot-agent-deck-desktop-alpha-*\` packages are byte-identical copies of these under the names that desktop apps from earlier releases look for when they upgrade themselves, and \`checksums-desktop-alpha.txt\` lists their checksums under those names; download the names without \`alpha\`.\n\n"
             printf "**Verify what you downloaded, before you do anything else with it.** No OS checks build provenance on your behalf, so this is the step that tells you where the file actually came from -- for an unsigned asset it is the only one, and it is the prerequisite for the platform steps below rather than an alternative to them. Every asset this release uploads carries [build provenance](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations) -- the CLI binaries, the desktop packages, and the \`checksums.txt\`, \`checksums-desktop.txt\` and \`checksums-desktop-alpha.txt\` manifests. That is a stronger claim than a checksum: it says this exact file was produced by this repository's release workflow, from a named commit, rather than merely that it matches a number printed on the same page that served it. The manifests are covered for the same reason you would read one at all -- a list of hashes you check everything else against is the file worth swapping. GitHub's own **Source code** archives are the one exception: GitHub synthesizes those from the tag rather than this workflow uploading them.\n\n"
-            printf "\`\`\`sh\ngh attestation verify <the-file-you-downloaded> --repo vfarcic/dot-agent-deck --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml\n\`\`\`\n\n"
+            printf "\`\`\`sh\ngh attestation verify <the-file-you-downloaded> --repo prageethwarnakci/agent-worker-deck --signer-workflow prageethwarnakci/agent-worker-deck/.github/workflows/release.yml\n\`\`\`\n\n"
             printf "If that does not report a verified attestation from this repository's release workflow, stop there: do not install the file, and do not override any warning your OS raises about it.\n\n"
           } > "$NOTE"
           if [ "$SIGNED" = "true" ]; then
-            printf "**macOS** (\`.dmg\`) -- signed with this project's Apple Developer ID and notarized by Apple, with the notarization ticket stapled to both the app and the disk image. Open the disk image, drag DOT Deck (Agent Deck.app) to /Applications and launch it: macOS should ask only to confirm opening an app downloaded from the internet. If it instead reports the app as damaged or from an unidentified developer, do not override that -- report it at https://github.com/vfarcic/dot-agent-deck/issues.\n\n" >> "$NOTE"
+            printf "**macOS** (\`.dmg\`) -- signed with this project's Apple Developer ID and notarized by Apple, with the notarization ticket stapled to both the app and the disk image. Open the disk image, drag DOT Deck (Agent Deck.app) to /Applications and launch it: macOS should ask only to confirm opening an app downloaded from the internet. If it instead reports the app as damaged or from an unidentified developer, do not override that -- report it at https://github.com/prageethwarnakci/agent-worker-deck/issues.\n\n" >> "$NOTE"
           fi
           if [ "$SIGNED" = "false" ]; then
             {

@@ -119,11 +119,11 @@ case " $* " in
 esac
 
 case " $* " in
-    *"dot-agent-deck --version"*)
+    *"agent-worker-deck --version"*)
         printf 'dot-agent-deck %s\n' "$SSH_STUB_VERSION"
         exit 0
         ;;
-    *"dot-agent-deck daemon hello"*)
+    *"agent-worker-deck daemon hello"*)
         printf '{"ok":true,"server_version":%s}\n' "$SSH_STUB_PROTOCOL"
         exit 0
         ;;

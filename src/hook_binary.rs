@@ -1919,8 +1919,9 @@ pub const REMEDY_UPGRADE_OR_REINSTALL: &str = "Upgrade the dot-agent-deck the ho
 
 /// What the user does about hooks that run another binary (issue #1637 F3):
 /// run `hooks install` from this deck when this deck would pin itself, else
-/// upgrade the copy the hooks run, through Homebrew when that is where it came
-/// from (`homebrew`). The command is composed only from this deck's own
+/// upgrade the copy the hooks run. No `brew` command is offered for a Homebrew
+/// copy (`homebrew`): this repository publishes no formula, so that copy is
+/// upstream's (issue #24). The command is composed only from this deck's own
 /// install path and fixed text, never from anything a hook line sent, for this
 /// platform's default shell ([`Shell::CURRENT`]).
 pub fn remedy_for(deck: &DeckIdentity, homebrew: bool, agents: &[AgentType]) -> Remedy {
@@ -1929,7 +1930,7 @@ pub fn remedy_for(deck: &DeckIdentity, homebrew: bool, agents: &[AgentType]) -> 
 
 fn remedy_for_shell(
     deck: &DeckIdentity,
-    homebrew: bool,
+    _homebrew: bool,
     agents: &[AgentType],
     shell: Shell,
 ) -> Remedy {
@@ -1951,9 +1952,6 @@ fn remedy_for_shell(
         if !command.is_empty() && command.len() <= MAX_NOTICE_COMMAND_BYTES {
             return run(command);
         }
-    }
-    if homebrew {
-        return run("brew upgrade dot-agent-deck".to_string());
     }
     Remedy {
         text: REMEDY_UPGRADE_OR_REINSTALL.to_string(),
@@ -2223,8 +2221,8 @@ mod tests {
         assert_eq!(
             remedy_for(&other, true, &[AgentType::ClaudeCode]),
             Remedy {
-                text: "Run:".into(),
-                command: Some("brew upgrade dot-agent-deck".into()),
+                text: REMEDY_UPGRADE_OR_REINSTALL.into(),
+                command: None,
             }
         );
         // This deck's own path is quoted as one shell word.
@@ -2391,8 +2389,9 @@ mod tests {
         assert_eq!(notices[0].remedy, REMEDY_UPGRADE_OR_REINSTALL);
         assert_eq!(notices[0].command, None);
 
-        // A Homebrew spelling offers the fixed `brew` command. Homebrew's
-        // prefixes are Unix paths.
+        // A Homebrew spelling offers no `brew` command: the formula it would
+        // upgrade is upstream's (issue #24). Homebrew's prefixes are Unix
+        // paths.
         #[cfg(unix)]
         {
             let homebrew = "/opt/homebrew/bin/dot-agent-deck";
@@ -2408,8 +2407,8 @@ mod tests {
                 .iter()
                 .find(|notice| notice.binary == homebrew)
                 .expect("the Homebrew copy's notice");
-            assert_eq!(brew.remedy, "Run:");
-            assert_eq!(brew.command.as_deref(), Some("brew upgrade dot-agent-deck"));
+            assert_eq!(brew.remedy, REMEDY_UPGRADE_OR_REINSTALL);
+            assert_eq!(brew.command, None);
         }
     }
 

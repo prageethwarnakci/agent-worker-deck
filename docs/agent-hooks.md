@@ -69,9 +69,9 @@ An upgrade of the CLI from the desktop app, the TUI or `dot-agent-deck upgrade` 
 If an agent's hooks call a `dot-agent-deck` older than the deck you are running, for example after you upgrade the desktop app but not the Homebrew copy the hooks call, the deck names the agents, the copy, both versions and the fix:
 
 - **Desktop app:** a strip under that daemon's header, on the Dashboard and the daemon's screen, with a **Copy** button for the command.
-- **TUI:** a line at the bottom of the dashboard, such as `⚠ Claude Code, Codex hooks run dot-agent-deck 0.45.1 (/opt/homebrew/bin/dot-agent-deck); this deck is 0.46.0 — Run: brew upgrade dot-agent-deck`. A narrow terminal shortens it and can drop the fix; widen it or use the desktop app.
+- **TUI:** a line at the bottom of the dashboard, such as `⚠ Claude Code hooks run dot-agent-deck 0.45.1 (/opt/homebrew/bin/dot-agent-deck); this deck is 0.46.0 — Run: /home/you/.local/bin/agent-worker-deck hooks install --agent claude-code`. A narrow terminal shortens it and can drop the fix; widen it or use the desktop app.
 
-The fix is `Run: brew upgrade dot-agent-deck` (a Homebrew copy), `Run: <path> hooks install --agent <agent>` (PowerShell form on Windows), or, when no command can be offered, upgrade the copy the notice names or run `hooks install` from the copy you want. The notice goes within about a minute of the hooks no longer calling the old copy.
+The fix is `Run: <path> hooks install --agent <agent>` (PowerShell form on Windows), or, when no command can be offered, upgrade the copy the notice names or run `hooks install` from the copy you want. The notice goes within about a minute of the hooks no longer calling the old copy.
 
 **The desktop app run from its disk image (macOS).** Opened straight from the disk image or from Downloads, with no other `dot-agent-deck` in `~/.local/bin` or on your `PATH`, the app installs no hooks, and both clients say `Agent hooks are off` with `Move DOT Deck (Agent Deck.app) to /Applications and reopen it to turn agent hooks on.`
 
