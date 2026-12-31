@@ -22061,19 +22061,15 @@ impl AgentPtyRegistry {
     }
 
     /// Issue #49: whether `pane` is still some agent's, running or not: a
-    /// record that no close has removed, a child whose termination a close
-    /// could not confirm and whose pane nothing has taken over, or a respawn
-    /// between its old record and its new one. A client's start is refused
-    /// such a pane.
+    /// record that no close has removed, or a respawn between its old record
+    /// and its new one. A client's start is refused such a pane. A child whose
+    /// termination a close could not confirm does not hold it: its record was
+    /// removed by that close, and a successor is admitted (issue #1677).
     fn pane_not_closed_locked(inner: &RegistryInner, pane: &str) -> bool {
         inner
             .agents
             .values()
             .any(|a| a.pane_id_env.as_deref() == Some(pane))
-            || inner
-                .unconfirmed_agents
-                .values()
-                .any(|a| !a.pane_handed_over && a.record.pane_id_env.as_deref() == Some(pane))
             || inner
                 .respawning_members
                 .values()
