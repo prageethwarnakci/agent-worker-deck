@@ -115,7 +115,7 @@ If Blocked never appears for Claude Code or OpenCode, the hook or plugin may be 
 
 ## Message delivery
 
-The desktop tile and the TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` once the agent has received them. On a TUI card the line follows the agent's name on the name row; narrow cards shorten it to `✉N` or leave it out. A message that cannot be delivered shows **Error** and a `not delivered: …` notice. The `Prmt:` line shows `✉ <subject>` for a deck message. Delivery means receipt, not that the task is finished.
+The desktop tile and the TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` once the agent has received them. On a TUI card the line follows the agent's name on the name row; a long name is shortened with `…` to make room, and narrow cards shorten the line to `✉N` or leave it out. A message that cannot be delivered shows **Error** and a `not delivered: …` notice. The `Prmt:` line shows `✉ <subject>` for a deck message. Delivery means receipt, not that the task is finished.
 
 - A task reported as not delivered can still arrive, so check the agent's pane before posting it again.
 - A message Claude Code, OpenCode or Pi has kept for an hour without starting on it shows a one-time reminder with **Retry** and **Cancel**; the agent may still be working on it.

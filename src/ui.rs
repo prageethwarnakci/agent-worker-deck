@@ -33138,9 +33138,10 @@ fn render_session_card(
         Line::from(Span::styled(truncate_with_ellipsis(&text, w), style))
     };
     // Whether the first status row says something is wrong or waits for the
-    // user, which on a 3-row card outranks the inbox line (issue #13).
-    // Background work does not.
-    let first_row_outranks_inbox = !attention.is_empty() || (question_row && background.is_none());
+    // user, which on a 3-row card the name is cut for and which outranks the
+    // inbox line (issue #13). Background work does not.
+    let folded_is_warning = !attention.is_empty() || (question_row && background.is_none());
+    let first_reason_width = attention.first().map(|(text, _)| drawn_width(text));
     let shares_row = density == CardDensity::Minimal && !attention.is_empty();
     // The rows the wrapped notice may take: what the card has left after its
     // tools and every other status row, between one and
@@ -33210,15 +33211,6 @@ fn render_session_card(
         .map(|name| tidied(name))
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| tidied(&id_display));
-    let (name, label) = card_name_text(&name, kind_label, w);
-    let mut used = drawn_width(&name) + drawn_width(&label);
-    let inbox_line = if is_placeholder {
-        None
-    } else {
-        session
-            .card_inbox()
-            .and_then(|inbox| card_inbox_line(&inbox, used, w))
-    };
     // A 3-row card has one inner row: name, inbox line, then `Dir:`, dropped
     // right to left. A status row takes `Dir:`'s place (issue #1568).
     let fold_dir = area.height == 3;
@@ -33227,22 +33219,33 @@ fn render_session_card(
     } else {
         None
     };
-    // A status row that outranks the inbox line keeps the room it has with no
-    // inbox: the line is drawn only where that row still fits whole after it.
-    let inbox_line = match (&folded_status, inbox_line) {
-        (Some(status), Some(line)) if first_row_outranks_inbox => {
-            let status_width: usize = status
+    // A folded status row that is a warning: the name is cut to leave it room,
+    // and it outranks the inbox line. Background work is not one.
+    let warning = folded_status
+        .as_ref()
+        .filter(|_| folded_is_warning)
+        .map(|status| {
+            let whole: usize = status
                 .spans
                 .iter()
                 .map(|span| drawn_width(&span.content))
                 .sum();
-            let gap = if used > 0 { CARD_NAME_ROW_GAP.len() } else { 0 };
-            let whole =
-                used + gap + drawn_width(&line) + CARD_NAME_ROW_GAP.len() + status_width <= w;
-            whole.then_some(line)
-        }
-        (_, line) => line,
+            // The background count appended to a reason is not part of the
+            // warning, so only the reason and the `…` after it are kept room.
+            let reason =
+                first_reason_width.map_or(whole, |width| width + usize::from(whole > width));
+            FoldedWarning {
+                whole,
+                readable: reason.min(CARD_WARNING_READABLE),
+            }
+        });
+    let inbox = if is_placeholder {
+        None
+    } else {
+        session.card_inbox()
     };
+    let (name, label, inbox_line) = fit_name_row(&name, kind_label, inbox.as_ref(), warning, w);
+    let mut used = drawn_width(&name) + drawn_width(&label);
 
     let mut name_spans: Vec<Span<'_>> = vec![
         Span::styled(name, Style::default().fg(palette::ROLE_NAME)),
@@ -33344,17 +33347,101 @@ fn cut_to_columns(text: &str, columns: usize) -> String {
         .collect()
 }
 
+/// Issue #13: the columns of a card's name that deck text on the name row does
+/// not cut into, the length of `orchestrator`. A name no wider than this stays
+/// whole beside it.
+const CARD_NAME_FLOOR: usize = 12;
+
+/// The columns of a 3-row card's warning that the name is cut to leave, where
+/// the warning is at least that long.
+const CARD_WARNING_READABLE: usize = 16;
+
+/// What stands between a dispatcher's name and its label.
+const DISPATCHER_SEPARATOR: &str = " · ";
+
+/// The warning that shares a 3-row card's name row, in drawn columns.
+#[derive(Debug, Clone, Copy)]
+struct FoldedWarning {
+    /// The whole status row, as it would be drawn alone.
+    whole: usize,
+    /// The part of it that the name is cut to leave room for.
+    readable: usize,
+}
+
+/// Issue #13: what a card's name row of `columns` holds before `Dir:` or a
+/// status: the name, a dispatcher's label (empty for every other card) and the
+/// inbox line.
+///
+/// The name is cut, down to [`CARD_NAME_FLOOR`] columns, to make room for the
+/// full inbox line (`✉2 queued`, `✉ delivered`), and failing that for the
+/// pending count alone (`✉2`). A dispatcher's label stays whole beside the line
+/// where both fit; otherwise it gives way as [`card_name_text`] says, keeping
+/// its letter. A `warning` outranks the line, which is then drawn where the
+/// warning still fits whole after it, and the name is cut to leave the warning
+/// its readable part. With no deck text to make room for, or too narrow a row
+/// for any beside a name at the floor, the name row is [`card_name_text`]'s
+/// over the whole width.
+fn fit_name_row(
+    name: &str,
+    kind: Option<&str>,
+    inbox: Option<&crate::inbox_display::CardInbox>,
+    warning: Option<FoldedWarning>,
+    columns: usize,
+) -> (String, String, Option<String>) {
+    let floor = drawn_width(&card_name_text(name, None, CARD_NAME_FLOOR, CARD_NAME_FLOOR).0);
+    let gap = if floor == 0 {
+        0
+    } else {
+        CARD_NAME_ROW_GAP.len()
+    };
+    let (labelled, lettered) = kind.map_or((floor, floor), |kind| {
+        let mark = &kind[kind.find('(').unwrap_or(kind.len())..];
+        (
+            floor + drawn_width(DISPATCHER_SEPARATOR) + drawn_width(kind),
+            floor + drawn_width(mark),
+        )
+    });
+    let after = warning.map_or(0, |warning| gap + warning.whole);
+    let fits = |beside: usize, text: &String| beside + gap + drawn_width(text) + after <= columns;
+    let full = inbox.and_then(|inbox| inbox.full_text());
+    let short = inbox.and_then(|inbox| inbox.short_text());
+    let line = [full.clone(), short.clone()]
+        .into_iter()
+        .flatten()
+        .find(|text| fits(labelled, text))
+        .or_else(|| short.or(full).filter(|text| fits(lettered, text)));
+    // The columns left to the name and label, where deck text takes some.
+    let left = match (&line, warning) {
+        (Some(line), _) => Some(columns - gap - drawn_width(line) - after),
+        (None, Some(warning)) if columns > lettered + gap => {
+            Some(columns.saturating_sub(gap + warning.readable).max(lettered))
+        }
+        _ => None,
+    };
+    let (name, label) = match left {
+        Some(left) => card_name_text(name, kind, left, CARD_NAME_FLOOR),
+        None => card_name_text(name, kind, columns, DISPATCHER_NAME_FLOOR),
+    };
+    (name, label, line)
+}
+
 /// What a card's name row of `columns` opens with: the name, and a
 /// dispatcher's label after it (`kind`, `Dispatcher` or `Dispatcher(B)`), the
 /// label empty for every other card.
 ///
 /// A lettered orchestrator name too wide for the row is cut inside the word so
 /// that the letter stays (issue #15). A dispatcher's row gives up, in this
-/// order: the end of the name, down to [`DISPATCHER_NAME_FLOOR`] columns; the
-/// end of the word, which keeps the letter (`Dispatc…(B)`); the word; and the
-/// space between the name and the letter (issue #37). The inbox line is not
-/// considered here: the name is never shortened for it (issue #13).
-fn card_name_text(name: &str, kind: Option<&str>, columns: usize) -> (String, String) {
+/// order: the end of the name, down to `name_floor` columns; the end of the
+/// word, which keeps the letter (`Dispatc…(B)`); the word; and the space
+/// between the name and the letter (issue #37). `name_floor` is
+/// [`DISPATCHER_NAME_FLOOR`], or [`CARD_NAME_FLOOR`] where [`fit_name_row`]
+/// makes room for deck text.
+fn card_name_text(
+    name: &str,
+    kind: Option<&str>,
+    columns: usize,
+    name_floor: usize,
+) -> (String, String) {
     use crate::orchestrator_names::{fit_lettered, fit_word, letter_mark};
     let Some(kind) = kind else {
         let fitted = match letter_mark(name) {
@@ -33365,18 +33452,17 @@ fn card_name_text(name: &str, kind: Option<&str>, columns: usize) -> (String, St
         };
         return (fitted, String::new());
     };
-    const SEPARATOR: &str = " · ";
-    let whole = format!("{SEPARATOR}{kind}");
+    let whole = format!("{DISPATCHER_SEPARATOR}{kind}");
     let room = columns.saturating_sub(drawn_width(&whole));
-    let floor = cut_to_columns(name, DISPATCHER_NAME_FLOOR);
+    let floor = cut_to_columns(name, name_floor);
     let floor_width = drawn_width(&floor);
     if room >= floor_width {
         return (cut_to_columns(name, room), whole);
     }
     let (word, mark) = kind.split_at(kind.find('(').unwrap_or(kind.len()));
-    let room = columns.saturating_sub(floor_width + drawn_width(SEPARATOR));
+    let room = columns.saturating_sub(floor_width + drawn_width(DISPATCHER_SEPARATOR));
     if let Some(short) = fit_word(word, mark, room) {
-        return (floor, format!("{SEPARATOR}{short}"));
+        return (floor, format!("{DISPATCHER_SEPARATOR}{short}"));
     }
     if !mark.is_empty() {
         for gap in [" ", ""] {
@@ -33477,27 +33563,6 @@ fn collapse_blanks(text: &str) -> String {
         out.push_str(cluster);
     }
     out
-}
-
-/// PRD #1666 section 2.8, issue #13: the inbox text a card draws after the name on its
-/// name row — the full line (`✉2 queued`, `✉ delivered`) where the row holds it
-/// after the name and the gap, the pending count alone (`✉2`) where only that
-/// fits, else nothing. `name_width` and `row_width` are drawn columns.
-fn card_inbox_line(
-    inbox: &crate::inbox_display::CardInbox,
-    name_width: usize,
-    row_width: usize,
-) -> Option<String> {
-    let gap = if name_width == 0 {
-        0
-    } else {
-        CARD_NAME_ROW_GAP.len()
-    };
-    let fits = |text: &String| name_width + gap + drawn_width(text) <= row_width;
-    inbox
-        .full_text()
-        .filter(fits)
-        .or_else(|| inbox.short_text().filter(fits))
 }
 
 /// Issue #1678: a Minimal card's one content row when it has both a status
@@ -49505,7 +49570,9 @@ mod tests {
     /// not, in each status and Observing, with and without a queued message and
     /// the orphaned marker. The name row always holds the first three columns
     /// of the name, and `(B)` when the label has one. The end of the name goes
-    /// before the word `Dispatcher` does, and the word before the letter.
+    /// before the word `Dispatcher` does, unless the row makes room for deck
+    /// text and the name is short enough to stay whole, and the word before the
+    /// letter.
     #[spec("dispatch/card-label/007")]
     #[test]
     fn card_label_007_a_narrow_card_keeps_the_name_then_the_letter() {
@@ -49550,7 +49617,8 @@ mod tests {
                                 }
                                 if !row.contains("Dispatcher") {
                                     assert!(
-                                        row.contains("my-…") && !row.contains("my-p"),
+                                        (row.contains("my-…") && !row.contains("my-p"))
+                                            || row.contains("my-project"),
                                         "the name goes before the word: {at}"
                                     );
                                 }
@@ -50108,8 +50176,8 @@ mod tests {
     /// Scenario: draw a card named `lead` with two messages queued, and one with
     /// a message delivered, narrowing through the widths where the whole line,
     /// the bare count and nothing fit beside the name. The line sits two spaces
-    /// after the name, the name is never cut for it, and the top border carries
-    /// the status alone.
+    /// after the name, a name of 12 columns or fewer is not cut for it, and the
+    /// top border carries the status alone.
     #[test]
     #[spec("inbox/status/041")]
     fn status_041_the_name_row_carries_the_full_line_then_the_count_then_nothing() {
@@ -50197,7 +50265,7 @@ mod tests {
 
     /// Scenario: draw three-row cards named `lead` in `api-svc`, idle with a
     /// queued message and then Blocked, narrowing the row. `Dir:` gives way
-    /// first and the inbox line next, never the name; the Blocked reason takes
+    /// first and the inbox line next, not the short name; the Blocked reason takes
     /// `Dir:`'s place and outranks the inbox line, while background work does
     /// not.
     #[test]
@@ -50228,6 +50296,236 @@ mod tests {
         // Too narrow for the reason whole after the line: the line goes.
         let narrow = row(&blocked, 24);
         assert!(narrow.starts_with("lead  ⚠ "), "{narrow}");
+    }
+
+    /// A name of 38 columns, the inside of a 40-column card.
+    const LONG_NAME: &str = "release-manager-assistant-for-payments";
+
+    /// The name row of a card number 1 named `name`, without its borders.
+    fn inner_name_row(
+        session: &SessionState,
+        name: &str,
+        width: u16,
+        density: CardDensity,
+    ) -> String {
+        card_rows(session, name, width, density)[1]
+            .trim_matches(['│', '┃'])
+            .trim_end()
+            .to_string()
+    }
+
+    fn two_queued() -> crate::inbox_display::CardInbox {
+        crate::inbox_display::CardInbox {
+            pending: 2,
+            ..Default::default()
+        }
+    }
+
+    /// Scenario: draw cards with two messages queued and a name of 38 columns,
+    /// narrowing from 40 columns. The name is cut with `…` to keep the full
+    /// line, then the count, never below 12 columns; only a row that cannot
+    /// hold the count beside 12 columns of the name leaves the line out.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_long_name_is_cut_to_keep_the_inbox_line() {
+        let session = session_with_inbox(SessionStatus::Idle, &two_queued());
+        for (width, expected) in [
+            (40, "release-manager-assistant-…  ✉2 queued"),
+            (25, "release-man…  ✉2 queued"),
+            (24, "release-manager-a…  ✉2"),
+            (18, "release-man…  ✉2"),
+            (17, "release-manage…"),
+        ] {
+            assert_eq!(
+                inner_name_row(&session, LONG_NAME, width, CardDensity::Normal),
+                expected,
+                "{width} columns"
+            );
+        }
+    }
+
+    /// Scenario: draw cards named `orchestrator`, 12 columns, with two messages
+    /// queued and then Blocked on a three-row card. The name is whole beside
+    /// the line, the count, nothing and the warning.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_name_of_twelve_columns_is_not_cut_for_deck_text() {
+        let session = session_with_inbox(SessionStatus::Idle, &two_queued());
+        for (width, expected) in [
+            (25, "orchestrator  ✉2 queued"),
+            (24, "orchestrator  ✉2"),
+            (18, "orchestrator  ✉2"),
+            (17, "orchestrator"),
+        ] {
+            assert_eq!(
+                inner_name_row(&session, "orchestrator", width, CardDensity::Normal),
+                expected,
+                "{width} columns"
+            );
+        }
+        let blocked = session_with_inbox(SessionStatus::Blocked, &two_queued());
+        for width in 17..=60u16 {
+            let row = inner_name_row(&blocked, "orchestrator", width, CardDensity::Minimal);
+            assert!(row.starts_with("orchestrator  "), "{width} columns: {row}");
+        }
+    }
+
+    /// Scenario: draw three-row cards with a 38-column name that are orphaned,
+    /// with and without queued messages, then ones with a short question. The
+    /// name is cut to leave 16 columns of the warning, or all of a shorter one,
+    /// and the inbox line is drawn only where the warning is still whole.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_long_name_leaves_a_three_row_cards_warning_readable() {
+        let mut orphaned = session_with_inbox(SessionStatus::Idle, &two_queued());
+        orphaned.orchestration_orphaned = true;
+        let mut without_inbox = make_session(SessionStatus::Idle);
+        without_inbox.orchestration_orphaned = true;
+        for session in [&orphaned, &without_inbox] {
+            for (width, expected) in [
+                (40, "release-manager-ass…  Orphaned — dele…"),
+                (30, "release-man…  Orphaned — de…"),
+            ] {
+                assert_eq!(
+                    inner_name_row(session, LONG_NAME, width, CardDensity::Minimal),
+                    expected,
+                    "{width} columns"
+                );
+            }
+        }
+        assert_eq!(
+            inner_name_row(&orphaned, LONG_NAME, 80, CardDensity::Minimal),
+            "release-manager-assistant-for-p…  ✉2 queued  Orphaned — delegation unavailable"
+        );
+
+        let now = Utc::now();
+        let asking = session_with_question(chrono::Duration::minutes(5), now);
+        assert_eq!(
+            inner_name_row(&asking, LONG_NAME, 30, CardDensity::Minimal),
+            "release-manage…  QUESTION 5m"
+        );
+    }
+
+    /// Scenario: draw 40-column three-row cards with a 38-column name that are
+    /// Blocked, whose input the deck holds, and whose doorbell is held. Each
+    /// keeps its warning on the name row after the cut name.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_long_name_keeps_each_kind_of_warning_on_the_row() {
+        let mut blocked = make_session(SessionStatus::Blocked);
+        blocked.blocked = Some(crate::state::BlockedReason {
+            kind: crate::state::BlockedKind::CreditsDepleted,
+            detected_at_ms: Utc::now().timestamp_millis(),
+            detail: Some("the provider refused the request".into()),
+            resets_at_ms: None,
+        });
+        let mut input_held = session_with_inbox(
+            SessionStatus::Idle,
+            &crate::inbox_display::CardInbox::default(),
+        );
+        input_held
+            .recent_events
+            .back_mut()
+            .expect("the inbox entry")
+            .metadata
+            .insert(
+                crate::inbox_display::CARD_INBOX_INPUT_HELD_METADATA_KEY.to_string(),
+                "queue_full".to_string(),
+            );
+        assert!(input_held.input_held_notice().is_some());
+        let doorbell = session_with_inbox(
+            SessionStatus::Idle,
+            &crate::inbox_display::CardInbox {
+                pending: 1,
+                hold: Some(crate::inbox_display::WakeHold::CannotType),
+                ..Default::default()
+            },
+        );
+        for session in [&blocked, &input_held, &doorbell] {
+            let row = inner_name_row(session, LONG_NAME, 40, CardDensity::Minimal);
+            assert!(row.starts_with("release-manager-ass…  "), "{row}");
+            assert_eq!(drawn_width(&row), 38, "{row}");
+        }
+    }
+
+    /// Scenario: draw a 40-column three-row card with a 30-column name and
+    /// background work. Neither `Dir:` nor the background line is a warning, so
+    /// the name stays whole and they take what it leaves.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_dir_and_background_do_not_cut_a_long_name() {
+        let name = "release-manager-assistant-for-";
+        let mut idle = session_with_inbox(
+            SessionStatus::Idle,
+            &crate::inbox_display::CardInbox::default(),
+        );
+        idle.cwd = Some("/work/api-svc".into());
+        let row = inner_name_row(&idle, name, 40, CardDensity::Minimal);
+        assert!(row.starts_with(&format!("{name}  Dir: ")), "{row}");
+
+        let event = idle.recent_events.back_mut().expect("the inbox entry");
+        event.background = Some(crate::event::BackgroundWork {
+            commands: 1,
+            ..Default::default()
+        });
+        event.background_revision = Some(1);
+        let row = inner_name_row(&idle, name, 40, CardDensity::Minimal);
+        assert!(row.starts_with(&format!("{name}  Backg")), "{row}");
+    }
+
+    /// Scenario: draw dispatcher cards with a 38-column name, two messages
+    /// queued and then orphaned, narrowing the row. The label stays whole
+    /// beside the inbox line where both fit, and otherwise is shortened with
+    /// its letter kept, so that the line and the warning stay on the card.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_dispatcher_label_does_not_push_deck_text_off() {
+        let row = |session: &SessionState, width: u16, density: CardDensity| {
+            let backend = ratatui::backend::TestBackend::new(width, density.card_height());
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let name = LONG_NAME.to_string();
+            terminal
+                .draw(|frame| {
+                    render_session_card(
+                        frame,
+                        frame.area(),
+                        session,
+                        0,
+                        false,
+                        Some(&name),
+                        Some("Dispatcher(B)"),
+                        Some(1),
+                        density,
+                        UiMode::Normal,
+                        None,
+                        Utc::now(),
+                        false,
+                        true,
+                    );
+                })
+                .unwrap();
+            let drawn = buffer_to_string(terminal.backend().buffer());
+            let row = drawn.lines().nth(1).unwrap_or_default();
+            row.trim_matches('│').trim_end().to_string()
+        };
+        let queued = session_with_inbox(SessionStatus::Idle, &two_queued());
+        for (width, expected) in [
+            (41, "release-man… · Dispatcher(B)  ✉2 queued"),
+            (40, "release-manager-a… · Dispatcher(B)  ✉2"),
+            (28, "release-man… · Dis…(B)  ✉2"),
+        ] {
+            assert_eq!(
+                row(&queued, width, CardDensity::Normal),
+                expected,
+                "{width} columns"
+            );
+        }
+        let mut orphaned = make_session(SessionStatus::Idle);
+        orphaned.orchestration_orphaned = true;
+        assert_eq!(
+            row(&orphaned, 40, CardDensity::Minimal),
+            "release-man… · D…(B)  Orphaned — dele…"
+        );
     }
 
     /// An OpenCode card carrying the daemon's agent notice `notice` (beside a

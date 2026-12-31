@@ -1796,10 +1796,10 @@ fn status_037_inbox_line_rides_the_name_row_and_leaves_the_title_whole() {
     }
 }
 
-/// Scenario: Render a card with two queued messages for a worker named `reviewer`, in a directory with a long name, at 24, 18, 13 and 12 columns. The inbox line gives its words for the bare count and then is left out, the name is never cut for it, and the Dir row below is cut with an ellipsis on its own.
+/// Scenario: Render a card with two queued messages for a worker named `reviewer`, in a directory with a long name, at 24, 18, 13 and 12 columns. The inbox line gives its words for the bare count and then is left out, the name of 8 columns is not cut for it, and the Dir row below is cut with an ellipsis on its own.
 #[spec("inbox/status/038")]
 #[test]
-fn status_038_the_inbox_line_degrades_and_the_name_is_not_cut() {
+fn status_038_the_inbox_line_degrades_and_a_short_name_is_not_cut() {
     let cwd = "/home/dev/dot-agent-deck-worktree-name";
     for (width, top, name_row, dir_row) in [
         (

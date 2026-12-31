@@ -10367,7 +10367,7 @@ without depending on the config struct API.
 ##### dispatch/card-label/007 — A narrow card keeps a dispatcher's name, then its letter.
 - **Layer:** L1 widget (`src/ui.rs`, `card_label_007_a_narrow_card_keeps_the_name_then_the_letter`).
 - **Agent:** none.
-- **Asserts:** from 9 to 60 columns, selected and not, in every status and Observing, with and without a queued message and the orphaned marker, the name row of a `Dispatcher(B)` card holds the first three columns of the name and `(B)`, and that of a plain `Dispatcher` card holds the first three columns of the name; the end of the name goes before the word does, and the word before the letter.
+- **Asserts:** from 9 to 60 columns, selected and not, in every status and Observing, with and without a queued message and the orphaned marker, the name row of a `Dispatcher(B)` card holds the first three columns of the name and `(B)`, and that of a plain `Dispatcher` card holds the first three columns of the name; the end of the name goes before the word does, except where the row makes room for deck text and the name stays whole, and the word before the letter.
 - **Does not assert:** cards narrower than 9 columns, or a name with wide characters.
 - **Platform coverage:** all.
 
@@ -17762,10 +17762,10 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** a card narrower or wider than 40 columns (`inbox/status/038`), the desktop tile, or the words, which `inbox/status/006` and the shared fixture pin.
 - **Platform coverage:** all.
 
-##### inbox/status/038 — The inbox line degrades from its words to the count to nothing, and the name is not cut for it.
+##### inbox/status/038 — The inbox line degrades from its words to the count to nothing, and a short name is not cut for it.
 - **Layer:** L1 (`tests/render_dashboard.rs`), TestBackend card render, 24, 18, 13 and 12 columns.
 - **Agent:** none.
-- **Asserts:** with two queued messages the name row carries `✉2 queued`, then the bare `✉2`, then the name alone, which is never cut to make room; the Dir row below, with a long directory, keeps its `Dir:  ` label and ends in `…`; every row is exactly as wide as the card.
+- **Asserts:** with two queued messages the name row carries `✉2 queued`, then the bare `✉2`, then the name alone; the name, 8 columns, is not cut to make room; the Dir row below, with a long directory, keeps its `Dir:  ` label and ends in `…`; every row is exactly as wide as the card.
 - **Does not assert:** wide-character names.
 - **Platform coverage:** all.
 
@@ -17779,7 +17779,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/status/041 — The inbox line beside the name cannot panic, overrun or be imitated, at any width.
 - **Layer:** Fast (`src/ui.rs`), the card renderer.
 - **Agent:** none.
-- **Asserts:** cards with a queued, delivered or stalled line, with a lettered orchestrator name, no directory, a wide-character one and a plain one, at every density and every width from 0 to 90, draw without panicking and draw the line at most once and never in the top border, and from 8 columns the lettered name keeps its letter; the name row carries the full line, then the count, then nothing, with the name never cut for it; a name holding the envelope glyph, an escape or a bidi override cannot pass for the line; blanks and invisible characters padding a name draw as one space or nothing, so they push neither the line nor `Dir:` off the card, and a name of blanks alone falls back to the session id.
+- **Asserts:** cards with a queued, delivered or stalled line, with a lettered orchestrator name, no directory, a wide-character one and a plain one, at every density and every width from 0 to 90, draw without panicking and draw the line at most once and never in the top border, and from 8 columns the lettered name keeps its letter; the name row carries the full line, then the count, then nothing, with a name of 12 columns or fewer not cut for it; a name holding the envelope glyph, an escape or a bidi override cannot pass for the line; blanks and invisible characters padding a name draw as one space or nothing, so they push neither the line nor `Dir:` off the card, and a name of blanks alone falls back to the session id.
 - **Does not assert:** the exact column at which each rung gives way for wide-character names.
 - **Platform coverage:** all.
 
@@ -17790,10 +17790,10 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** look-alike glyphs other than the envelope, or the directory text on a Dir row of its own.
 - **Platform coverage:** all.
 
-##### inbox/status/043 — A three-row card drops `Dir:` before the inbox line and never the name.
+##### inbox/status/043 — A three-row card drops `Dir:` before the inbox line and does not cut a short name.
 - **Layer:** Fast (`src/ui.rs`), the card renderer at Minimal density.
 - **Agent:** none.
-- **Asserts:** with a queued message, narrowing the row gives up `Dir:` first and the inbox line next, never the name; a Blocked reason takes `Dir:`'s place and outranks the inbox line, while background work does not.
+- **Asserts:** with a queued message, narrowing the row gives up `Dir:` first and the inbox line next, with the short name not cut; a Blocked reason takes `Dir:`'s place and outranks the inbox line, while background work does not.
 - **Does not assert:** the other densities (`inbox/status/037`, `inbox/status/038`).
 - **Platform coverage:** all.
 
@@ -17811,6 +17811,13 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Asserts:** an orchestrator reading Thinking with a worker's report queued, sending a `tool_start` event every 250 ms for twice the busy bound (`DOT_AGENT_DECK_INBOX_BUSY_STALL_AFTER_MS=2000`), never shows `wake_stalled` or a `wake_hold`; once it stops sending, ListAgents, `daemon status --json` (`wake_stalled: true`, `wake_hold: "no_activity"`) and the human `daemon status` row (`stalled` in INBOX) report it, and the attached TUI shows the shared `no_activity` words on the orchestrator's card, marks that card `held` and names it in the header (`✉ held: …`, issue #2387's form), without the words there; taking the report clears all of it. In the fast tier: the clock trips only after the bound since the later of the message becoming the oldest and the agent's last frame, a frame or a new oldest message restarts it, a hook stamped behind the card's newest stamp restarts it too (its arrival moves; `state::tests::a_hook_stamped_behind_the_card_still_moves_its_activity`), a status that is not Thinking, Working or Compacting stops it, an agent sending a frame every ten minutes under a fifteen-minute bound never trips it, the stall raises the tick it trips, and the hold shows at once ahead of the busy row.
 - **Does not assert:** the default fifteen-minute bound end to end; a real agent whose turn end the deck missed (#2347's blocked prompt); the desktop header (`desktop/src/lib/inboxWords.test.ts` pins its words, `inbox/status/030` the tile).
 - **Platform coverage:** Unix PTY (lane 1); all (fast).
+
+##### inbox/status/046 — A long name is cut so that the inbox line and a warning stay visible.
+- **Layer:** Fast (`src/ui.rs`), the card renderer.
+- **Agent:** none.
+- **Asserts:** a 38-column name is cut with `…` to keep the full inbox line, then the count, down to 12 columns; a name of 12 columns is not cut; a three-row card's name is cut to leave 16 columns of an orphaned warning, or all of a question badge, and Blocked, held-doorbell and held-input cards keep their warning on the row; `Dir:` and `Background:` do not cut the name; a dispatcher's label stays whole beside the line where both fit and otherwise is shortened with its letter kept.
+- **Does not assert:** wide-character names at exact widths, a delivery failure or a restore warning, which share the path asserted.
+- **Platform coverage:** all.
 
 ##### inbox/claude/001 — Supported Claude installs one status handler and one day-long native waiter per managed event.
 - **Layer:** Fast CLI (`tests/inbox_claude.rs`), isolated HOME and version stub, no daemon or credential.
