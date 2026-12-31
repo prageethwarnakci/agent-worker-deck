@@ -22266,15 +22266,16 @@ impl AgentPtyRegistry {
     }
 
     /// Issue #49: whether `pane` now belongs to someone other than `claim`'s
-    /// owner. An agent holding it in an orchestration belongs to that
-    /// orchestration. One with no orchestration is taken to be someone else's
-    /// once the pane has been closed since the claim was made.
+    /// owner. A pane nobody has closed since the claim was made is still the
+    /// claim's. After a close, only an agent of the claim's orchestration is.
     pub(crate) fn pane_reassigned(&self, pane: &str, claim: &PaneClaim) -> bool {
         Self::pane_reassigned_locked(&self.inner.lock(), pane, claim)
     }
 
     fn pane_reassigned_locked(inner: &RegistryInner, pane: &str, claim: &PaneClaim) -> bool {
-        let closed_since = inner.pane_closes.get(pane).copied().unwrap_or_default() != claim.closes;
+        if inner.pane_closes.get(pane).copied().unwrap_or_default() == claim.closes {
+            return false;
+        }
         let held = inner
             .agents
             .values()
@@ -22285,11 +22286,10 @@ impl AgentPtyRegistry {
             .values()
             .filter(|a| a.record.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
             .map(|a| a.record.tab_membership.as_ref());
-        held.chain(unconfirmed)
-            .any(|membership| match orchestration_instance_of(membership) {
-                Some(instance) => claim.instance.as_deref() != Some(instance),
-                None => closed_since,
-            })
+        held.chain(unconfirmed).any(|membership| {
+            let instance = orchestration_instance_of(membership);
+            instance.is_none() || instance != claim.instance.as_deref()
+        })
     }
 
     /// Issue #49: whether a close of `pane` has not confirmed that its agent
