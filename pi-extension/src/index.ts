@@ -119,10 +119,11 @@ export function execWithInput(
 		const finish = (code: number | null) => {
 			cleanUp();
 			// A descendant of the CLI can still hold the pipes open, which
-			// would keep them, and Pi's event loop, alive.
-			child.stdin?.destroy();
-			child.stdout?.destroy();
-			child.stderr?.destroy();
+			// would keep them, and Pi's event loop, alive. A stand-in's pipes
+			// may have no `destroy`.
+			child.stdin?.destroy?.();
+			child.stdout?.destroy?.();
+			child.stderr?.destroy?.();
 			resolve({
 				code: code ?? 1,
 				stdout: Buffer.concat(stdout).toString("utf8"),

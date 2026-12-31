@@ -998,7 +998,7 @@ describe("execWithInput", { skip: process.platform === "win32" }, () => {
 		const seen = join(execDir, "seen");
 		const bin = script(
 			"leaves-a-child",
-			`trap '' PIPE\n(sleep 3; if echo late 2>/dev/null; then echo open; else echo closed; fi > '${seen}.part'; mv '${seen}.part' '${seen}') &\nexit 0`,
+			`trap '' PIPE\n(sleep 3; if echo late 2>/dev/null; then held=open; else held=closed; fi; echo $held > '${seen}.part'; mv '${seen}.part' '${seen}') &\nexit 0`,
 		);
 		const outcome = await execWithInput([], "{}", undefined, undefined, bin);
 		assert.equal(outcome.code, 0);
