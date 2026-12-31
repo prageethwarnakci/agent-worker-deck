@@ -68,7 +68,7 @@ dot-agent-deck connect dad-dev
 
 Add `--key ~/.ssh/<key>` to `remote add` if ssh does not find your key by default. `remote add` ends with `Added remote 'dad-dev' …`, and `connect` opens an empty dashboard where `Ctrl+N` starts an agent.
 
-**5. Optional:** run `~/.local/bin/dot-agent-deck daemon install` on the host so the daemon starts with the host and after a crash ([Keep the daemon running](remote-requirements.md#keep-the-daemon-running)).
+**5. Optional:** run `~/.local/bin/agent-worker-deck daemon install` on the host so the daemon starts with the host and after a crash ([Keep the daemon running](remote-requirements.md#keep-the-daemon-running)).
 
 On a home network, the host's mDNS name (`hostname.local`) works as the address; from outside it, use a VPN such as Tailscale or ZeroTier, or a forwarded ssh port.
 

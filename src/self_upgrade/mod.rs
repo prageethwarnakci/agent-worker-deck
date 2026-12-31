@@ -1032,7 +1032,8 @@ fn reported_version_from(output: std::io::Result<CommandOutput>) -> Option<Strin
 }
 
 /// The release channel `installation` follows: `Prerelease` for the
-/// `agent-worker-deck-beta` Homebrew formula or Scoop manifest, which only ever
+/// `agent-worker-deck-beta` Homebrew formula or `dot-agent-deck-beta` Scoop
+/// manifest, which only ever
 /// receive prereleases, or for any copy whose own version is a prerelease; `Stable`
 /// otherwise. Each copy on the machine is planned on its own channel
 /// ([`plan::plan`]), so a stable copy beside a prerelease one is never offered

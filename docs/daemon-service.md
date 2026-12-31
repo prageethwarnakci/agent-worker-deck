@@ -15,7 +15,7 @@ dot-agent-deck daemon install
 On Linux it prints something like:
 
 ```
-wrote /home/you/.config/systemd/user/dot-agent-deck.service (runs /home/you/.local/bin/dot-agent-deck daemon serve)
+wrote /home/you/.config/systemd/user/dot-agent-deck.service (runs /home/you/.local/bin/agent-worker-deck daemon serve)
 the daemon is running as dot-agent-deck.service
 ```
 
@@ -86,6 +86,7 @@ It removes the unit or plist, so the daemon no longer starts at login or boot. I
 
 ## When it goes wrong
 
+- **`daemon install` says the service `already runs …, a different program`.** To give the service to this deck, stop the daemon it runs once no agents need it, delete the service file the message names, and run `agent-worker-deck daemon install` again. With a Nix install on Linux this also happens to your own service after an upgrade, because the Nix package's binary is called `dot-agent-deck` and each release has a new store path.
 - **`daemon install` says no daemon answered in time.** Run `systemctl --user status dot-agent-deck.service` and `journalctl --user -u dot-agent-deck.service`. If the service runs, your shell and the service disagree about the sockets: compare `echo $XDG_RUNTIME_DIR` with the service's (normally `/run/user/<your uid>`), and see [Where the deck puts its files](remote-requirements.md#where-the-deck-puts-its-files).
 - **`daemon install` says systemd loads `dot-agent-deck.service` from another file.** Remove an older unit of that name elsewhere in systemd's search path, or run `daemon install` from a shell without a custom `XDG_CONFIG_HOME`.
 - **Every agent stopped at once and the journal says `Failed with result 'oom-kill'`.** Run `dot-agent-deck daemon install` again; it applies at once, without stopping the agents. `systemctl --user show dot-agent-deck.service -p OOMPolicy` then reads `OOMPolicy=continue`; in a unit of your own, add that line under `[Service]`.

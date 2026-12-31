@@ -851,12 +851,12 @@ fi
 # -------- 8. what is left for the operator -----------------------------------
 
 step "versions"
-for c in dot-agent-deck claude opencode codex pi devin agy sem docker node devbox git gh; do
+for c in agent-worker-deck claude opencode codex pi devin agy sem docker node devbox git gh; do
   v=MISSING
   if have "$c"; then
     case "$c" in sem|devbox) v="$("$c" version 2>/dev/null | head -n1)" ;; *) v="$("$c" --version 2>/dev/null | head -n1)" ;; esac
   fi
-  printf '  %-15s %s\n' "$c" "${v:-installed}"
+  printf '  %-17s %s\n' "$c" "${v:-installed}"
 done
 
 step "log these in (run each on the box)"
@@ -882,10 +882,10 @@ if [ "$USE_VALS_FLAG" = 1 ]; then
   check gcloud '[ -s ~/.config/gcloud/application_default_credentials.json ]' 'gcloud auth login && gcloud auth application-default login'
 fi
 [ "$todo" -eq 0 ] && echo "  nothing — every agent is logged in"
-if [ "$USE_VALS_FLAG" = 1 ] && pgrep -u "$ME" -f 'dot-agent-deck daemon serve' >/dev/null; then
+if [ "$USE_VALS_FLAG" = 1 ] && pgrep -u "$ME" -f '(agent-worker|dot-agent)-deck daemon serve' >/dev/null; then
   echo; echo "Note: a deck daemon is already running; its agents get USE_VALS only after it is stopped and started from a fresh login (an in-app restart keeps the old environment)."
 fi
-if [ "$RELAY_FLAG" = 1 ] && pgrep -u "$ME" -f 'dot-agent-deck daemon serve' >/dev/null; then
+if [ "$RELAY_FLAG" = 1 ] && pgrep -u "$ME" -f '(agent-worker|dot-agent)-deck daemon serve' >/dev/null; then
   echo; echo "Note: a deck daemon is already running; its agents send through the relay only after it is stopped and started from a fresh login (an in-app restart keeps the old environment)."
 fi
 if [ "$RELAY_FLAG" = 1 ] && [ -f "$HOME/.config/dot-agent-deck/otel.env" ]; then

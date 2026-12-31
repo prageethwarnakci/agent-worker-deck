@@ -92,11 +92,11 @@ A value the app refuses (a character ssh would misread, a key path that is not a
 
 ## What a remote daemon must already have
 
-1. **DOT Deck installed on the host.** From a machine with the CLI, `dot-agent-deck remote add <name> <user@host>` installs `dot-agent-deck` into `~/.local/bin` on the host, sets up the agent hooks, and registers the host in `remotes.toml`. [Remote Environment Requirements](../remote-requirements.md) and [Remote Recipes](../remote-recipes.md) cover what the host needs. For the app to start the daemon there, the host's login shell must be a POSIX shell such as `bash` or `zsh`.
+1. **DOT Deck installed on the host.** From a machine with the CLI, `dot-agent-deck remote add <name> <user@host>` installs the deck as `~/.local/bin/agent-worker-deck` on the host, sets up the agent hooks, and registers the host in `remotes.toml`. [Remote Environment Requirements](../remote-requirements.md) and [Remote Recipes](../remote-recipes.md) cover what the host needs. For the app to start the daemon there, the host's login shell must be a POSIX shell such as `bash` or `zsh`.
 2. **A daemon running on it, when you want one to stay up.** A daemon exits about 30 seconds after its last client disconnects when it has no agents and no enabled schedules; the app's connection counts as a client. [Start daemon](#start-a-daemon-from-the-app) starts one whenever you need it. To keep one up, keep agents running on it, or turn the idle shutdown off on the host:
 
    ```bash
-   DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 nohup ~/.local/bin/dot-agent-deck daemon serve >/dev/null 2>&1 &
+   DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 nohup ~/.local/bin/agent-worker-deck daemon serve >/dev/null 2>&1 &
    ```
 
    To have it come back after a logout, a crash or a reboot, run `dot-agent-deck daemon install` on that machine ([Run the Daemon as a Service](../daemon-service.md)).
@@ -210,7 +210,7 @@ Three things on this machine can fall behind: the desktop app, the `dot-agent-de
 
 Upgrade a CLI that is behind rather than leaving it: a TUI started from it restarts the daemon onto its older version, and agent hooks may run its older copy.
 
-**In the TUI**, the CLI and the local daemon are the same binary. Its upgrade dialog (`u`) offers the CLI, after the desktop app when that is behind too; the next start of the TUI restarts a daemon running another version, asking first when agents run ([Upgrading → Upgrade from the TUI](../upgrading.md#upgrade-from-the-tui)).
+**In the TUI**, the CLI and the local daemon are the same binary. Its upgrade dialog (`u`) offers the CLI; the next start of the TUI restarts a daemon running another version, asking first when agents run ([Upgrading → Upgrade from the TUI](../upgrading.md#upgrade-from-the-tui)).
 
 ### Restarting the daemon onto the app's version
 

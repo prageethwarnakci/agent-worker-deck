@@ -150,8 +150,8 @@ pub struct UpgradePlan {
     /// Whether build provenance will be checked, as the plan said.
     pub provenance: ProvenanceCheck,
     /// A newer stable release, without a leading `v`, that this copy's
-    /// formula cannot reach: set only for a copy on the `dot-agent-deck-beta`
-    /// formula or Scoop manifest ([`on_beta_package`]), when a stable release is newer than both the copy and the
+    /// formula cannot reach: set only for a copy on the `agent-worker-deck-beta`
+    /// formula or `dot-agent-deck-beta` Scoop manifest ([`on_beta_package`]), when a stable release is newer than both the copy and the
     /// prerelease it is offered. The plan says how to switch formulas
     /// ([`BETA_TO_STABLE_COMMAND`]).
     pub stable_switch: Option<String>,
@@ -202,8 +202,8 @@ fn is_prerelease(version: &str) -> bool {
         == crate::version::ReleaseChannel::Prerelease
 }
 
-/// Whether `installation` was installed from the `dot-agent-deck-beta`
-/// Homebrew formula or Scoop manifest, which carry prereleases only.
+/// Whether `installation` was installed from the `agent-worker-deck-beta`
+/// Homebrew formula or the `dot-agent-deck-beta` Scoop manifest, which carry prereleases only.
 pub fn on_beta_package(installation: &Installation) -> bool {
     matches!(
         installation.method,
@@ -298,7 +298,8 @@ impl Releases {
 /// is offered the newest stable release, never a prerelease its install
 /// cannot deliver (the stable Homebrew formula receives none). A copy whose
 /// own version is a prerelease is offered the highest release known. A copy
-/// on the `agent-worker-deck-beta` formula or Scoop manifest is offered its
+/// on the `agent-worker-deck-beta` formula or `dot-agent-deck-beta` Scoop
+/// manifest is offered its
 /// package manager's upgrade only for the newest prerelease newer than it; a stable release newer than both is
 /// noticed with the command that switches formulas, and when no newer
 /// prerelease exists that notice is the whole plan.

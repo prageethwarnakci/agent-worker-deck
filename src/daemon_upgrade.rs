@@ -852,6 +852,14 @@ fn run_upgrade(
                     RestartRefusalReason::InProgress => {
                         not_restarted(NotRestartedReason::AnotherRestartInProgress)
                     }
+                    RestartRefusalReason::VersionMismatch
+                        if message.contains(UPSTREAM_NAMED_TARGET) =>
+                    {
+                        restarting_failed(format!(
+                            "{message}. {}",
+                            upstream_named_target_remedy(deck, &installed.binary)
+                        ))
+                    }
                     _ => restarting_failed(message),
                 };
             }
@@ -1063,6 +1071,21 @@ fn old_daemon_answers(daemon: &dyn DaemonPort, from: &OldDaemon) -> bool {
         Ok(Some(hello)) => from.instance.is_some() && hello.instance_id == from.instance,
         Ok(None) | Err(_) => false,
     }
+}
+
+/// What a [`RestartRefusalReason::VersionMismatch`] message holds when the
+/// daemon checked a file called `dot-agent-deck`: an earlier `remote add` or
+/// the original project's install started it, and the upgrade writes
+/// `agent-worker-deck` instead (issue #24).
+const UPSTREAM_NAMED_TARGET: &str = "/dot-agent-deck reports ";
+
+/// The next step for [`UPSTREAM_NAMED_TARGET`]. A login service starts the old
+/// file again whatever is asked of it, and `daemon install` leaves it alone,
+/// so its file has to go first.
+fn upstream_named_target_remedy(deck: &str, binary: &str) -> String {
+    format!(
+        "The daemon on that machine was started from a file called `dot-agent-deck`, which this upgrade does not replace: it installed {binary}. To switch, connect with `agent-worker-deck connect {deck}` and accept its restart prompt. If the daemon runs as a login service, instead run `{binary} daemon stop` on that machine once no agents need it, delete the service file (`~/.config/systemd/user/dot-agent-deck.service`, or on macOS `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`), and run `{binary} daemon install`."
+    )
 }
 
 /// The remedy for a daemon too old to be asked to restart.
@@ -2420,6 +2443,37 @@ mod tests {
                     installed_binary: Some("~/.local/bin/agent-worker-deck".into()),
                 }
             );
+        }
+    }
+
+    #[test]
+    fn a_daemon_started_from_the_original_file_name_is_told_how_to_switch() {
+        let message = "the installed build at /home/u/.local/bin/dot-agent-deck reports 0.1.0, not the expected 0.2.0";
+        let port = FakePort::new(
+            vec![Ok(Some(hello("0.1.0", "old")))],
+            vec![Ok(GatedQuery::Answered(RestartDaemonReply::Refused {
+                reason: RestartRefusalReason::VersionMismatch,
+                message: message.into(),
+            }))],
+        );
+        let (outcome, _) = run(
+            &FakeInstaller::ok("0.2.0", InstallMethod::LocalBin),
+            &port,
+            &NoDecider,
+            &remote_plan(),
+        );
+        let UpgradeOutcome::Failed { reason, .. } = outcome else {
+            panic!("expected a restarting failure, got {outcome:?}");
+        };
+        assert!(reason.starts_with(message), "{reason}");
+        for step in [
+            "it installed ~/.local/bin/agent-worker-deck.",
+            "`agent-worker-deck connect box`",
+            "`~/.local/bin/agent-worker-deck daemon stop`",
+            "delete the service file",
+            "`~/.local/bin/agent-worker-deck daemon install`",
+        ] {
+            assert!(reason.contains(step), "{step}: {reason}");
         }
     }
 

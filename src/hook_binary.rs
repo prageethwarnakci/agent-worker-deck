@@ -108,11 +108,11 @@ pub struct HookBinaryNotice {
     /// What to do about it, in words, composed by the daemon from its own
     /// constants. It never carries a path or anything else a hook line sent.
     /// When [`Self::command`] is set this is the lead-in to it (`Run:`), and a
-    /// client shows the two together: `Run: brew upgrade dot-agent-deck`.
+    /// client shows the two together: `Run: <path> hooks install --agent …`.
     pub remedy: String,
     /// The command that applies the fix, when there is one: composed by the
-    /// daemon only from trusted data (its own install path, shell-quoted, or
-    /// `brew upgrade dot-agent-deck`) and free of control characters. It is
+    /// daemon only from trusted data (its own install path, shell-quoted) and
+    /// free of control characters. It is
     /// what the desktop's Copy button copies, and the button is absent when
     /// this is. Additive: an older client ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1894,7 +1894,8 @@ fn has_cellar_component(path: &Path) -> bool {
 /// filesystem: a path into a `Cellar` keg, or under Homebrew's Apple silicon
 /// or Linux prefix. A trusted pin is also resolved at startup, which catches a
 /// `/usr/local/bin` link into an Intel keg; a hook line's path is not. Wrongly
-/// saying Homebrew costs a `brew upgrade` suggestion, a fixed command.
+/// saying Homebrew changes no suggestion: [`remedy_for`] offers no `brew`
+/// command.
 fn is_homebrew_spelling(binary: &str) -> bool {
     let path = Path::new(binary);
     has_cellar_component(path)

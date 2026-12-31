@@ -37,7 +37,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://api.honeycomb.io
 OTEL_EXPORTER_OTLP_HEADERS=x-honeycomb-team=<your API key>
 ```
 
-then create `~/.config/systemd/user/dot-agent-deck-collector.service` (for Homebrew or Nix, set `ExecStart` to what `command -v dot-agent-deck-collector` prints):
+then create `~/.config/systemd/user/dot-agent-deck-collector.service` (for Nix, set `ExecStart` to what `command -v dot-agent-deck-collector` prints):
 
 ```ini
 [Unit]

@@ -39,9 +39,9 @@ Issue [#1121](https://github.com/vfarcic/dot-agent-deck/issues/1121) is a neighb
 The snippet's first rung runs the far host's own binary:
 
 ```sh
-for dad_cmd in "${HOME:-}/.local/bin/dot-agent-deck" "$(command -v dot-agent-deck 2>/dev/null)" \
-    /opt/homebrew/bin/dot-agent-deck /usr/local/bin/dot-agent-deck \
-    /home/linuxbrew/.linuxbrew/bin/dot-agent-deck; do
+for dad_cmd in "${HOME:-}/.local/bin/agent-worker-deck" "$(command -v agent-worker-deck 2>/dev/null)" \
+    /opt/homebrew/bin/agent-worker-deck /usr/local/bin/agent-worker-deck \
+    /home/linuxbrew/.linuxbrew/bin/agent-worker-deck; do
   [ -n "$dad_cmd" ] && [ -x "$dad_cmd" ] || continue
   dad_answer=$("$dad_cmd" daemon endpoint 2>/dev/null); dad_rc=$?
   if [ "$dad_rc" = 0 ] && [ -n "$dad_answer" ]; then printf '%s\n' "$dad_answer"; exit 0; fi

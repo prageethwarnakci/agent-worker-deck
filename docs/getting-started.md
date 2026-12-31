@@ -14,7 +14,7 @@ The deck tracks the status of six agents: [Claude Code](https://www.anthropic.co
 
 ## Step 1: Install
 
-**Desktop app** (macOS on Apple silicon, Linux amd64): download the `.dmg` or the `.deb` from the [latest release](https://github.com/prageethwarnakci/agent-worker-deck/releases/latest) and install it as [Installation → Desktop app](installation.md#desktop-app) describes. On Linux the `.deb` also installs `dot-agent-deck`, so the TUI comes with it. On macOS the app does not put `dot-agent-deck` on your `PATH`: install the CLI below too if you want the TUI or the `dot-agent-deck` command.
+**Desktop app** (macOS on Apple silicon, Linux amd64): no release of this repository carries it; see [Installation → Desktop app](installation.md#desktop-app). Install the TUI and CLI below.
 
 **TUI and CLI, on Linux** (use `arm64` in place of `amd64` on ARM):
 
@@ -29,7 +29,7 @@ chmod +x ~/.local/bin/agent-worker-deck
 
 **Windows:** native Windows is not supported. Install [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) and follow the Linux steps inside it.
 
-[Installation](installation.md) has the desktop app's details and the other methods (Nix, building from source).
+[Installation](installation.md) has the other methods (Nix, building from source).
 
 **Check** (the CLI, or the desktop app on Linux):
 

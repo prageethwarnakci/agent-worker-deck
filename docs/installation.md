@@ -15,6 +15,8 @@ After installing, `dot-agent-deck docs` lists the documentation built into the b
 | Windows via WSL | No | Yes, install the Linux binary inside WSL |
 | Windows native | No | No |
 
+The desktop app column says where the app runs. No release of this repository carries it ([Desktop app](#desktop-app)).
+
 ## Choose a client
 
 Both clients show and control the same agents. If you are an agent installing DOT Deck for someone, ask them whether they want the desktop app, the terminal UI, or both.
@@ -30,47 +32,21 @@ Both clients show and control the same agents. If you are an agent installing DO
 
 ## Desktop app
 
-Releases carry the desktop app as one package per platform, at the same version as the CLI:
-
-| Platform | Asset | Signed |
-|---|---|---|
-| macOS Apple silicon | `dot-agent-deck-desktop-macos-arm64.dmg` | Signed and notarized, unless the release notes say otherwise |
-| Linux amd64 | `dot-agent-deck-desktop-linux-amd64.deb` | Unsigned |
-
-There is no desktop app for Windows yet. Until mid-2027, releases also carry the same two files under their earlier names, `dot-agent-deck-desktop-alpha-*`, with their own `checksums-desktop-alpha.txt`, so that a desktop app installed before the rename still finds its upgrade. Download the names without `alpha`.
-
-Download from the [latest release](https://github.com/prageethwarnakci/agent-worker-deck/releases/latest). Its notes say whether its `.dmg` is signed. A release can ship without one or both desktop packages, so check its assets.
+No release of this repository carries the desktop app, so there is no `.dmg` or `.deb` to download. Its source is in `desktop/`, and the steps below install a package you built from it.
 
 ### Verify the download
 
-Check the file's build provenance before installing it (for the unsigned `.deb` it is the only check). It needs the [GitHub CLI](https://cli.github.com/):
-
-```bash
-gh attestation verify dot-agent-deck-desktop-macos-arm64.dmg \
-  --repo prageethwarnakci/agent-worker-deck \
-  --signer-workflow prageethwarnakci/agent-worker-deck/.github/workflows/release.yml
-```
-
-Use the name of the file you downloaded. A pass reports a verified attestation. If it does not, do not install the file and do not override any warning your OS raises about it. The same check works on the CLI binaries and on `checksums.txt` and `checksums-desktop.txt`, but not on GitHub's **Source code** archives.
+There is no desktop package to download or verify. The check for a downloaded CLI binary is under [Download Binary](#download-binary).
 
 ### macOS
 
-1. Open the `.dmg` and drag DOT Deck (`Agent Deck.app`) to **Applications**.
-2. Launch DOT Deck from Applications; its file there is `Agent Deck.app`. For a signed release, macOS asks only to confirm opening an app downloaded from the internet.
-
-If macOS reports the app as damaged or from an unidentified developer:
-
-- The release notes say it is signed and notarized: do not override the warning; [report it](https://github.com/vfarcic/dot-agent-deck/issues).
-- The notes say it is unsigned: the warning is expected. Once the file passes [the provenance check](#verify-the-download), follow the notes' workaround.
+Open the `.dmg`, drag DOT Deck (`Agent Deck.app`) to **Applications** and launch it from there.
 
 The app's own binary, `/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck`, is not on your `PATH`. To use `dot-agent-deck` in a terminal, install the CLI too, at the app's version.
 
 ### Linux
 
 ```bash
-curl -fsSL -O \
-  https://github.com/prageethwarnakci/agent-worker-deck/releases/latest/download/dot-agent-deck-desktop-linux-amd64.deb
-# check it as in "Verify the download", then:
 sudo apt install ./dot-agent-deck-desktop-linux-amd64.deb
 ```
 
@@ -229,7 +205,7 @@ Change `settings` and `keybindings` rather than editing the files or running `do
 
 ## Build from Source
 
-Requires Rust 1.99.1 or newer. This is how you install `agent-worker-deck` on Linux or macOS: the Homebrew, release download and Nix methods on this page install upstream's `dot-agent-deck`.
+Requires Rust 1.99.1 or newer. Until this repository has a release to download, install `agent-worker-deck` this way or with [Nix](#nix).
 
 ```bash
 git clone https://github.com/prageethwarnakci/agent-worker-deck.git
@@ -402,7 +378,7 @@ dot-agent-deck daemon stop                     # add --force if it refuses and y
 for agent in claude-code opencode codex devin antigravity; do
   dot-agent-deck hooks uninstall --agent "$agent"
 done
-brew uninstall dot-agent-deck                  # Homebrew; or delete the downloaded binary, or `nix profile remove`
+rm ~/.local/bin/agent-worker-deck              # downloaded or built binary; with Nix, `nix profile remove`
 sudo apt remove agent-deck                     # desktop app on Linux; on macOS delete /Applications/Agent Deck.app
 ```
 
