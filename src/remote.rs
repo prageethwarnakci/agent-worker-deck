@@ -18,7 +18,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::untrusted_text::strip_control_and_bidi;
+use crate::untrusted_text::{REMOTE_PATH_MAX_BYTES, strip_control_and_bidi};
 use crate::version::parse_version_output;
 
 /// GitHub releases base URL used to download `dot-agent-deck` binaries onto
@@ -2093,7 +2093,8 @@ pub const HOMEBREW_PREFIXES: &[&str] =
 
 /// An absolute path on the remote, restricted to characters that need no
 /// quoting in a POSIX shell, so it can be interpolated into a remote command
-/// as-is. The restriction is enforced on both ways in — parsing the remote's
+/// as-is, and at most [`REMOTE_PATH_MAX_BYTES`] long, so a message that names
+/// it stays within its own limit. The restriction is enforced on both ways in — parsing the remote's
 /// own answer, and deserializing `remotes.toml` — so a hand-edited or hostile
 /// value is refused rather than handed to the remote shell.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2110,6 +2111,12 @@ impl TryFrom<String> for RemoteBinaryPath {
     type Error = String;
 
     fn try_from(path: String) -> Result<Self, Self::Error> {
+        if path.len() > REMOTE_PATH_MAX_BYTES {
+            return Err(format!(
+                "a remote path is at most {REMOTE_PATH_MAX_BYTES} bytes long, and this one is {}",
+                path.len()
+            ));
+        }
         let safe = path.len() > 1
             && path.starts_with('/')
             && path
@@ -2835,9 +2842,14 @@ fn detect_install(
     };
     if install.homebrew_prefix.is_some() && install.homebrew_binary().is_none() {
         let prefix = install.homebrew_prefix.unwrap_or_default();
-        return Err(RemoteAddError::UnsafeHomebrewPrefix {
-            detail: RemoteBinaryPath::try_from(prefix).err().unwrap_or_default(),
-        });
+        // A prefix can be acceptable on its own and too long once the binary's
+        // name is added, so the full path gives the reason then.
+        let binary = format!("{prefix}/bin/agent-worker-deck");
+        let detail = RemoteBinaryPath::try_from(prefix)
+            .and_then(|_| RemoteBinaryPath::try_from(binary))
+            .err()
+            .unwrap_or_default();
+        return Err(RemoteAddError::UnsafeHomebrewPrefix { detail });
     }
     Ok(install)
 }
@@ -4757,6 +4769,34 @@ mod tests {
             stdout: stdout.to_string(),
             stderr: String::new(),
         }
+    }
+
+    #[test]
+    fn a_remote_path_has_a_length_limit() {
+        let longest = format!("/{}", "a".repeat(REMOTE_PATH_MAX_BYTES - 1));
+        assert!(RemoteBinaryPath::try_from(longest.clone()).is_ok());
+        let too_long = format!("{longest}a");
+        let refusal = RemoteBinaryPath::try_from(too_long.clone()).unwrap_err();
+        assert_eq!(
+            refusal,
+            "a remote path is at most 1024 bytes long, and this one is 1025"
+        );
+        assert!(RemoteDeckBinary::try_from(too_long.as_str()).is_err());
+
+        // The host names a prefix that is within the limit, while the binary
+        // under it is not: the refusal still says why.
+        let executor = ScriptedSsh::new([ssh_ok(&format!(
+            "local-bin=\nhomebrew={longest}\nformula=agent-worker-deck\n"
+        ))]);
+        let target = SshTarget::parse("u@h", 22, None);
+        let error = detect_install(&executor, &target).unwrap_err();
+        let RemoteAddError::UnsafeHomebrewPrefix { detail } = error else {
+            panic!("expected the prefix to be refused, got {error:?}");
+        };
+        assert!(
+            detail.starts_with("a remote path is at most 1024 bytes long"),
+            "{detail:?}"
+        );
     }
 
     /// A failing ssh call whose stderr wraps `body` in [`HOSTILE`] on both
