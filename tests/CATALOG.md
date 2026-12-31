@@ -17819,11 +17819,11 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** wide-character names at exact widths, a delivery failure or a restore warning, which share the path asserted.
 - **Platform coverage:** all.
 
-##### inbox/status/047 — A held message is named on a top row when no tab strip or title row can carry it.
-- **Layer:** L1 `TestBackend` (`src/ui.rs` `deck_attention_tests`), through `draw_frame`, which also sizes the pane.
+##### inbox/status/047 — A held message is named on the pane's top border when no tab strip or title row can carry it.
+- **Layer:** L1 `TestBackend` (`src/ui.rs` `deck_attention_tests`), through `draw_frame`, which also sizes the panes.
 - **Agent:** none.
-- **Asserts:** on a one-tab Dashboard with the sidebar hidden or zoomed over, a held message draws the item on the top row, its names click targets, its short form on a narrow screen, and asks the pane's PTY for one row less; once nothing is held the row and the pane's size go back. With the sidebar or the tab strip shown, the item is drawn once where it was before and the pane keeps its size.
-- **Does not assert:** the click reaching the pane, or the agent redrawing after the resize.
+- **Asserts:** on a one-tab Dashboard with the sidebar hidden or zoomed over, a held message draws the item once on the drawn pane's top border, with its names click targets, and the panes' PTYs are asked for the same size before, during and after the hold. On a narrow pane the border carries the short form, beside the pane's name where both fit and over its end where they do not. With the sidebar or the tab strip shown, the item is drawn once on the title row or the strip.
+- **Does not assert:** the click reaching the pane through the run loop, wide-character names, or a live agent.
 - **Platform coverage:** all.
 
 ##### inbox/claude/001 — Supported Claude installs one status handler and one day-long native waiter per managed event.
