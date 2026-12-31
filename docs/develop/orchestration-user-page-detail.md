@@ -34,7 +34,7 @@ The issue #2664 second trim cut the published orchestration pages (`docs/orchest
 ## Delivery (from `docs/orchestration-delivery.md`)
 
 - Antigravity: once something was typed into its pane, messages wait until a prompt is sent with Enter and nothing typed after it. Answering a prompt or dialog (folder trust included) with one key (its number, Enter or Esc, after arrows) does not count as typing if nothing follows it and the box was empty; a letter, a paste or any later key does. A turn that ends in an error hands nothing over.
-- The held list: in the TUI after the tabs in the tab bar (shortening tab names), or on the dashboard's title row when only the Dashboard tab is open; in the desktop app in the top bar on the deck and the agent dashboard, across every daemon shown. More than three held agents show as a count. When a daemon stops answering, the desktop app greys an open agent's last report and stops naming it.
+- The held list: in the TUI after the tabs in the tab bar (shortening tab names), or, when only the Dashboard tab is open, on the dashboard's title row, or on the pane's top border while the sidebar is hidden or zoomed over; in the desktop app in the top bar on the deck and the agent dashboard, across every daemon shown. More than three held agents show as a count. When a daemon stops answering, the desktop app greys an open agent's last report and stops naming it.
 - `Messages can't reach this agent` clears once one of the agent's requests is accepted or the agent exits; each orchestrator with a task waiting for it gets one `worker cannot take its messages` message.
 
 ## Approvals (from `docs/project-trust.md`)

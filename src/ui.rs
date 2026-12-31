@@ -2415,7 +2415,8 @@ struct UiState {
     pane_display_names: HashMap<String, String>,
     /// PRD #1666 part 3, round 5-wake (Q6): this frame's deck-wide attention
     /// item ([`deck_attention`]), drawn in the tab strip's row, or in the
-    /// deck's title row when no strip is shown. Recomputed every frame from
+    /// deck's title row when no strip is shown, or on the pane's top border
+    /// when the sidebar has no width either. Recomputed every frame from
     /// the daemon's inbox accounts, so it survives tab switches and a
     /// reattach and is cleared by nothing the user does in the TUI.
     deck_attention: Option<String>,
@@ -24495,9 +24496,9 @@ fn held_card_names(
 /// Issue #2387: after the attention item is drawn on `row`, where each of
 /// [`UiState::deck_attention_held`]'s names landed: found by the item's
 /// `✉ held: ` opening in the drawn cells, so every draw path (the tab strip,
-/// the title row, an empty deck's top row) records the same way, and a name
-/// cut at the row's end is clickable only where it shows. Nothing when the
-/// row shows the count instead.
+/// the title row, an empty deck's top row, the pane's border) records the
+/// same way, and a name cut at the row's end is clickable only where it
+/// shows. Nothing when the row shows the count instead.
 fn record_attention_hits(ui: &mut UiState, buf: &ratatui::buffer::Buffer, row: Rect) {
     let prefix = format!(
         "{} {}: ",
@@ -24542,8 +24543,8 @@ fn hit_test_attention(hits: &[(String, Rect)], col: u16, row: u16) -> Option<Act
     })
 }
 
-/// The attention item the deck's title row carries, words and short form:
-/// only when this frame's tab strip does not.
+/// The attention item the deck's title row or the pane's border carries,
+/// words and short form: only when this frame's tab strip does not.
 fn title_attention(ui: &UiState) -> Option<(&str, &str)> {
     let attention = ui
         .deck_attention
@@ -24553,6 +24554,59 @@ fn title_attention(ui: &UiState) -> Option<(&str, &str)> {
         attention,
         ui.deck_attention_short.as_deref().unwrap_or(attention),
     ))
+}
+
+/// The attention item over the drawn pane's top border, at its right end, with
+/// its names recorded as click targets: for a frame with no sidebar to carry
+/// it. It covers border cells only, so the pane's rect and the PTY size taken
+/// from it are the same with or without something held. The pane's title stays
+/// clear where there is room for it beside the item, and is covered at its end
+/// by the short form where there is not. Draws nothing when the sidebar is
+/// drawn, the tab strip has the item or nothing is held.
+fn render_border_attention(frame: &mut Frame, ui: &mut UiState, drawn: &DrawnPanes) {
+    if ui.sidebar_drawn {
+        return;
+    }
+    let Some(&(_, pane)) = drawn.panes.first() else {
+        return;
+    };
+    let Some((attention, short)) = title_attention(ui) else {
+        return;
+    };
+    // Inside the two corners.
+    let inner = pane.width.saturating_sub(2);
+    if inner == 0 || pane.height == 0 {
+        return;
+    }
+    let width = |text: &str| u16::try_from(Span::raw(text).width()).unwrap_or(u16::MAX);
+    let beside = inner.saturating_sub(drawn.title_width);
+    let long = attention_words_fit(attention, beside);
+    let text = if long { attention } else { short };
+    // A column of padding each side, dropped when the pane has no room for it.
+    let mut wanted = width(text).saturating_add(2);
+    // Long words are clipped to what the title leaves.
+    if long {
+        wanted = wanted.min(beside);
+    }
+    let text = if wanted <= inner {
+        format!(" {text} ")
+    } else {
+        text.to_string()
+    };
+    let shown = wanted.min(inner);
+    let area = Rect::new(pane.x + 1 + inner - shown, pane.y, shown, 1);
+    // The text stops a column short of the area, keeping the trailing padding
+    // when the words are clipped.
+    let words = Rect {
+        width: if wanted <= inner { shown - 1 } else { shown },
+        ..area
+    };
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(Span::styled(text, deck_attention_style())),
+        words,
+    );
+    record_attention_hits(ui, frame.buffer_mut(), words);
 }
 
 /// [`deck_attention`]'s short form for a narrow row: the glyph and how many
@@ -24628,6 +24682,7 @@ fn draw_deck_attention(
 mod deck_attention_tests {
     use super::*;
     use crate::inbox_display::WakeHold;
+    use spec::spec;
 
     fn summary(queued: usize, hold: Option<WakeHold>) -> crate::inbox_hub::InboxSummary {
         crate::inbox_hub::InboxSummary {
@@ -24924,6 +24979,166 @@ mod deck_attention_tests {
             .map(|span| span.content.to_string())
             .collect();
         assert!(!plain.contains('✉'), "{plain}");
+    }
+
+    /// One frame through [`draw_frame`] of a one-tab Dashboard whose focused
+    /// pane is `p1`, beside an undrawn `p2`: its rows, and the size each pane's
+    /// PTY was last asked for.
+    fn drawn_dashboard(
+        ui: &mut UiState,
+        ctrl: &EmbeddedPaneController,
+        zoomed: bool,
+        strip: bool,
+        width: u16,
+    ) -> (Vec<String>, [(u16, u16); 2]) {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut state = AppState::default();
+        card(&mut state, "p1", "1", "captain");
+        let tab_view = ActiveTabView::Dashboard {
+            exclude_pane_ids: vec![],
+            zoomed,
+        };
+        let tab_bar = TabBarInfo {
+            show: strip,
+            labels: vec!["Dashboard".into()],
+            active_index: 0,
+            orchestration_statuses: vec![],
+        };
+        ui.pane_display_names
+            .insert("p1".to_string(), "captain-pane".to_string());
+        ui.deck_attention_hits.clear();
+        let filtered = filter_sessions(&state, ui);
+        let sources = FrameSources {
+            snapshot: &state,
+            filtered: &filtered,
+            tick: 0,
+            has_pane_control: true,
+            pane: ctrl,
+            tab_view: &tab_view,
+            tab_bar: &tab_bar,
+            features: Features::test_with(false),
+            show_hook_notice: false,
+            wall_now: Utc::now(),
+        };
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).expect("TestBackend");
+        draw_frame(&mut terminal, ui, &sources).expect("draw");
+        let buf = terminal.backend().buffer();
+        let rows = (0..24)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect()
+            })
+            .collect();
+        let sizes = ["p1", "p2"].map(|id| ctrl.requested_dims(id).expect("the pane was sized"));
+        (rows, sizes)
+    }
+
+    fn two_panes() -> EmbeddedPaneController {
+        let ctrl = EmbeddedPaneController::for_render_seam_with_focused_pane("p1", 24, 80, b"");
+        ctrl.add_scroll_seam_pane("p2", 24, 80, b"");
+        ctrl
+    }
+
+    fn holding(ui: &mut UiState) {
+        ui.deck_attention = Some("✉ held: captain".to_string());
+        ui.deck_attention_short = Some("✉ 1 held".to_string());
+        ui.deck_attention_held = vec![("s-1".to_string(), "captain".to_string())];
+    }
+
+    fn released(ui: &mut UiState) {
+        ui.deck_attention = None;
+        ui.deck_attention_short = None;
+        ui.deck_attention_held = Vec::new();
+    }
+
+    fn items(rows: &[String]) -> usize {
+        rows.iter().map(|row| row.matches('✉').count()).sum()
+    }
+
+    /// Scenario: A one-tab Dashboard has its sidebar hidden, or zoomed over, and then a message is held. The item appears once, on the pane's top border beside the pane's name, with the held name clickable, and both panes' PTYs are asked for the same size before, during and after the hold.
+    #[spec("inbox/status/047")]
+    #[test]
+    fn status_047_a_held_message_goes_on_the_pane_border_without_a_resize() {
+        for (stage, zoomed) in [(SplitStage::Hidden, false), (SplitStage::Default, true)] {
+            let ctrl = two_panes();
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            ui.split_stage = stage;
+
+            let (before, size) = drawn_dashboard(&mut ui, &ctrl, zoomed, false, 80);
+            assert_eq!(items(&before), 0, "{before:#?}");
+
+            holding(&mut ui);
+            let (rows, held_size) = drawn_dashboard(&mut ui, &ctrl, zoomed, false, 80);
+            assert_eq!(held_size, size, "{stage:?}");
+            assert_eq!(items(&rows), 1, "{rows:#?}");
+            assert!(rows[0].starts_with(['┌', '┏']), "{rows:#?}");
+            assert!(rows[0].contains("captain-pane"), "{rows:#?}");
+            assert!(rows[0].contains(" ✉ held: captain "), "{rows:#?}");
+            assert_eq!(rows[0].contains("[Z]"), zoomed, "{rows:#?}");
+            assert_eq!(rows[1..], before[1..], "only the border row changes");
+            let name = ui.deck_attention_hits[0].1;
+            assert_eq!(name.y, 0);
+            assert!(matches!(
+                hit_test_attention(&ui.deck_attention_hits, name.x, 0),
+                Some(Action::RevealCard(id)) if id == "s-1"
+            ));
+
+            released(&mut ui);
+            let (after, restored) = drawn_dashboard(&mut ui, &ctrl, zoomed, false, 80);
+            assert_eq!(after, before, "{stage:?}");
+            assert_eq!(restored, size, "{stage:?}");
+        }
+    }
+
+    /// Scenario: A message is held while the sidebar is hidden and the pane is narrow. The border takes the short form, keeping the pane's name where both fit and covering the end of the name where they do not, and the pane's PTY is asked for the same size as with nothing held.
+    #[spec("inbox/status/047")]
+    #[test]
+    fn status_047_a_narrow_pane_border_still_shows_the_item() {
+        // At 31 columns the words just fit beside the name; at 30 they do not;
+        // at 14 not even the short form does.
+        for (width, shown, name) in [
+            (31, " ✉ held: captain ", "captain-pane"),
+            (30, " ✉ 1 held ", "captain-pane"),
+            (14, " ✉ 1 held ", "ca"),
+        ] {
+            let ctrl = two_panes();
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            ui.split_stage = SplitStage::Hidden;
+
+            let (_, size) = drawn_dashboard(&mut ui, &ctrl, false, false, width);
+            holding(&mut ui);
+            let (rows, held_size) = drawn_dashboard(&mut ui, &ctrl, false, false, width);
+            assert_eq!(held_size, size, "{width}");
+            assert_eq!(items(&rows), 1, "{rows:#?}");
+            assert!(rows[0].contains(shown), "{width}: {rows:#?}");
+            assert!(rows[0].contains(name), "{width}: {rows:#?}");
+            assert!(rows[0].ends_with(['┐', '┓']), "{width}: {rows:#?}");
+        }
+    }
+
+    /// Scenario: A message is held on a Dashboard whose sidebar is shown, or whose tab strip is shown with the sidebar hidden or zoomed over. The item is drawn once, on the title row or the strip and not on the pane's border.
+    #[spec("inbox/status/047")]
+    #[test]
+    fn status_047_a_frame_with_a_row_for_the_item_leaves_the_border_alone() {
+        for (stage, zoomed, strip) in [
+            (SplitStage::Default, false, false),
+            (SplitStage::Hidden, false, true),
+            (SplitStage::Default, true, true),
+        ] {
+            let ctrl = two_panes();
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            ui.split_stage = stage;
+
+            let (_, size) = drawn_dashboard(&mut ui, &ctrl, zoomed, strip, 200);
+            holding(&mut ui);
+            let (rows, held_size) = drawn_dashboard(&mut ui, &ctrl, zoomed, strip, 200);
+            assert_eq!(held_size, size, "{stage:?}");
+            assert_eq!(items(&rows), 1, "{rows:#?}");
+            assert!(rows[0].contains("✉ held: captain"), "{rows:#?}");
+        }
     }
 
     /// Draw one whole Dashboard frame at `width` columns with `labels` as its
@@ -25810,6 +26025,7 @@ fn render_frame(
                 now,
                 zoomed,
             );
+            render_border_attention(frame, ui, &drawn);
             record_drawn_panes(ui, drawn);
         }
 
@@ -25882,6 +26098,7 @@ fn render_frame(
                 now,
                 zoomed,
             );
+            render_border_attention(frame, ui, &drawn);
             record_drawn_panes(ui, drawn);
         }
         render_overlays(frame, ui);
@@ -25934,6 +26151,7 @@ fn render_frame(
             now,
             zoomed,
         );
+        render_border_attention(frame, ui, &drawn);
         record_drawn_panes(ui, drawn);
     }
 
@@ -26919,6 +27137,8 @@ fn scroll_notice_visible(
 struct DrawnPanes {
     /// The focused pane's outer rect, when it was drawn.
     focused: Option<Rect>,
+    /// The columns the drawn pane's border title takes, zoom marker included.
+    title_width: u16,
     /// Every pane drawn, with its outer rect, in drawing order.
     panes: Vec<(String, Rect)>,
     /// PRD #385: the selection can no longer be shown as it was copied (its
@@ -27133,6 +27353,13 @@ fn render_terminal_panes(
         let pane_id = &pane_ids[i];
         if let Some(screen) = ctrl.get_screen(pane_id) {
             let title = pane_name(pane_id);
+            let marker_width = if is_zoom_marked(pane_id.as_str()) {
+                1 + crate::terminal_widget::ZOOM_TITLE_MARKER.len()
+            } else {
+                0
+            };
+            drawn.title_width =
+                u16::try_from(Span::raw(title.as_str()).width() + marker_width).unwrap_or(u16::MAX);
             let is_focused = focused_id.as_deref() == Some(pane_id.as_str());
             // PRD #84 M5: the expanded pane was sized to `chunks[i]`
             // by `resize_panes_to_layout` this frame — attest it.
