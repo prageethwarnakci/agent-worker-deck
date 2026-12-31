@@ -202,3 +202,42 @@ fn orchestration_pane_crop_drops_the_sidebar_and_reports_a_missing_anchor() {
         "no anchor means no crop:\n{COLLAPSED_GRID}"
     );
 }
+
+/// Scenario: Look up cards in a hand-built grid of two adjacent cards, whose
+/// names hold a wide character and a vertical border character. Each name row is
+/// read up to its own card's edge, and a shorter name does not match a longer
+/// one that starts with it.
+#[test]
+fn card_lookup_reads_the_whole_name_row_and_matches_whole_names() {
+    const GRID: &str = "\
+┌ 1 Idle ──────┐┌ 2 Idle ──────┐
+│coder two     ││日本 a│b  ✉2  │
+└──────────────┘└──────────────┘";
+
+    let rows: Vec<String> = common::card_headings(GRID)
+        .into_iter()
+        .map(|card| card.row)
+        .collect();
+    assert_eq!(rows, ["coder two", "日本 a│b  ✉2"]);
+    assert!(common::card_is_named(GRID, "coder two"));
+    assert!(!common::card_is_named(GRID, "coder"));
+    assert!(common::card_is_named(GRID, "日本 a│b"));
+    assert!(!common::card_is_named(GRID, "日本 a"));
+}
+
+/// Scenario: Look up a dispatcher's card, whose label follows its name, and a
+/// card whose name row holds only the name.
+#[test]
+fn card_lookup_matches_a_name_followed_by_a_dispatcher_label() {
+    const GRID: &str = "\
+┌ 1 Idle ────────────────┐
+│proj · Dispatcher(A)    │
+└────────────────────────┘
+┌ 2 Idle ────────────────┐
+│plain                   │
+└────────────────────────┘";
+
+    assert!(common::card_is_named(GRID, "proj"));
+    assert!(common::card_is_named(GRID, "plain"));
+    assert!(!common::card_is_named(GRID, "pro"));
+}

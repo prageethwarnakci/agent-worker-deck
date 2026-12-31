@@ -160,20 +160,12 @@ fn open_orchestration(deck: &TuiDeck) {
     deck.send_bytes(b"\x1b[C\x1b[C");
     deck.send_bytes(b"\r");
     deck.send_bytes(b"\r");
-    assert!(
-        // Issues #54 and #63: an agent is listed before the daemon records its
-        // role, and `delegate` routes on that record.
-        common::wait_until(Duration::from_secs(15), || {
-            let roles: Vec<String> = common::routable_role_records_on(deck.attach_socket_path())
-                .into_iter()
-                .filter_map(|a| match a.tab_membership {
-                    Some(TabMembership::Orchestration { role_name, .. }) => Some(role_name),
-                    _ => None,
-                })
-                .collect();
-            roles.iter().any(|r| r == "coder") && roles.iter().any(|r| r == "orchestrator")
-        }),
-        "both role panes should be registered after opening the tab"
+    // Issues #54 and #63: an agent is listed before the daemon records its
+    // role, and `delegate` routes on that record.
+    common::wait_for_routable_roles_on(
+        deck.attach_socket_path(),
+        &["coder", "orchestrator"],
+        Duration::from_secs(15),
     );
 }
 

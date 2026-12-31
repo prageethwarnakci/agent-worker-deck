@@ -58,6 +58,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use unicode_width::UnicodeWidthChar;
 
 use dot_agent_deck::daemon_attach::{DAEMON_START_POLL_TIMEOUT, DAEMON_START_TIMEOUT_ENV};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -5163,13 +5164,26 @@ pub fn card_headings(grid: &str) -> Vec<CardHeading> {
                 let Some(end) = (start + 1..top.len()).find(|i| top[*i] == weight.top_right) else {
                     continue;
                 };
-                if body.get(start) != Some(&weight.vertical) {
+                // Screen columns, not character counts: a wide character takes
+                // two columns and is one character of the grid's text. The
+                // card's edges are where its corners are, so a vertical inside
+                // the name does not end the row.
+                let left = columns(&top[..start]);
+                let right = columns(&top[..end]);
+                let mut column = 0;
+                let mut left_edge = false;
+                let mut row = String::new();
+                for ch in body {
+                    if column == left {
+                        left_edge = *ch == weight.vertical;
+                    } else if column > left && column < right {
+                        row.push(*ch);
+                    }
+                    column += ch.width().unwrap_or(0);
+                }
+                if !left_edge {
                     continue;
                 }
-                let row: String = body[start + 1..]
-                    .iter()
-                    .take_while(|ch| **ch != weight.vertical)
-                    .collect();
                 cards.push(CardHeading {
                     col: start as u16 + 1,
                     line: y as u16 + 1,
@@ -5182,12 +5196,20 @@ pub fn card_headings(grid: &str) -> Vec<CardHeading> {
     cards
 }
 
-/// The card whose name row opens with `name`, followed by nothing or by a space.
+/// The screen columns `chars` take.
+fn columns(chars: &[char]) -> usize {
+    chars.iter().map(|ch| ch.width().unwrap_or(0)).sum()
+}
+
+/// The card whose name row is `name`, alone or followed by what the deck puts
+/// after a name: two spaces (the inbox line, `Dir:` or a status) or ` \u{b7} `
+/// (a dispatcher's label). A longer name that starts with `name` does not match.
 pub fn card_heading(grid: &str, name: &str) -> Option<CardHeading> {
-    let lead = format!("{name} ");
-    card_headings(grid)
-        .into_iter()
-        .find(|card| card.row == name || card.row.starts_with(&lead))
+    card_headings(grid).into_iter().find(|card| {
+        card.row.strip_prefix(name).is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with("  ") || rest.starts_with(" \u{b7} ")
+        })
+    })
 }
 
 /// Whether some card on the grid is named `name`.
@@ -13546,16 +13568,77 @@ pub fn routable_role_records_on(socket: &Path) -> Vec<dot_agent_deck::agent_pty:
         .unwrap_or_default()
         .into_iter()
         .filter(|record| {
-            let Some(TabMembership::Orchestration { role_name, .. }) = &record.tab_membership
-            else {
-                return false;
-            };
-            registered.iter().any(|entry| {
-                entry.role == *role_name
-                    && record.pane_id_env.as_deref() == Some(entry.pane_id.as_str())
-            })
+            matches!(
+                &record.tab_membership,
+                Some(TabMembership::Orchestration { role_name, .. })
+                    if role_is_registered(record, role_name, &registered)
+            )
         })
         .collect()
+}
+
+#[cfg(unix)]
+fn role_is_registered(
+    record: &dot_agent_deck::agent_pty::AgentRecord,
+    role: &str,
+    registered: &[dot_agent_deck::state::OrchestrationRoleRecord],
+) -> bool {
+    registered
+        .iter()
+        .any(|entry| entry.role == role && record.pane_id_env.as_deref() == Some(&*entry.pane_id))
+}
+
+/// Wait until every role in `roles` is routable ([`routable_role_records_on`]).
+/// On timeout, panic naming the roles that are not, the listed role panes with
+/// no registration and what the daemon has registered.
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn wait_for_routable_roles_on(socket: &Path, roles: &[&str], timeout: Duration) {
+    use dot_agent_deck::daemon_protocol::{AttachRequest, TabMembership};
+    let missing = || {
+        let routable = routable_role_records_on(socket);
+        roles
+            .iter()
+            .copied()
+            .filter(|role| {
+                !routable.iter().any(|record| {
+                    matches!(
+                        &record.tab_membership,
+                        Some(TabMembership::Orchestration { role_name, .. }) if role_name == role
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    if wait_until(timeout, || missing().is_empty()) {
+        return;
+    }
+    let missing = missing();
+    let reply = match attach_request_on(socket, &AttachRequest::ListAgents) {
+        Ok(reply) => reply,
+        Err(error) => panic!("roles {missing:?} never became routable; ListAgents failed: {error}"),
+    };
+    let registered = reply.orchestration_roles.unwrap_or_default();
+    let unregistered: Vec<String> = reply
+        .agent_records
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|record| match &record.tab_membership {
+            Some(TabMembership::Orchestration { role_name, .. })
+                if !role_is_registered(record, role_name, &registered) =>
+            {
+                Some(format!(
+                    "{role_name} (agent {}, pane {:?})",
+                    record.id, record.pane_id_env
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    panic!(
+        "roles {missing:?} never became routable within {timeout:?}; listed but unregistered: \
+         {unregistered:?}; registered: {registered:?}"
+    );
 }
 
 /// Retry the REAL `dot-agent-deck pane restart <role>` CLI as a subprocess

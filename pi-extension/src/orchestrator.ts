@@ -111,8 +111,9 @@ export function isAgentEventType(value: string): value is AgentEventType {
 }
 
 /**
- * The optional card detail an `agent-event` report carries (issue #622). Each
- * becomes its own flag; a blank or missing value is left off entirely.
+ * The optional card detail an `agent-event` report carries (issue #622). The
+ * tool name is a flag; the others go to the CLI's standard input
+ * ({@link agentEventInput}). A blank or missing value is left off entirely.
  */
 export interface AgentEventDetail {
 	cwd?: string;
@@ -195,7 +196,8 @@ export const DETAIL_STDIN_FLAG = "--detail-stdin";
 /**
  * The longest directory or tool detail sent. A file tool's path and a search
  * tool's pattern have no bound of their own, and the CLI refuses an input over
- * its cap as a whole.
+ * its cap as a whole. A longer tool detail is cut; a longer directory is left
+ * out, since a cut one names somewhere else.
  */
 const MAX_DETAIL_CHARS = 4000;
 
@@ -216,8 +218,8 @@ function toStdinJson(value: unknown): string {
 export function agentEventInput(detail: AgentEventDetail): string | undefined {
 	const fields: Record<string, string> = {};
 	const cwd = nonBlankString(detail.cwd);
-	if (cwd !== undefined) {
-		fields.cwd = clip(cwd, MAX_DETAIL_CHARS);
+	if (cwd !== undefined && Array.from(cwd).length <= MAX_DETAIL_CHARS) {
+		fields.cwd = cwd;
 	}
 	const prompt = nonBlankString(detail.prompt);
 	if (prompt !== undefined) {

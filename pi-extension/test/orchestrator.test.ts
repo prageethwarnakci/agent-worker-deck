@@ -15,7 +15,12 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
 	tagHandOver,
 	untagHandOver,
@@ -919,5 +924,85 @@ describe("modelIdOf", () => {
 		assert.equal(of("x".repeat(100_000)), "x".repeat(MAX_MODEL_CHARS));
 		const emoji = "\u{1F600}";
 		assert.equal(of(emoji.repeat(MAX_MODEL_CHARS + 1)), emoji.repeat(MAX_MODEL_CHARS));
+	});
+});
+
+describe("a directory longer than the cap", () => {
+	test("is left out rather than cut, and the other detail still goes", () => {
+		const longest = `/${"d".repeat(3999)}`;
+		assert.deepEqual(JSON.parse(agentEventInput({ cwd: longest })!), { cwd: longest });
+		assert.equal(agentEventInput({ cwd: `${longest}d` }), undefined);
+		assert.deepEqual(JSON.parse(agentEventInput({ cwd: `${longest}d`, prompt: "p" })!), { prompt: "p" });
+	});
+});
+
+// The extension's own spawn of the deck CLI (`index.ts`), against shell scripts
+// standing in for it. Pi resolves typebox from its own runtime; loading the
+// module needs no more.
+const hooks = registerHooks({
+	resolve(specifier, context, nextResolve) {
+		if (specifier === "typebox") {
+			return { url: "data:text/javascript,export const Type = new Proxy({}, {get:()=> (...args)=>({args})});", shortCircuit: true };
+		}
+		return nextResolve(specifier, context);
+	},
+});
+const { execWithInput } = await import("../src/index.ts");
+hooks.deregister();
+
+const execDir = mkdtempSync(join(tmpdir(), "dad-exec-"));
+after(() => rmSync(execDir, { recursive: true, force: true }));
+
+function script(name: string, body: string): string {
+	const path = join(execDir, name);
+	writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+	return path;
+}
+
+async function until(path: string): Promise<void> {
+	for (let i = 0; i < 1000 && !existsSync(path); i++) {
+		await sleep(10);
+	}
+	assert.ok(existsSync(path), `${path} was not written`);
+}
+
+describe("execWithInput", { skip: process.platform === "win32" }, () => {
+	test("an abort stops the CLI and reports it killed", async () => {
+		const bin = script("waits", "exec sleep 30");
+		const abort = new AbortController();
+		const run = execWithInput([], "{}", abort.signal, undefined, bin);
+		abort.abort();
+		const outcome = await run;
+		assert.equal(outcome.killed, true);
+		assert.notEqual(outcome.code, 0);
+	});
+
+	test("a CLI that ignores SIGTERM is killed", async () => {
+		const ready = join(execDir, "ready");
+		const bin = script("stubborn", `trap '' TERM\n: > '${ready}'\nexec sleep 30`);
+		const abort = new AbortController();
+		const run = execWithInput([], "{}", abort.signal, undefined, bin);
+		await until(ready);
+		const started = Date.now();
+		abort.abort();
+		const outcome = await run;
+		assert.equal(outcome.killed, true);
+		assert.ok(Date.now() - started < 25_000, "the forced kill, not the sleep's end");
+	});
+
+	test("a CLI that cannot be spawned rejects", async () => {
+		await assert.rejects(execWithInput([], "{}", undefined, undefined, join(execDir, "absent")), { code: "ENOENT" });
+	});
+
+	test("pipes a descendant keeps open are closed", async () => {
+		const seen = join(execDir, "seen");
+		const bin = script(
+			"leaves-a-child",
+			`trap '' PIPE\n(sleep 3; if echo late 2>/dev/null; then held=open; else held=closed; fi; echo $held > '${seen}.part'; mv '${seen}.part' '${seen}') &\nexit 0`,
+		);
+		const outcome = await execWithInput([], "{}", undefined, undefined, bin);
+		assert.equal(outcome.code, 0);
+		await until(seen);
+		assert.equal(readFileSync(seen, "utf8").trim(), "closed");
 	});
 });

@@ -78,8 +78,10 @@ pub fn max_bytes_for(is_default: bool) -> u64 {
 ///
 /// The size is checked before a write and the whole buffer then goes into the
 /// file, so the event that crosses the limit lands whole in the older file,
-/// which can end over `max` by up to one event. Only a short write (a signal or
-/// a full disk) can split an event between the two files. Each process that
+/// which can end over `max` by up to one event. This takes the log formatter to
+/// hand each event to the writer in one `write_all`, which nothing here
+/// enforces; given that, it takes a short write (a signal or a full disk) to
+/// split an event between the two files. Each process that
 /// logs to the file (the TUI, the daemon, each `wrap` process and the hooks
 /// installer) rotates on its own, so one process can replace the older file
 /// early. After one failed rotation or reopen (for instance `<path>.1` is a
@@ -132,8 +134,8 @@ impl Write for &RotatingLogWriter {
                 Ok(fresh) => *file = fresh,
                 Err(e) => {
                     self.rotation_failed.store(true, Ordering::Relaxed);
-                    // One buffer, one write, so another process's line cannot
-                    // land in the middle of the note.
+                    // One buffer, so another process's line can land in the
+                    // middle of the note only after a short write.
                     let note = format!("log rotation failed ({e}); not retrying in this process\n");
                     let _ = file.write_all(note.as_bytes());
                 }

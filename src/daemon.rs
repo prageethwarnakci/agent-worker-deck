@@ -2848,6 +2848,11 @@ where
     // is the same frame clients have always received, and it is sent whether
     // or not the local apply accepts the event.
     let mut broadcast = event.clone();
+    // Issue #12: the model is producer text, so clients get it cleaned.
+    broadcast.model = broadcast
+        .model
+        .take()
+        .and_then(|model| crate::state::clean_model(&model));
     // Issue #447: `apply_event` plus the orchestrator-facing consumer of a
     // delegated worker's `WaitingForInput` — see the method's doc, including
     // why the pane's live agent is read there, under this lock, and not before
@@ -12109,6 +12114,26 @@ mod hook_ingestion_tests {
             "the relayed copy must not carry the marker: {:?}",
             relayed.metadata
         );
+    }
+
+    /// The model a producer names is relayed cleaned.
+    #[tokio::test]
+    async fn the_relayed_model_is_cleaned() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        state.write().await.register_pane("pane-1".to_string());
+        let (event_tx, mut rx) = broadcast::channel(8);
+        let mut event =
+            super::quota_admission_tests::quota_frame(crate::event::EventType::Thinking);
+        event.agent_id = None;
+        event.model = Some(" op\u{1b}us\u{202e} \n".to_string());
+        ingest_event(&state, &event_tx, &registry, event).await;
+        let BroadcastMsg::Event(relayed) = rx.try_recv().expect("the event is relayed") else {
+            panic!("expected an event");
+        };
+        assert_eq!(relayed.model.as_deref(), Some("opus"));
+        registry.shutdown_all();
     }
 
     /// Scenario (PRD #1666 audit M-A1): a producer sends an unheld `question`

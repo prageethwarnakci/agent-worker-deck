@@ -3648,14 +3648,16 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
 - **Asserts:** with the sidebar hidden, then zoomed, `y` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `y` and Enter to that agent and reports `Permission approved.`. With the sidebar drawn, `y` acts on the highlighted card.
-- **Does not assert:** orchestration tabs; the live binary.
+- **Also asserts:** the same refusal and answer on an orchestration tab with no sidebar.
+- **Does not assert:** the live binary.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/selection/023 — With no sidebar drawn (hidden stage or zoom), `n` in command mode acts only when the selected agent is the one on screen (issue #10).
 - **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
 - **Asserts:** with the sidebar hidden, then zoomed, `n` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `n` and Enter to that agent and reports `Permission denied.`. With the sidebar drawn, `n` acts on the highlighted card.
-- **Does not assert:** orchestration tabs; the live binary.
+- **Also asserts:** the same refusal and answer on an orchestration tab with no sidebar.
+- **Does not assert:** the live binary.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/selection/024 — With no sidebar drawn (hidden stage or zoom), `Ctrl+W` in command mode acts only when the selected agent is the one on screen (issue #10).
@@ -4110,7 +4112,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### dashboard/agent-badge/011 — The model is left out first on a narrow card.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** at 36 columns, the title of a plain, a lettered and a dispatcher card is the same with a model as without; at 80 it shows the model. A model drawn wider than it measures as a string is never cut: it gives way.
+- **Asserts:** at 36 columns, the title of a plain, a lettered and a dispatcher card is the same with a model as without; at 80 it shows the model. A model drawn wider than it measures as a string is never cut: it gives way. With a pending question, the model also gives way where that keeps the question badge in the title.
 - **Does not assert:** colours.
 - **Platform coverage:** mac+linux.
 
@@ -9501,7 +9503,7 @@ without depending on the config struct API.
 ##### orchestration/layout/006 — A role pane spawned while the GLOBAL orchestration split is already narrow gets its PTY sized at the 75%-width column, not the 66%-width default (PRD #336, PR #342).
 - **Layer:** L1 (`dispatch_action` dispatched directly against a `CapturingPaneController` extended to record each spawn's `(rows, cols)`; no PTY, no TestBackend render).
 - **Agent:** none (two 2-role `cat` orchestration tabs opened through the real `Action::SpawnPane` dispatch path).
-- **Asserts:** open tab A through `Action::SpawnPane` at the default split; toggle the GLOBAL split narrow via `Action::ToggleOrchestrationSplit` dispatched from tab A; then open tab B, also through `Action::SpawnPane`, while the global is already narrow. Every role pane spawned for tab B must be recorded with `cols == 73` (the 75%-width inner column on a 100-wide frame), not `64` (the 66%-width default) — the `dispatch_action` new-tab-open branch must read `tab_manager.split_stage()` rather than a hardcoded default when computing `spawn_dims`. Verified with teeth: reverting the seed to a hardcoded `false` at the call site reproduces the pre-fix bug and fails this test with `left: 64, right: 73`.
+- **Asserts:** open tab A through `Action::SpawnPane` at the default split; toggle the GLOBAL split narrow via `Action::ToggleOrchestrationSplit` dispatched from tab A; then open tab B, also through `Action::SpawnPane`, while the global is already narrow. Every role pane spawned for tab B must be recorded with `cols == 73` (the 75%-width inner column on a 100-wide frame), not `64` (the 66%-width default) — the `dispatch_action` new-tab-open branch must read `tab_manager.split_stage()` rather than a hardcoded default when computing `spawn_dims`. Verified with teeth: reverting the seed to a hardcoded default stage at the call site reproduces the pre-fix bug and fails this test with `left: 64, right: 73`.
 - **Does not assert:** the restore/hydrate call site in `run_tui`'s `apply_snapshot` branch, which reads the same `tab_manager.split_stage()` at its own spawn-dims call — not reachable at L1 (embedded in `run_tui`, which needs a real `Terminal` and a disk-loaded `SavedSession`, with no factored-out testable seam) and, per the current call graph, not distinguishable at ANY layer today: that branch runs exactly once, before the event loop starts, when `TabManager`'s global is still at its just-constructed default — so `tab_manager.split_stage()` and a hardcoded default currently always agree there, and no test could show them diverging without also changing when restore can run.
 - **Platform coverage:** mac+linux+windows.
 
@@ -16814,7 +16816,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_probe_delivery.rs`); fast units in `src/composer_probe/recovery.rs` (the user's own submits and clears counted over the input tokenizer, the deck's not, newlines, pasted returns and edits outside ground counting nothing, and a user's half sequence completed by the deck's line counting only the user's Enter after it).
 - **Agent:** native synthetic Claude; no real agent or credential.
-- **Asserts:** a real notice interrupted by an unrecognised screen suspends; a user submit or clear recovers it, with the subsequent empty box checked before the next notice.
+- **Asserts:** a real notice interrupted by an unrecognised screen suspends; a re-ring falling due while it is suspended writes nothing (waited for on the daemon's `clock-observed`); a user submit or clear recovers it, with the subsequent empty box checked before the next notice.
 - **Does not assert:** private writer faults, or a real agent.
 - **Platform coverage:** Linux.
 
@@ -17779,7 +17781,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/status/041 — The inbox line beside the name cannot panic, overrun or be imitated, at any width.
 - **Layer:** Fast (`src/ui.rs`), the card renderer.
 - **Agent:** none.
-- **Asserts:** cards with a queued, delivered or stalled line, with a lettered orchestrator name, no directory, a wide-character one and a plain one, at every density and every width from 0 to 90, draw without panicking and draw the line at most once and never in the top border, and from 8 columns the lettered name keeps its letter; the name row carries the full line, then the count, then nothing, with a name of 12 columns or fewer not cut for it; a name holding the envelope glyph, an escape or a bidi override cannot pass for the line; blanks and invisible characters padding a name draw as one space or nothing, so they push neither the line nor `Dir:` off the card, and a name of blanks alone falls back to the session id.
+- **Asserts:** cards with a queued, delivered or stalled line, with a lettered orchestrator name, no directory, a wide-character one and a plain one, at every density and every width from 0 to 90, draw without panicking and draw the line at most once and never in the top border, and from 8 columns the lettered name keeps its letter; the name row carries the full line, then the count, then nothing, with a name of 12 columns or fewer not cut for it; a name holding the envelope glyph, an escape or a bidi override cannot pass for the line; blanks and invisible characters padding a name draw as one space or nothing, so they push neither the line nor `Dir:` off the card, and a name of blanks alone falls back to the session id; `Dir:` on its own row is cleaned of the same blank and invisible characters.
 - **Does not assert:** the exact column at which each rung gives way for wide-character names.
 - **Platform coverage:** all.
 
@@ -17815,15 +17817,15 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/status/046 — A long name is cut so that the inbox line and a warning stay visible.
 - **Layer:** Fast (`src/ui.rs`), the card renderer.
 - **Agent:** none.
-- **Asserts:** a 38-column name is cut with `…` to keep the full inbox line, then the count, down to 12 columns; a name of 12 columns is not cut; a three-row card's name is cut to leave 16 columns of an orphaned warning, or all of a question badge, and Blocked, held-doorbell and held-input cards keep their warning on the row; `Dir:` and `Background:` do not cut the name; a dispatcher's label stays whole beside the line where both fit and otherwise is shortened with its letter kept; a lettered orchestrator name with 114 capitals is cut like any other, keeping the inbox line or the warning beside it.
-- **Does not assert:** wide-character names at exact widths, a delivery failure or a restore warning, which share the path asserted.
+- **Asserts:** a 38-column name is cut with `…` to keep the full inbox line, then the count, down to 12 columns; the line follows a wide-character name at its drawn width; a name of 12 columns is not cut; a three-row card's name is cut to leave 16 columns of an orphaned warning, or all of a question badge, and Blocked, held-doorbell, held-input, delivery-failure and restore-warning cards keep the words of their warning on the row; `Dir:` and `Background:` do not cut the name; a dispatcher's label stays whole beside the line where both fit and otherwise is shortened with its letter kept; a lettered orchestrator name with 114 capitals is cut like any other, keeping the inbox line or the warning beside it.
+- **Does not assert:** a wide-character name that is cut.
 - **Platform coverage:** all.
 
 ##### inbox/status/047 — A held message is named on the pane's top border when no tab strip or title row can carry it.
 - **Layer:** L1 `TestBackend` (`src/ui.rs` `deck_attention_tests`), through `draw_frame`, which also sizes the panes.
 - **Agent:** none.
-- **Asserts:** on a one-tab Dashboard with the sidebar hidden or zoomed over, a held message draws the item once on the drawn pane's top border, with its names click targets, and the panes' PTYs are asked for the same size before, during and after the hold. On a narrow pane the border carries the short form, beside the pane's name where both fit and over its end where they do not. With the sidebar or the tab strip shown, the item is drawn once on the title row or the strip.
-- **Does not assert:** the click reaching the pane through the run loop, wide-character names, or a live agent.
+- **Asserts:** on a one-tab Dashboard with the sidebar hidden or zoomed over, a held message draws the item once on the drawn pane's top border, with its names click targets, and the panes' PTYs are asked for the same size before, during and after the hold. On a narrow pane the border carries the short form, beside the pane's name where both fit and over its end where they do not, and the zoom marker stays ahead of the item. A pane named with wide characters leaves the item whole. A disconnected pane keeps its disconnected words, and the zoom marker, ahead of the item. With the sidebar or the tab strip shown, the item is drawn once on the title row or the strip.
+- **Does not assert:** the click reaching the pane through the run loop, or a live agent.
 - **Platform coverage:** all.
 
 ##### inbox/claude/001 — Supported Claude installs one status handler and one day-long native waiter per managed event.
