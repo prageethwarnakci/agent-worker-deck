@@ -56,7 +56,7 @@ The startup log line names the file it read (below), so "which `.dot-agent-deck.
 
 It also reports a file that belongs to another user, a config that the ancestor walk skipped (with the reason), and a `DOT_AGENT_DECK_FEATURES_CONFIG` that is empty, names a missing file or is not valid UTF-8.
 
-The TUI prints a warning before it opens when no `.dot-agent-deck.toml` was found, when the one found was skipped, when the one read belongs to another user, and when `DOT_AGENT_DECK_FEATURES_CONFIG` is not valid UTF-8. It prints none when `DOT_AGENT_DECK_EXPERIMENTAL` is set. With a `DOT_AGENT_DECK_FEATURES_CONFIG` that is valid UTF-8, it warns only about another user's file.
+The TUI prints a warning before it opens when no `.dot-agent-deck.toml` was found, when one was skipped (with none read, or nearer than the one read), when the one read belongs to another user, and when `DOT_AGENT_DECK_FEATURES_CONFIG` is not valid UTF-8. It prints none when `DOT_AGENT_DECK_EXPERIMENTAL` is set. With a `DOT_AGENT_DECK_FEATURES_CONFIG` that is valid UTF-8, it warns only about another user's file.
 
 ## Default and precedence
 

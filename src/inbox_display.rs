@@ -203,11 +203,12 @@ pub const ATTENTION_HELD: &str = "held";
 /// it counts them. The desktop's `DECK_ATTENTION_MAX_NAMES` is the same.
 pub const DECK_ATTENTION_MAX_NAMES: usize = 3;
 
-/// The deck-wide attention item both clients show in their header, the same
-/// words in each: `✉ held: <name>, <name>` naming the held agents in the
-/// order given (start roles first, then by name), `✉ 4 held` past
-/// [`DECK_ATTENTION_MAX_NAMES`], or `None` when nothing is held. The names
-/// are exactly the cards carrying the [`ATTENTION_HELD`] marker.
+/// The deck-wide attention item both clients show, the same words in each: in
+/// their header, and in the TUI on the pane's top border when neither a tab
+/// strip nor a title row is drawn. It reads `✉ held: <name>, <name>`, naming
+/// the held agents in the order given (start roles first, then by name), or
+/// `✉ 4 held` past [`DECK_ATTENTION_MAX_NAMES`]; `None` when nothing is held.
+/// The names are exactly the cards carrying the [`ATTENTION_HELD`] marker.
 pub fn deck_attention_text(names: &[&str]) -> Option<String> {
     if names.len() > DECK_ATTENTION_MAX_NAMES {
         return deck_attention_count(names.len());

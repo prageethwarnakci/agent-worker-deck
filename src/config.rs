@@ -3832,7 +3832,7 @@ pub fn resolve_features(file: crate::features::Features) -> crate::features::Fea
 /// `[features]` table from the launch directory's file (usually one that does
 /// not exist), so every experimental surface silently resolved OFF and the
 /// symptom was indistinguishable from the feature having been removed. The
-/// cwd read now happens once at the entry point (`launch_project_dir` in
+/// cwd read now happens once at the entry point (`launch_dirs` in
 /// `main.rs`), where it is a deliberate choice rather than a hidden default.
 ///
 /// `DOT_AGENT_DECK_FEATURES_CONFIG` names the file outright and still wins

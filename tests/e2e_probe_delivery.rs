@@ -1095,7 +1095,7 @@ fn absent_holds(f: Fixture, reason: &str) {
     );
 }
 
-/// Scenario: Interrupt a real notice after its line by replacing its screen with an unrecognised frame, making the attempt suspend. A user clear and, separately, a user submit must recover the doorbell, but the next automatic notice still needs a real check of the touched empty box.
+/// Scenario: Interrupt a real notice after its line by replacing its screen with an unrecognised frame, making the attempt suspend. A user clear and, separately, a user submit must recover the doorbell (before the clear, a re-ring falling due must write nothing), but the next automatic notice still needs a real check of the touched empty box.
 #[spec("inbox/probe/047")]
 #[test]
 fn probe_047_submit_and_clear_recover_suspension_but_do_not_grant_empty() {
@@ -1166,7 +1166,16 @@ fn probe_047_submit_and_clear_recover_suspension_but_do_not_grant_empty() {
             }
             fs::write(root.join("after-line.armed"), "").unwrap();
             let past = started.elapsed() + 2 * RE_RING;
-            fs::write(root.join("clock-ms"), past.as_millis().to_string()).unwrap();
+            let past = past.as_millis().to_string();
+            fs::write(root.join("clock-ms"), &past).unwrap();
+            // The re-ring is now due. Once the daemon has run a tick at that
+            // time, the suspended doorbell must have written nothing.
+            assert!(
+                common::wait_until(WAIT, || fs::read_to_string(root.join("clock-observed"))
+                    .is_ok_and(|observed| observed == past)),
+                "no policy tick ran at {past} ms"
+            );
+            f.stable(&first);
         }
         let mut human = f.connect();
         human.write(if submit { "\r" } else { "\x15" });

@@ -307,7 +307,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 14;
+const PLUGIN_TEMPLATE_REVISION: u32 = 15;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -364,7 +364,8 @@ const knownSessions = new Map();
 const sessionModels = new Map();
 const noteModel = (sessionID, model) => {{
   if (idFits(sessionID) && typeof model === "string" && model) {{
-    rememberBounded(sessionModels, sessionID, model.slice(0, 120));
+    // By code point, so a cut never leaves half a surrogate pair.
+    rememberBounded(sessionModels, sessionID, Array.from(model).slice(0, 120).join(""));
   }}
 }};
 const modelField = (sessionID) => {{
@@ -845,6 +846,7 @@ const forgetAllSessionState = () => {{
     cancelAncestryLookup(sessionId);
   }}
   sessionParents.clear();
+  sessionModels.clear();
 }};
 
 // Issue #1678: a subagent's child session (one whose `parentID` is known) is
@@ -1291,6 +1293,9 @@ const handleEvent = async (event, directory) => {
     noteSessionAncestry(event?.properties?.info);
   }
   const ownId = event?.properties?.sessionID ?? event?.properties?.info?.id;
+  if (eventType === "session.deleted") {
+    sessionModels.delete(ownId);
+  }
   if (isChildSession(ownId)) {
     handleChildSessionEvent(event, ownId, directory);
     return;
@@ -9101,6 +9106,37 @@ await sleep(200);
         );
     }
 
+    /// Scenario: A session's message names a model id longer than the cap,
+    /// with a surrogate pair across the cut; the session is then deleted and
+    /// reports again. The id is cut between characters, and the report after
+    /// the deletion carries no model.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_model_is_cut_by_character_and_forgotten_with_its_session() {
+        let Some(payloads) = run_plugin_driver(
+            r#"
+const hooks = await plugin({ directory: "/work" });
+const send = (type, properties) => hooks.event({ event: { type, properties } });
+const modelID = "a".repeat(119) + "\u{1F600}".repeat(2);
+await send("session.created", { sessionID: "root", info: { id: "root", directory: "/work" } });
+await send("message.updated", { info: { id: "msg", sessionID: "root", role: "assistant", modelID } });
+await send("session.status", { sessionID: "root", status: { type: "busy" } });
+await send("session.deleted", { sessionID: "root", info: { id: "root", directory: "/work" } });
+await send("session.status", { sessionID: "root", status: { type: "busy" } });
+"#,
+            &[],
+        ) else {
+            return;
+        };
+        let models: Vec<Option<&str>> = payloads
+            .iter()
+            .filter(|p| p["event"] == "session.status")
+            .map(|p| p["model"].as_str())
+            .collect();
+        let cut = format!("{}\u{1F600}", "a".repeat(119));
+        assert_eq!(models, [Some(cut.as_str()), None], "{payloads:#?}");
+    }
+
     /// Scenario: OpenCode 1.x compacts a session (the sequence measured on
     /// 1.19.5 for `POST /session/<id>/summarize`): the user message that asks
     /// for it carries a `compaction` part before the summary is written. The
@@ -10732,8 +10768,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            14,
-            "b72dd70afc68320ba3411b6723626cff552e1542996cf64cfa176cc6ed722d9e",
+            15,
+            "33f41f5ccd2250118d5ad262b8b8622081153814203b31d9fa5056cfd7724d4f",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

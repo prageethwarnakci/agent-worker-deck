@@ -104,8 +104,25 @@ pub fn show_desktop_fleet_view() -> bool {
 /// no-op rather than leaking a duplicate poll thread.
 static INIT: Once = Once::new();
 
+/// The `.dot-agent-deck.toml` the walk from `launch_dir` passed over on its way
+/// to `path`, the file read for `project_dir`, and why. With nothing to read at
+/// `path`, any skipped file at or above `launch_dir`; otherwise only one nearer
+/// than `project_dir`, since the walk never looked above it.
+pub fn skipped_config(
+    launch_dir: &std::path::Path,
+    project_dir: &std::path::Path,
+    path: &std::path::Path,
+) -> Option<(std::path::PathBuf, String)> {
+    crate::config::skipped_features_config(launch_dir).filter(|(skipped, _)| {
+        !path.is_file()
+            || skipped
+                .parent()
+                .is_some_and(|dir| dir != project_dir && dir.starts_with(project_dir))
+    })
+}
+
 /// The startup warning about the config file `[features]` is read from: there
-/// is none, the one found was skipped, it belongs to another user, or
+/// is none, one was skipped, it belongs to another user, or
 /// `DOT_AGENT_DECK_FEATURES_CONFIG` or `DOT_AGENT_DECK_EXPERIMENTAL` is ignored
 /// because it is not UTF-8.
 ///
@@ -113,7 +130,11 @@ static INIT: Once = Once::new();
 /// deck reads, since the file does not decide the value then. An override
 /// pointing nowhere is silent too: that is a different problem from nobody
 /// having written a config.
-fn config_warning(path: &std::path::Path, project_dir: &std::path::Path) -> Option<String> {
+fn config_warning(
+    path: &std::path::Path,
+    project_dir: &std::path::Path,
+    launch_dir: &std::path::Path,
+) -> Option<String> {
     // `var`, not `var_os`, to agree with `config::resolve_features`: a value
     // that is not UTF-8 is ignored there, so the file still decides.
     let experimental_ignored = match std::env::var(crate::config::EXPERIMENTAL_ENV) {
@@ -138,11 +159,19 @@ fn config_warning(path: &std::path::Path, project_dir: &std::path::Path) -> Opti
         )),
         Err(std::env::VarError::NotPresent) => None,
     };
+    let skipped = skipped_config(launch_dir, project_dir, path)
+        .map(|(skipped, why)| format!("skipped {}: {why}", shown(&skipped)));
     let found = if path.is_file() {
-        foreign
+        let skipped = skipped.map(|skipped| {
+            format!(
+                "{skipped}; experimental flags are read from {}",
+                shown(path)
+            )
+        });
+        join_warnings(skipped, foreign)
     } else {
-        let reason = match crate::config::skipped_features_config(project_dir) {
-            Some((skipped, why)) => format!("skipped {}: {why}", shown(&skipped)),
+        let reason = match skipped {
+            Some(skipped) => skipped,
             None => format!(
                 "no {} found in {} or any ancestor directory",
                 crate::project_config::CONFIG_FILE_NAME,
@@ -194,12 +223,13 @@ fn join_warnings(first: Option<String>, second: Option<String>) -> Option<String
 /// `project_dir` is passed in rather than derived here (issue #577): the
 /// caller decides which project the flag belongs to, exactly as every other
 /// config read takes the directory it was handed
-/// ([`crate::project_config::load_project_config`]).
+/// ([`crate::project_config::load_project_config`]). `launch_dir` is where the
+/// walk to it started, so that a config skipped on the way is named.
 ///
 /// Returns the startup warnings about the config file, so the TUI can print them
 /// before it enters the alternate screen; each is also logged. Empty when there
 /// is nothing to say, and on every call after the first.
-pub fn init_and_watch(project_dir: &std::path::Path) -> Vec<String> {
+pub fn init_and_watch(project_dir: &std::path::Path, launch_dir: &std::path::Path) -> Vec<String> {
     let mut warnings = Vec::new();
     INIT.call_once(|| {
         let path = crate::config::features_config_path(project_dir);
@@ -218,7 +248,7 @@ pub fn init_and_watch(project_dir: &std::path::Path) -> Vec<String> {
             if resolved.experimental { "ON" } else { "OFF" },
             path.display()
         );
-        if let Some(message) = config_warning(&path, project_dir) {
+        if let Some(message) = config_warning(&path, project_dir, launch_dir) {
             tracing::warn!("{message}");
             warnings.push(message);
         }
@@ -342,8 +372,66 @@ fn spawn_watcher(path: std::path::PathBuf) {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::foreign_owner_warning;
+    use super::{config_warning, foreign_owner_warning, skipped_config};
     use std::path::Path;
+
+    /// A config nearer than the one read, which the walk passed over, is named
+    /// by the startup warning and by `features status`'s source of it.
+    #[test]
+    fn a_skipped_nearer_config_is_reported_beside_the_one_read() {
+        let root = crate::test_temp::tempdir().expect("create project");
+        let project = root.path();
+        let launch = project.join("child");
+        let name = crate::project_config::CONFIG_FILE_NAME;
+        let path = project.join(name);
+        std::fs::write(&path, "[features]\n").expect("write config");
+        // A directory by that name is one the walk skips.
+        std::fs::create_dir_all(launch.join(name)).expect("plant directory");
+
+        let (skipped, why) = skipped_config(&launch, project, &path).expect("skipped");
+        assert_eq!(skipped, launch.join(name));
+        assert_eq!(why, "it is not a regular file");
+        assert_eq!(skipped_config(project, project, &path), None);
+        // With either variable set the warning has other rules.
+        if std::env::var_os(crate::config::EXPERIMENTAL_ENV).is_none()
+            && std::env::var_os(super::FEATURES_CONFIG_ENV).is_none()
+        {
+            let warning = config_warning(&path, project, &launch).expect("a warning");
+            assert!(warning.starts_with("skipped "), "{warning}");
+            assert!(
+                warning.contains("experimental flags are read from"),
+                "{warning}"
+            );
+        }
+    }
+
+    /// Another user's file that cannot be loaded is said not to be read.
+    /// Skipped where the machine holds no such root-owned file, and as root.
+    #[test]
+    fn an_unloadable_foreign_file_is_said_not_to_be_read() {
+        if crate::platform::paths::current_uid() == 0 {
+            return;
+        }
+        let said = Some("x is owned by another user; it is not read");
+        // Over the loader's size cap: the system certificate bundle.
+        let oversized = ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| std::fs::metadata(path).is_ok_and(|m| m.len() > 64 * 1024));
+        // No permission to open: the password hashes.
+        let unreadable = ["/etc/shadow", "/etc/master.passwd"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file() && std::fs::File::open(path).is_err());
+        for path in [oversized, unreadable].into_iter().flatten() {
+            assert_eq!(
+                foreign_owner_warning(path, "x").as_deref(),
+                said,
+                "{}",
+                path.display()
+            );
+        }
+    }
 
     /// Only a file that is read is announced as read: `/dev/null` belongs to
     /// root and is not a regular file, so nothing is said about it.

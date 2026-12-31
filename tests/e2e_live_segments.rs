@@ -342,6 +342,7 @@ fn probe_032_native_backlog_latch_refuses_first_and_retry_then_respawn_recovers(
     let page = f.page();
     let first = f.probe();
     assert_eq!(first["composer_probe"]["outcome"], "refused", "{first}");
+    assert_eq!(first["composer_probe"]["reason"], "Hazard", "{first}");
     let refused_at = Instant::now();
     f.control("probe-request:retry");
     f.stable(b"\x07");
@@ -364,6 +365,7 @@ fn probe_032_native_backlog_latch_refuses_first_and_retry_then_respawn_recovers(
         due["composer_probe"]["outcome"], "refused",
         "a due retry must reach admission and find the CPR latch: {due}"
     );
+    assert_eq!(due["composer_probe"]["reason"], "Hazard", "{due}");
     f.stable(b"\x07\x1b[1;1R");
     assert_eq!(f.page(), page, "the due refusal must publish no arm");
     f.replace();
@@ -1133,6 +1135,7 @@ fn probe_061_live_admission_reads_actual_osc_reply_and_native_histories() {
         let first = f.probe();
         if native {
             assert_eq!(first["composer_probe"]["outcome"], "refused", "{first}");
+            assert_eq!(first["composer_probe"]["reason"], "Hazard", "{first}");
             let refused_at = Instant::now();
             let epoch = f.epoch();
             assert_eq!(f.page(), page, "a refused attempt must not publish an arm");
@@ -1213,6 +1216,7 @@ fn probe_059_automatic_retry_after_a_due_admission_failure() {
     f.expect(b"draft\x07");
     let first = f.probe();
     assert_eq!(first["composer_probe"]["outcome"], "refused", "{first}");
+    assert_eq!(first["composer_probe"]["reason"], "Hazard", "{first}");
     assert_eq!(f.page().seg_seq, 0, "a refused check publishes no segment");
     let root = f.daemon.home.join("probe-gate");
     fs::create_dir(&root).unwrap();
@@ -1263,6 +1267,7 @@ fn probe_059_automatic_retries_continue_through_broken() {
     let mut human = f.connect();
     human.write("draft");
     f.expect(b"draft");
+    f.wait_drawn(b"draft");
     f.control("writer-fault:jobs=any,skip=0,accept=0");
     let first = f.probe();
     assert_eq!(first["composer_probe"]["outcome"], "refused", "{first}");
@@ -1316,6 +1321,8 @@ fn probe_102_a_live_screen_refusal_when_scheduled_counts_no_failure_and_rechecks
     let mut human = f.connect();
     human.write("x\x7f");
     f.expect(b"x\x7f");
+    // A redraw still on its way would paint the box back over the blank.
+    f.wait_drawn(b"x\x7f");
     // The stand-in redraws only on a key or a resize, so the blank frame
     // stands: no ready screen and no composer for admission's `Surface`.
     f.emit(b"\x1b[2J\x1b[H");
@@ -1400,6 +1407,12 @@ fn probe_061_live_slot_split_and_saturation_permutations() {
                         if candidate { "refused" } else { "written" },
                         "slot={slot}, retained={retained}, bel={bel}, split={split}: {result}"
                     );
+                    if candidate {
+                        assert_eq!(
+                            result["composer_probe"]["reason"], "Hazard",
+                            "slot={slot}, retained={retained}, split={split}: {result}"
+                        );
+                    }
                     let expected = if candidate {
                         reply.into_bytes()
                     } else {
@@ -1780,6 +1793,12 @@ fn probe_057_background_survivor_and_lost_report_keep_scope_open() {
         assert_eq!(
             result["composer_probe"]["outcome"], "refused",
             "{history}: {result}"
+        );
+        assert!(
+            result["composer_probe"]["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("Records(")),
+            "{history}: the records, not the key, must refuse: {result}"
         );
         f.expect(b"\x07");
         f.stable(b"\x07");
