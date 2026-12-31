@@ -8399,6 +8399,10 @@ pub const ADMISSION_FROZEN_REASON: &str =
 #[derive(Clone, Copy)]
 enum Admission<'a> {
     Fresh,
+    /// A fresh spawn for a client's start request (issue #49): an unrelated
+    /// start, so it is also refused on a pane id that has not been closed,
+    /// though the agent in it has exited.
+    ClientStart,
     /// Holding the ticket is the proof the respawn is counted in flight.
     Respawn {
         ticket: &'a RespawnTicket<'a>,
@@ -8416,14 +8420,14 @@ impl<'a> Admission<'a> {
     fn respawn_ticket(&self) -> Option<&'a RespawnTicket<'a>> {
         match self {
             Self::Respawn { ticket, .. } => Some(*ticket),
-            Self::Fresh => None,
+            Self::Fresh | Self::ClientStart => None,
         }
     }
 
     fn replacement(&self) -> Option<&'a ReplacementTicket> {
         match self {
             Self::Respawn { replacement, .. } => *replacement,
-            Self::Fresh => None,
+            Self::Fresh | Self::ClientStart => None,
         }
     }
 }
@@ -15527,6 +15531,11 @@ impl AgentPtyRegistry {
     /// PRD #1790 audit 8: [`Self::spawn_agent`], answering a failure together
     /// with whether the agent's process had been started when it failed
     /// ([`SpawnFailure`]), which a client's start reply carries.
+    ///
+    /// This and [`Self::spawn_agent_in_reporting_fork`] are the client start
+    /// (issue #49): they refuse, as [`AgentPtyError::DuplicatePaneId`], a pane
+    /// id a record still holds, an exited agent's included, until that pane is
+    /// closed. A respawn and the daemon's own spawns do not come through here.
     pub fn spawn_agent_reporting_fork(
         self: &Arc<Self>,
         opts: SpawnOptions<'_>,
@@ -15551,7 +15560,7 @@ impl AgentPtyRegistry {
         dir: SpawnDir<'_>,
     ) -> Result<String, SpawnFailure> {
         let forked = std::cell::Cell::new(false);
-        self.spawn_agent_tracking_fork(opts, dir, Admission::Fresh, &forked)
+        self.spawn_agent_tracking_fork(opts, dir, Admission::ClientStart, &forked)
             .map_err(|error| SpawnFailure {
                 error,
                 forked: forked.get(),
@@ -15670,7 +15679,7 @@ impl AgentPtyRegistry {
         }
         // Issue #2421's test seam: a fresh spawn as slow as a first installed
         // one on a loaded machine.
-        if matches!(admission, Admission::Fresh)
+        if !admission.is_admitted_respawn()
             && let Some(delay) = test_spawn_delay()
         {
             std::thread::sleep(delay);
@@ -16014,6 +16023,7 @@ impl AgentPtyRegistry {
             root_dirs.clone(),
             instance.as_deref(),
             admission.is_admitted_respawn(),
+            matches!(admission, Admission::ClientStart),
             seat,
             admission.replacement(),
             work.clone(),
@@ -21903,6 +21913,7 @@ impl AgentPtyRegistry {
         spawn_dirs: Vec<PathBuf>,
         instance: Option<&str>,
         admitted_respawn: bool,
+        client_start: bool,
         seat: Option<crate::hook_provenance::Seat>,
         replacement: Option<&ReplacementTicket>,
         work: Option<crate::work_journal::WorkId>,
@@ -21937,7 +21948,8 @@ impl AgentPtyRegistry {
                 || inner.agents.values().any(|a| {
                     a.pane_id_env.as_deref() == Some(candidate.as_str())
                         && !a.exited.load(Ordering::SeqCst)
-                }))
+                })
+                || (client_start && Self::pane_not_closed_locked(&inner, candidate)))
         {
             // Issue #454 round 3: `cleanup_holds` is the third exclusion and
             // the one that is not about a live occupant — a `StopAgent` is
@@ -22046,6 +22058,26 @@ impl AgentPtyRegistry {
             prior_binding,
         };
         Ok((id, reservation))
+    }
+
+    /// Issue #49: whether `pane` is still some agent's, running or not: a
+    /// record that no close has removed, a child whose termination a close
+    /// could not confirm and whose pane nothing has taken over, or a respawn
+    /// between its old record and its new one. A client's start is refused
+    /// such a pane.
+    fn pane_not_closed_locked(inner: &RegistryInner, pane: &str) -> bool {
+        inner
+            .agents
+            .values()
+            .any(|a| a.pane_id_env.as_deref() == Some(pane))
+            || inner
+                .unconfirmed_agents
+                .values()
+                .any(|a| !a.pane_handed_over && a.record.pane_id_env.as_deref() == Some(pane))
+            || inner
+                .respawning_members
+                .values()
+                .any(|r| r.pane_id_env.as_deref() == Some(pane))
     }
 
     /// Issue #1077: the record a hook capability token was minted for, or `None`
@@ -22162,6 +22194,7 @@ impl AgentPtyRegistry {
                 Vec::new(),
                 None,
                 false,
+                false,
                 None,
                 None,
                 None,
@@ -22190,6 +22223,7 @@ impl AgentPtyRegistry {
             None,
             vec![cwd.to_path_buf()],
             None,
+            false,
             false,
             None,
             None,
@@ -25408,6 +25442,88 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
+    /// A client's start of `command` in `pane`, as the attach server makes it.
+    fn client_start(
+        registry: &Arc<AgentPtyRegistry>,
+        command: &str,
+        pane: &str,
+    ) -> Result<String, AgentPtyError> {
+        registry
+            .spawn_agent_reporting_fork(SpawnOptions {
+                command: Some(command),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
+                ..SpawnOptions::default()
+            })
+            .map_err(|failure| failure.error)
+    }
+
+    async fn wait_until_pane_has_no_live_agent(registry: &AgentPtyRegistry, pane: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while registry.has_live_pane(pane) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the agent in {pane} never exited"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Scenario: A client starts an agent in a pane and the agent exits. A second start on that pane id is refused as a duplicate until the pane is closed, and accepted after.
+    #[spec("daemon/pane-id/001")]
+    #[tokio::test]
+    async fn pane_id_001_an_exited_agents_pane_keeps_its_id_until_closed() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let first = client_start(&registry, "true", "pane-kept").expect("first start");
+        wait_until_pane_has_no_live_agent(&registry, "pane-kept").await;
+
+        let refused = client_start(&registry, "cat", "pane-kept");
+        assert!(
+            matches!(&refused, Err(AgentPtyError::DuplicatePaneId(pane)) if pane == "pane-kept"),
+            "an unrelated start on an unclosed pane must be refused: {refused:?}"
+        );
+
+        registry.close_agent(&first).expect("close the pane");
+        client_start(&registry, "cat", "pane-kept").expect("a closed pane's id is free");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: An agent exits and its pane is respawned, which starts a new agent in the same pane. While another respawn is between the old agent and the new one, a client's start on the pane id is refused.
+    #[spec("daemon/pane-id/002")]
+    #[tokio::test]
+    async fn pane_id_002_a_respawn_keeps_its_own_pane() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        client_start(&registry, "true", "pane-again").expect("first start");
+        wait_until_pane_has_no_live_agent(&registry, "pane-again").await;
+
+        let second = registry
+            .respawn_agent_for_pane("pane-again", "sleep 30")
+            .await
+            .expect("an exited pane is respawned");
+
+        let (reached, release) = registry.pause_next_respawn_for_test();
+        let respawning = {
+            let registry = Arc::clone(&registry);
+            tokio::spawn(async move {
+                registry
+                    .respawn_agent_for_pane("pane-again", "sleep 30")
+                    .await
+            })
+        };
+        reached.await.expect("the respawn lifted the old record");
+        let refused = client_start(&registry, "cat", "pane-again");
+        assert!(
+            matches!(refused, Err(AgentPtyError::DuplicatePaneId(_))),
+            "a pane being respawned must be refused: {refused:?}"
+        );
+        release.send(()).expect("release the respawn");
+        let third = respawning
+            .await
+            .expect("respawn task")
+            .expect("the respawn keeps its pane");
+        assert_ne!(second, third);
+        registry.shutdown_all();
+    }
+
     #[tokio::test]
     async fn registry_allows_pane_id_reuse_when_prior_agent_has_exited() {
         // Round-10 auditor #3: the duplicate-pane-id check must mirror
@@ -25416,6 +25532,9 @@ mod spawn_tests {
         // `!exited.load(...)` filter, a previously-crashed worker's
         // entry would hold its pane id hostage until something else
         // explicitly removed it.
+        //
+        // Issue #49: a CLIENT's start is refused such a pane until it is
+        // closed (`pane_id_001`); this is the daemon's own spawn.
         let registry = Arc::new(AgentPtyRegistry::new());
         let id1 = registry
             .spawn_agent(SpawnOptions {

@@ -4672,7 +4672,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### status/background/014 — Natural process exit clears only the departed attached card (#1678).
 - **Layer:** L2 synthetic, PTY-attached (`e2e_background_work.rs`, lane 1).
 - **Agent:** none; Python parent exits naturally on a fixture sentinel, with Claude-shaped subagent/Stop hooks.
-- **Asserts:** a visible background subagent clears after the parent exits without SessionEnd; subscribers receive an explicit-zero aggregate with a higher revision and the departed agent's identity. A successor in the same pane holds its own subagent, including after replaying the departed clear through the client fold.
+- **Asserts:** a visible background subagent clears after the parent exits without SessionEnd; subscribers receive an explicit-zero aggregate with a higher revision and the departed agent's identity. A successor in the same pane, started once the pane is closed, holds its own subagent, including after replaying the departed clear through the client fold.
 - **Does not assert:** retirement without valid command samples (013), real agent behavior, desktop rendering.
 - **Found and fixed (issue #2779, 2026-12-12):** red under load at its first barrier, a required `ShellIdle` after the SessionStart: the monitor broadcasts one only when its first reading of the pane comes after the SessionStart, so a reading taken first (the hook's delivery being the slower) left it waiting forever. Nothing the test asserts depends on that reading, so the barrier is gone; the visible `Background: 1 subagent` line is its precondition.
 - **Platform coverage:** mac+linux.
@@ -5136,6 +5136,40 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Test:** `config_gen_004_client_withholds_generation_from_older_daemon` in `tests/config_generation.rs`.
 - **Does not assert:** TUI status rendering (`dashboard/config-gen/001`).
 - **Platform coverage:** mac+linux+windows.
+
+#### daemon/pane-id
+
+##### daemon/pane-id/001 — An exited agent's pane keeps its id until the pane is closed (issue #49).
+- **Layer:** unit, in-module (real registry).
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a client's start on the pane of an exited agent is refused as `Duplicate pane id`, and is accepted once that pane is closed.
+- **Does not assert:** the wire reply (`daemon/pane-id/003`) or the daemon's own spawns, which mint fresh ids.
+- **Test:** `pane_id_001_an_exited_agents_pane_keeps_its_id_until_closed` in `src/agent_pty.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/002 — A respawn keeps its own pane (issue #49).
+- **Layer:** unit, in-module (real registry).
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a respawn starts a new agent in the pane of an exited one; while a second respawn is between the old record and the new one, a client's start on the pane id is refused and the respawn still publishes.
+- **Does not assert:** a `clear = true` delegate or `pane restart` through the CLI (`orchestration/delegate/*`).
+- **Test:** `pane_id_002_a_respawn_keeps_its_own_pane` in `src/agent_pty.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/003 — A new pane moves past an id another client holds (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a second client's start on an exited, unclosed pane's id is refused; a TUI controller whose counter begins at that id opens its pane under the next one with no error.
+- **Does not assert:** two TUIs drawn on screen.
+- **Test:** `pane_id_003_a_new_pane_moves_past_an_id_another_client_holds` in `src/embedded_pane.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/004 — A new pane stops after a bounded number of taken ids (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** with every id a new pane would try reserved, the daemon's refusal is reported; the next new pane takes the following id.
+- **Does not assert:** the message's rendering in the TUI.
+- **Test:** `pane_id_004_a_new_pane_stops_trying_after_a_bounded_number_of_ids` in `src/embedded_pane.rs`.
+- **Platform coverage:** mac+linux.
 
 #### daemon/status
 
@@ -8700,10 +8734,10 @@ without depending on the config struct API.
 - **Does not assert:** a pane with NO live occupant (a `clear = true` worker that exited owing a delegation, before anything has taken its pane): there is no current occupant to compare with, so the retirement keeps what was owed, exactly as crediting does, and that delegate is still refused as busy; a commission whose dispatch is still queued, which is kept (unit-tested on the ledger as `commission_ledger_keeps_the_queued_commission_by_arm_id`).
 - **Platform coverage:** mac+linux (unix-only — raw-mode shell observer).
 
-##### orchestration/delegate/051 — On the REAL binary, `dot-agent-deck delegate` to a role whose previous worker EXITED ON ITS OWN owing a delegation, and whose pane now holds a different, live agent, exits 0 without `--supersede` and the successor reads the task (issue #1531).
+##### orchestration/delegate/051 — On the REAL binary, `dot-agent-deck delegate` to a role whose previous worker EXITED ON ITS OWN owing a delegation, and whose pane was closed and now holds a different, live agent, exits 0 without `--supersede` and the successor reads the task (issue #1531).
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_delegate_exited_worker.rs`; the REAL `dot-agent-deck` binary through the vt100 `TuiDeck` harness with its lazy daemon, the REAL `delegate` CLI over the deck's hook socket, and the daemon's real `StartAgent` over the attach socket). Synthetic stand-ins.
-- **Agent:** none. The `delegate-exited-worker` fixture's `quitter` role (`clear = false`) runs `worker.py`, which exits on a trigger file WITHOUT reporting. The successor is `worker.py` too, started through `DaemonClient::start_agent` on the quitter's pane id and tab membership, and logs what it reads to `successor-received.log`.
-- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) control first — `delegate --to quitter` exits 0 and the worker reads its pointer, and a second `delegate --to quitter` exits non-zero saying the worker `still owes a work-done`. The worker exits on its own, the successor becomes the role's live agent, and `delegate --to quitter` WITHOUT `--supersede` exits 0 and the successor reads the `worker-task-quitter.md` pointer.
+- **Agent:** none. The `delegate-exited-worker` fixture's `quitter` role (`clear = false`) runs `worker.py`, which exits on a trigger file WITHOUT reporting. The successor is `worker.py` too, started through `DaemonClient::start_agent` on the quitter's pane id and tab membership after `StopAgent` closes that pane (issue #49: the daemon keeps a pane's id until then), and logs what it reads to `successor-received.log`.
+- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) control first — `delegate --to quitter` exits 0 and the worker reads its pointer, and a second `delegate --to quitter` exits non-zero saying the worker `still owes a work-done`. The worker exits on its own, its pane is closed, the successor becomes the role's live agent, and `delegate --to quitter` WITHOUT `--supersede` exits 0 and the successor reads the `worker-task-quitter.md` pointer.
 - **Why it exists:** the L2 counterpart of `orchestration/delegate/050`, through the real CLI's exit code. Confirmed red on `main` at `e0b143e9` (`exit=Some(1)`, "every worker it reached still owes a work-done for an earlier delegation").
 - **Does not assert:** what the orchestrator's pane shows for the refusal; the TUI opening the successor's pane itself (the test sends the `StartAgent` a TUI would send).
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `python3` stand-in roles).
@@ -8843,10 +8877,10 @@ without depending on the config struct API.
 - **Does not assert:** a successor that arrives through `pane restart` or a `clear = true` respawn (those retire on replacement, issue #590); the idle-worker and silent-worker watches, which the exit sweep already retires; a successor reporting while a delegate to the pane is still queued, which is credited to that queued commission by design.
 - **Platform coverage:** mac+linux (unix-only — raw-mode shell observer).
 
-##### orchestration/work-done/015 — Complete a commissioned task, delegate again, then let the worker exit naturally and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
+##### orchestration/work-done/015 — Complete a commissioned task, delegate again, then let the worker exit naturally, close its pane and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
 - **Layer:** L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
-- **Asserts:** Complete a commissioned task, delegate again, then let the worker exit naturally and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
+- **Asserts:** Complete a commissioned task, delegate again, then let the worker exit naturally, close its pane (issue #49) and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
 - **Test:** `work_done_015_a_successor_in_an_exited_worker_s_pane_is_not_credited_with_its_task` in `tests/e2e_delegate_exited_worker.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
 - **Platform coverage:** mac+linux.
@@ -9287,7 +9321,7 @@ without depending on the config struct API.
 ##### orchestration/identity/008 — A run title is keyed by the RESOLVED title plus the orchestration cwd, and a title whose every pane has exited can be claimed again (issue #555).
 - **Layer:** fast integration (as `orchestration/identity/007`).
 - **Agent:** none — `cat` stand-ins, plus a holder that exits when a marker file appears.
-- **Asserts:** a tab started with no typed name runs under its canonical orchestration name, and a second tab typing that name in the same directory is refused (the `unwrap_or(name)` fallback the tab label and the form's snapshot apply); the same resolved title in a different directory starts, while a SYMLINK to the holder's directory is the same key and is refused; a title carrying control bytes — which the registry drops, so the tab shows its canonical name — claims that canonical name and collides with the untitled tab in the other directory; and once the holder's only pane has exited — its role-map entry still standing, since only a pane close unregisters one — and an unrelated non-orchestration agent has reused its pane id, the refused tab's start succeeds. Verified load-bearing one change at a time (PR #1336 review): comparing the cwd uncanonicalised admits the alias; claiming the unvalidated title admits the control-byte tab; deciding liveness by joining `pane_orchestration_map` to the registry by pane id reads the successor as the holder and refuses the last start.
+- **Asserts:** a tab started with no typed name runs under its canonical orchestration name, and a second tab typing that name in the same directory is refused (the `unwrap_or(name)` fallback the tab label and the form's snapshot apply); the same resolved title in a different directory starts, while a SYMLINK to the holder's directory is the same key and is refused; a title carrying control bytes — which the registry drops, so the tab shows its canonical name — claims that canonical name and collides with the untitled tab in the other directory; and once the holder's only pane has exited — its role-map entry still standing, since only a pane close unregisters one — a client's start on its pane id is refused (issue #49), and an unrelated non-orchestration agent the registry itself spawns there has reused it, the refused tab's start succeeds. Verified load-bearing one change at a time (PR #1336 review): comparing the cwd uncanonicalised admits the alias; claiming the unvalidated title admits the control-byte tab; deciding liveness by joining `pane_orchestration_map` to the registry by pane id reads the successor as the holder and refuses the last start.
 - **Does not assert:** a daemon restart, which loses the title record with the role maps beside it; a directory that cannot be resolved, whose key falls back to the path as given; the TUI.
 - **Platform coverage:** mac+linux (unix-only — PTY stand-ins over a Unix socket).
 

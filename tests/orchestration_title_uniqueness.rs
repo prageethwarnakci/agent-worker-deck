@@ -358,10 +358,8 @@ async fn identity_008_a_title_is_keyed_by_resolved_title_and_cwd_and_freed_on_ex
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    // A pane id is a reusable slot: an unrelated, non-orchestration agent now
-    // runs on the holder's old pane id, while the holder's stale role-map entry
-    // still maps that id to its orchestration. That is not the holder coming
-    // back, and must not hold its title.
+    // Issue #49: the exited holder's pane is not closed, so no client's start
+    // may take its id.
     client
         .start_agent(StartAgentOptions {
             command: Some("cat".to_string()),
@@ -373,7 +371,23 @@ async fn identity_008_a_title_is_keyed_by_resolved_title_and_cwd_and_freed_on_ex
             ..StartAgentOptions::default()
         })
         .await
-        .expect("a plain pane may reuse an exited pane's id");
+        .expect_err("an exited, unclosed pane keeps its id");
+    // The daemon's own spawn can still put an unrelated, non-orchestration
+    // agent there, while the holder's stale role-map entry still maps that id
+    // to its orchestration. That is not the holder coming back, and must not
+    // hold its title.
+    daemon
+        .registry
+        .spawn_agent(dot_agent_deck::agent_pty::SpawnOptions {
+            command: Some("cat"),
+            cwd: Some(&cwd),
+            env: vec![(
+                DOT_AGENT_DECK_PANE_ID.to_string(),
+                "unnamed-orchestrator".to_string(),
+            )],
+            ..dot_agent_deck::agent_pty::SpawnOptions::default()
+        })
+        .expect("the registry hands an exited agent's pane over");
 
     start_role(
         &client,

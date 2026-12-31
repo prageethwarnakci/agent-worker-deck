@@ -2063,6 +2063,13 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // Hello fields are capability-gated (`agent-permissions`) or optional.
     // Its fragment is `changelog.d/1886.breaking.md`.
     "1886-agent-deck-stop-asks-the-person",
+    // Issue #49, at 12 without moving it. A `StartAgent` (or
+    // `StartPreparedAgent`) on a pane whose agent has exited is refused with
+    // the existing `Duplicate pane id` error until the pane is closed; before,
+    // the daemon started it. Same request, same wire. An older TUI that reads
+    // that error reports the failed start and uses the next number on the
+    // person's next try. Its fragment is `changelog.d/49.breaking.md`.
+    "49-exited-pane-keeps-its-id",
 ];
 
 /// What comparing this build's [`CONTRACT_BREAKS`] against a peer's found.
@@ -13991,12 +13998,33 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        // Generation B takes the pane over — which the registry allows and the
-        // daemon re-registers under B's own role.
-        let new_id = client
+        // Issue #49: a client can no longer put B here, so the state this
+        // guards is built the daemon's own way — the registry's spawn, then
+        // the role registration under B's own role.
+        client
             .start_agent(role_spawn("/bin/sh", "worker-b"))
             .await
-            .expect("the pane must be reusable once its child is gone");
+            .expect_err("an unclosed pane keeps its id");
+        let dir_path = dir.path().to_string_lossy().into_owned();
+        let new_id = registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("/bin/sh"),
+                cwd: Some(&dir_path),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.to_string())],
+                tab_membership: role_spawn("/bin/sh", "worker-b").tab_membership,
+                ..crate::agent_pty::SpawnOptions::default()
+            })
+            .expect("the registry hands an exited agent's pane over");
+        state.write().await.register_orchestration_role(
+            pane_id,
+            "worker-b",
+            false,
+            crate::state::OrchestrationIdentity {
+                id: "orch-handover-454".to_string(),
+                name: "handover-orch-454".to_string(),
+            },
+            Some(&dir_path),
+        );
         assert_eq!(
             registry.pane_current_agent_id(pane_id).as_deref(),
             Some(new_id.as_str()),
@@ -14160,10 +14188,15 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let new_id = client
-            .start_agent(spawn_on("/bin/cat", pane_id))
-            .await
-            .expect("the pane is reusable once its child is gone");
+        // Issue #49: a client can no longer put B here, so the registry's own
+        // spawn does.
+        let new_id = registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("/bin/cat"),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.to_string())],
+                ..crate::agent_pty::SpawnOptions::default()
+            })
+            .expect("the registry hands an exited agent's pane over");
         let _ = closures(&mut rx);
         client
             .stop_agent(&old_id)

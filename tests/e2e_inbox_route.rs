@@ -533,8 +533,9 @@ fn route_003_exited_bound_agent_is_undeliverable_and_notifies_sender() {
             .all(|r| r.id != orch.agent || r.crashed == Some(true))),
         "the orchestrator must exit"
     );
-    let successor = route::start(
+    let successor = route::start_in_closed_pane(
         &daemon,
+        &orch.agent,
         &orch.id,
         json!({"tab_membership": record.tab_membership}),
     );

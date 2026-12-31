@@ -194,7 +194,9 @@ fn let_worker_exit(deck: &TuiDeck, role: &str) {
 
 /// Start a different agent, running `command`, in the pane of `exited` — a
 /// worker that has exited on its own — through the daemon's real `StartAgent`,
-/// the request a TUI sends when it opens a pane. Returns the new agent's id.
+/// the request a TUI sends when it opens a pane. The exited worker's pane is
+/// closed first, as the daemon keeps its id until then (issue #49). Returns the
+/// new agent's id.
 fn start_successor(
     deck: &TuiDeck,
     exited: &dot_agent_deck::agent_pty::AgentRecord,
@@ -212,23 +214,36 @@ fn start_successor(
         .expect("build a runtime for the attach client");
     let client = DaemonClient::new(deck.attach_socket_path().to_path_buf());
     runtime
-        .block_on(client.start_agent(StartAgentOptions {
-            command: Some(command),
-            cwd: exited.cwd.clone(),
-            display_name: exited.display_name.clone(),
-            env: vec![
-                (
-                    dot_agent_deck::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
-                    pane,
-                ),
-                (
-                    "DAD_TEST_BIN".to_string(),
-                    env!("CARGO_BIN_EXE_dot-agent-deck").to_string(),
-                ),
-            ],
-            tab_membership: exited.tab_membership.clone(),
-            ..StartAgentOptions::default()
-        }))
+        .block_on(client.stop_agent(&exited.id))
+        .expect("close the exited worker's pane");
+    let options = || StartAgentOptions {
+        command: Some(command.clone()),
+        cwd: exited.cwd.clone(),
+        display_name: exited.display_name.clone(),
+        env: vec![
+            (
+                dot_agent_deck::agent_pty::DOT_AGENT_DECK_PANE_ID.to_string(),
+                pane.clone(),
+            ),
+            (
+                "DAD_TEST_BIN".to_string(),
+                env!("CARGO_BIN_EXE_dot-agent-deck").to_string(),
+            ),
+        ],
+        tab_membership: exited.tab_membership.clone(),
+        ..StartAgentOptions::default()
+    };
+    // The stop's reply comes before the daemon lets the pane id go.
+    let started = std::cell::RefCell::new(None);
+    common::wait_until(Duration::from_secs(10), || {
+        let attempt = runtime.block_on(client.start_agent(options()));
+        let held = matches!(&attempt, Err(e) if e.to_string().contains("Duplicate pane id"));
+        *started.borrow_mut() = Some(attempt);
+        !held
+    });
+    started
+        .into_inner()
+        .expect("a start was attempted")
         .expect("start a successor on the exited worker's pane id")
 }
 
@@ -311,14 +326,14 @@ fn delegate_049_a_delegate_to_a_worker_that_exited_on_its_own_is_not_reported_de
     );
 }
 
-/// Scenario: Complete a commissioned task, delegate again, then let the worker exit naturally and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
+/// Scenario: Complete a commissioned task, delegate again, then let the worker exit naturally, close its pane and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
 #[spec("orchestration/work-done/015")]
 #[test]
 fn work_done_015_a_successor_in_an_exited_worker_s_pane_is_not_credited_with_its_task() {
     route::successor_worker_report();
 }
 
-/// Scenario: Launch the real TUI on the `delegate-exited-worker` fixture and delegate to the `clear = false` worker `quitter`; a second delegate to it is refused as busy while it lives and owes that task. Let it EXIT ON ITS OWN without reporting and start a different agent in the same pane through the daemon's real `StartAgent`. The real `delegate` CLI must then exit 0 without `--supersede`, and the task must be posted to the successor.
+/// Scenario: Launch the real TUI on the `delegate-exited-worker` fixture and delegate to the `clear = false` worker `quitter`; a second delegate to it is refused as busy while it lives and owes that task. Let it EXIT ON ITS OWN without reporting, close its pane, and start a different agent in the same pane through the daemon's real `StartAgent`. The real `delegate` CLI must then exit 0 without `--supersede`, and the task must be posted to the successor.
 #[spec("orchestration/delegate/051")]
 #[test]
 fn delegate_051_a_live_successor_in_an_exited_worker_s_pane_is_not_refused_as_busy() {
