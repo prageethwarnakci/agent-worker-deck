@@ -26,6 +26,7 @@
  * which is why they are not dependencies of this package.
  */
 
+import { spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -80,8 +81,82 @@ import { appendUsageLine, usageFileLine, usageFilePath, usageTurnStartLine } fro
  */
 const deckBin = resolveDeckBin(process.env, process.platform);
 
+/** How long an aborted CLI run has to end before it is killed outright. */
+const KILL_GRACE_MS = 5000;
+/** How long after the CLI exits its output pipes are waited for. */
+const PIPE_GRACE_MS = 1000;
+
 /**
- * Shell `dot-agent-deck <argv>` via Pi's exec helper. Throws a clear Error on a
+ * Run the deck CLI with `input` on its standard input, which Pi's `exec` cannot
+ * write (it spawns with stdin ignored). The user's text and file paths are
+ * passed this way rather than as arguments.
+ */
+function execWithInput(
+	argv: string[],
+	input: string,
+	signal: AbortSignal | undefined,
+	cwd: string | undefined,
+): Promise<{ code: number; stdout: string; stderr: string; killed: boolean }> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(deckBin, argv, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+		const stdout: Buffer[] = [];
+		const stderr: Buffer[] = [];
+		let killed = false;
+		let forceKill: ReturnType<typeof setTimeout> | undefined;
+		let pipeGrace: ReturnType<typeof setTimeout> | undefined;
+		const kill = () => {
+			killed = true;
+			child.kill("SIGTERM");
+			forceKill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+			forceKill.unref?.();
+		};
+		const cleanUp = () => {
+			clearTimeout(forceKill);
+			clearTimeout(pipeGrace);
+			signal?.removeEventListener("abort", kill);
+		};
+		const finish = (code: number | null) => {
+			cleanUp();
+			resolve({
+				code: code ?? 1,
+				stdout: Buffer.concat(stdout).toString("utf8"),
+				stderr: Buffer.concat(stderr).toString("utf8"),
+				killed,
+			});
+		};
+		child.stdout?.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+		child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+		child.on("error", (err) => {
+			cleanUp();
+			reject(err);
+		});
+		child.on("close", finish);
+		child.on("exit", (code) => {
+			pipeGrace = setTimeout(() => finish(code), PIPE_GRACE_MS);
+		});
+		if (signal?.aborted) {
+			kill();
+		} else {
+			signal?.addEventListener("abort", kill, { once: true });
+		}
+		// A CLI that exits without reading (it refused a flag) breaks the pipe.
+		child.stdin?.on("error", () => {});
+		child.stdin?.end(input);
+	});
+}
+
+/** The session's directory, or `undefined` when a stale context cannot say. */
+function cwdOf(ctx: ExtensionContext | undefined): string | undefined {
+	try {
+		return ctx?.cwd || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Shell `dot-agent-deck <argv>` via Pi's exec helper, or with `input` on
+ * standard input when there is one. Throws a clear Error on a
  * spawn failure (missing binary) or a non-zero exit, so tool callers surface
  * `isError` to the LLM. Returns the exec result on success.
  */
@@ -89,10 +164,15 @@ async function runDeck(
 	pi: ExtensionAPI,
 	argv: string[],
 	signal: AbortSignal | undefined,
+	input?: string,
+	cwd?: string,
 ) {
 	let outcome: { code: number; stdout: string; stderr: string; killed: boolean };
 	try {
-		outcome = await pi.exec(deckBin, argv, { signal });
+		outcome =
+			input === undefined
+				? await pi.exec(deckBin, argv, { signal })
+				: await execWithInput(argv, input, signal, cwd);
 	} catch (err) {
 		throw new Error(spawnFailureMessage(argv, err, deckBin));
 	}
@@ -1627,9 +1707,9 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 				description: "Full task description with the context, file paths, and constraints the worker needs.",
 			}),
 		}),
-		async execute(_toolCallId, params, signal) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const argv = buildDelegateArgv(params.role, params.task);
-			await runDeck(pi, argv, signal);
+			await runDeck(pi, argv, signal, params.task, cwdOf(ctx));
 			return {
 				content: [{ type: "text", text: `Delegated task to role "${params.role}".` }],
 				details: { role: params.role },
@@ -1661,9 +1741,9 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 				}),
 			),
 		}),
-		async execute(_toolCallId, params, signal) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const argv = buildWorkDoneArgv(params.summary, params.done ?? false, params.task_id);
-			const outcome = await runDeck(pi, argv, signal);
+			const outcome = await runDeck(pi, argv, signal, params.summary, cwdOf(ctx));
 			return {
 				content: [{ type: "text", text: outcome?.stdout?.trim() || "Reported work-done to dot-agent-deck." }],
 				details: { done: params.done ?? false, task_id: params.task_id },
@@ -1689,7 +1769,9 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 	// Every report starts out carrying the detail and steps down only when the
 	// deck's CLI refuses a flag as unknown — an older deck; see
 	// `createReporter`. A deck that predates the detail still gets the status.
-	const reporter = createReporter((argv, signal) => runDeck(pi, argv, signal));
+	// The directory, for a report that has to be spawned with stdin.
+	let reportCwd: string | undefined;
+	const reporter = createReporter((argv, signal, input) => runDeck(pi, argv, signal, input, reportCwd));
 	// Issue #2944: whether the run's latest reply ended because the person
 	// interrupted it, for a Pi whose `agent_settled` does not say.
 	let interrupted = false;
@@ -1714,6 +1796,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 			decided.session = sessionIdOf(ctx);
 			decided.interrupted = wasInterrupted;
 			decided.model = modelIdOf(ctx);
+			reportCwd = cwdOf(ctx);
 			await reporter.send(decided, ctx.signal);
 		});
 	};
@@ -1730,7 +1813,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 		}
 		try {
 			installQuestionWrappers((ctx as unknown as { ui?: unknown }).ui, {
-				exec: (argv, signal) => pi.exec(deckBin, argv, { signal }),
+				exec: (argv, signal, input) => execWithInput(argv, input, signal, cwdOf(ctx)),
 				mintId: () => `q-${globalThis.crypto.randomUUID().replace(/-/g, "")}`,
 			});
 		} catch {

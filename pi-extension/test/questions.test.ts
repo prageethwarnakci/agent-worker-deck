@@ -16,6 +16,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+	awaitAnswerInput,
 	buildAwaitAnswerArgv,
 	installQuestionWrappers,
 	type PiDialog,
@@ -37,12 +38,12 @@ function fakeDialog() {
 
 /** An `exec` that resolves when the test says the `await-answer` child ended. */
 function fakeDeck() {
-	const runs: { argv: string[]; signal: AbortSignal; reply: (stdout: string) => void }[] = [];
+	const runs: { argv: string[]; input: string; signal: AbortSignal; reply: (stdout: string) => void }[] = [];
 	const deps: QuestionDeps = {
-		exec: (argv, signal) =>
+		exec: (argv, signal, input) =>
 			new Promise((resolve, reject) => {
 				signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-				runs.push({ argv, signal, reply: (stdout) => resolve({ code: 0, stdout }) });
+				runs.push({ argv, input, signal, reply: (stdout) => resolve({ code: 0, stdout }) });
 			}),
 		mintId: () => "q-0123456789abcdef0123456789abcdef",
 	};
@@ -52,11 +53,10 @@ function fakeDeck() {
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("question/detect/008 — Pi ctx.ui wrapper", () => {
-	test("builds the await-answer argv with the dialog as JSON", () => {
+	test("builds the await-answer argv, with the dialog as JSON on stdin", () => {
 		const dialog: PiDialog = { id: "q-1", kind: "select", title: "Pick", options: ["Red", "Blue"] };
-		const argv = buildAwaitAnswerArgv(dialog);
-		assert.deepEqual(argv.slice(0, 4), ["await-answer", "--agent", "pi", "--question"]);
-		assert.deepEqual(JSON.parse(argv[4]), dialog);
+		assert.deepEqual(buildAwaitAnswerArgv(), ["await-answer", "--agent", "pi"]);
+		assert.deepEqual(JSON.parse(awaitAnswerInput(dialog)), dialog);
 	});
 
 	test("a select is held with the deck, and what await-answer prints never answers it", async () => {
@@ -68,7 +68,7 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		await tick();
 		assert.equal(select.calls.length, 1, "the original dialog is shown");
 		assert.equal(deck.runs.length, 1, "await-answer is started");
-		const dialog = JSON.parse(deck.runs[0].argv[4]);
+		const dialog = JSON.parse(deck.runs[0].input);
 		assert.equal(dialog.kind, "select");
 		assert.deepEqual(dialog.options, ["Red", "Green", "Blue"]);
 		deck.runs[0].reply('{"value":"Blue"}\n');
@@ -85,7 +85,7 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		installQuestionWrappers(ui, deck.deps);
 		const pending = (ui.confirm as (t: string, m: string) => Promise<unknown>)("Allow rm?", "Run rm -rf build?");
 		await tick();
-		const dialog = JSON.parse(deck.runs[0].argv[4]);
+		const dialog = JSON.parse(deck.runs[0].input);
 		assert.equal(dialog.kind, "confirm");
 		assert.equal(dialog.message, "Run rm -rf build?");
 		confirm.calls[0].answer(false);
@@ -100,7 +100,7 @@ describe("question/detect/008 — Pi ctx.ui wrapper", () => {
 		installQuestionWrappers(ui, deck.deps);
 		const pending = (ui.input as (t: string, p: string) => Promise<unknown>)("Name?", "your name");
 		await tick();
-		const dialog = JSON.parse(deck.runs[0].argv[4]);
+		const dialog = JSON.parse(deck.runs[0].input);
 		assert.equal(dialog.kind, "input");
 		assert.equal(dialog.placeholder, "your name");
 		input.calls[0].answer("Bob");

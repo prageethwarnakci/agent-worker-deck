@@ -121,6 +121,9 @@ export interface AgentEventDetail {
 	toolDetail?: string;
 }
 
+/** The flags that make `delegate` and `work-done` read their text from stdin. */
+const TASK_FROM_STDIN = ["--task-file", "-"] as const;
+
 function requireNonBlank(value: unknown, label: string): string {
 	if (typeof value !== "string" || value.trim().length === 0) {
 		throw new Error(`dot-agent-deck: ${label} must be a non-empty string.`);
@@ -129,14 +132,16 @@ function requireNonBlank(value: unknown, label: string): string {
 }
 
 /**
- * Build the argv for `dot-agent-deck delegate`.
+ * Build the argv for `dot-agent-deck delegate`. The task text is not part of
+ * it: the argv ends in `--task-file -`, and the caller writes `task` to the
+ * CLI's standard input.
  *
  * `--to` is repeatable on the CLI (clap `Vec<String>`), so `to` accepts either
  * a single role or a list. Blank roles are dropped; delegating with no usable
  * role, or with a blank task, throws a clear error before anything is spawned.
  *
  * @example buildDelegateArgv("coder", "fix the bug")
- *   → ["delegate", "--to", "coder", "--task", "fix the bug"]
+ *   → ["delegate", "--to", "coder", "--task-file", "-"]
  */
 export function buildDelegateArgv(to: string | string[], task: string): string[] {
 	const roles = (Array.isArray(to) ? to : [to])
@@ -150,7 +155,7 @@ export function buildDelegateArgv(to: string | string[], task: string): string[]
 	for (const role of roles) {
 		argv.push("--to", role);
 	}
-	argv.push("--task", task);
+	argv.push(...TASK_FROM_STDIN);
 	return argv;
 }
 
@@ -159,10 +164,11 @@ export function buildDelegateArgv(to: string | string[], task: string): string[]
  * `taskId` (PRD #1666 part 3: the task's instructions name it) so the deck
  * marks that task complete; without one, the report is a note that completes
  * no task. Pass `done: true` instead to signal that the entire orchestration is
- * complete (orchestrator only); the two cannot be combined.
+ * complete (orchestrator only); the two cannot be combined. As with
+ * `delegate`, `summary` goes to the CLI's standard input, not into the argv.
  *
  * @example buildWorkDoneArgv("added tests", false, "m-abc-0123")
- *   → ["work-done", "--task-id", "m-abc-0123", "--task", "added tests"]
+ *   → ["work-done", "--task-id", "m-abc-0123", "--task-file", "-"]
  */
 export function buildWorkDoneArgv(summary: string, done = false, taskId?: string): string[] {
 	requireNonBlank(summary, "work-done summary");
@@ -173,7 +179,7 @@ export function buildWorkDoneArgv(summary: string, done = false, taskId?: string
 		}
 		argv.push("--task-id", taskId.trim());
 	}
-	argv.push("--task", summary);
+	argv.push(...TASK_FROM_STDIN);
 	if (done) {
 		argv.push("--done");
 	}
@@ -181,15 +187,61 @@ export function buildWorkDoneArgv(summary: string, done = false, taskId?: string
 }
 
 /**
+ * The `agent-event` flag that makes the CLI read the directory, prompt and
+ * tool detail from standard input, as one JSON object.
+ */
+export const DETAIL_STDIN_FLAG = "--detail-stdin";
+
+/**
+ * The longest directory or tool detail sent. A file tool's path and a search
+ * tool's pattern have no bound of their own, and the CLI refuses an input over
+ * its cap as a whole.
+ */
+const MAX_DETAIL_CHARS = 4000;
+
+/**
+ * `value` as JSON the CLI can parse: a lone surrogate, which its parser
+ * refuses, becomes U+FFFD.
+ */
+function toStdinJson(value: unknown): string {
+	return JSON.stringify(value, (_key, field: unknown) =>
+		typeof field === "string" ? field.replace(/\p{Surrogate}/gu, "\uFFFD") : field,
+	);
+}
+
+/**
+ * What an `agent-event` report writes to the CLI's standard input: the values
+ * that carry the user's text or file paths, or `undefined` when it has none.
+ */
+export function agentEventInput(detail: AgentEventDetail): string | undefined {
+	const fields: Record<string, string> = {};
+	const cwd = nonBlankString(detail.cwd);
+	if (cwd !== undefined) {
+		fields.cwd = clip(cwd, MAX_DETAIL_CHARS);
+	}
+	const prompt = nonBlankString(detail.prompt);
+	if (prompt !== undefined) {
+		fields.prompt = clip(prompt, MAX_PROMPT_CHARS);
+	}
+	const toolDetail = nonBlankString(detail.toolDetail);
+	if (toolDetail !== undefined) {
+		fields.toolDetail = clip(toolDetail, MAX_DETAIL_CHARS);
+	}
+	return Object.keys(fields).length === 0 ? undefined : toStdinJson(fields);
+}
+
+/**
  * Build the argv for `dot-agent-deck agent-event`. Rejects any type the CLI
- * does not accept so a bogus `--type` can never reach it, and appends each
- * non-blank detail as its own flag in a fixed order. With no detail, a
+ * does not accept so a bogus `--type` can never reach it. The directory,
+ * prompt and tool detail are never part of the argv: when the report has any,
+ * the argv carries {@link DETAIL_STDIN_FLAG} and the caller writes
+ * {@link agentEventInput} to the CLI's standard input. With no detail, a
  * lifecycle report is exactly the argv it has always been.
  *
  * @example buildAgentEventArgv("running")
  *   → ["agent-event", "--type", "running"]
  * @example buildAgentEventArgv("tool-start", { toolName: "bash", toolDetail: "ls" })
- *   → ["agent-event", "--type", "tool-start", "--tool-name=bash", "--tool-detail=ls"]
+ *   → ["agent-event", "--type", "tool-start", "--tool-name=bash", "--detail-stdin"]
  */
 export function buildAgentEventArgv(
 	type: string,
@@ -204,20 +256,14 @@ export function buildAgentEventArgv(
 		);
 	}
 	const argv = ["agent-event", "--type", type];
-	const flags: Array<[string, string | undefined]> = [
-		["--cwd", detail.cwd],
-		["--prompt", detail.prompt],
-		["--tool-name", detail.toolName],
-		["--tool-detail", detail.toolDetail],
-	];
-	// `--flag=value` as ONE argv element: these values are free text (a prompt
-	// like `--help me`, a command like `-rf x`), and as a separate element the
-	// CLI's parser would read a leading dash as another flag and refuse the
-	// whole report.
-	for (const [flag, value] of flags) {
-		if (typeof value === "string" && value.trim().length > 0) {
-			argv.push(`${flag}=${value}`);
-		}
+	// `--flag=value` as ONE argv element, so a tool name with a leading dash
+	// is not read as another flag.
+	const toolName = nonBlankString(detail.toolName);
+	if (toolName !== undefined) {
+		argv.push(`--tool-name=${toolName}`);
+	}
+	if (agentEventInput(detail) !== undefined) {
+		argv.push(DETAIL_STDIN_FLAG);
 	}
 	// Issue #2495: Pi's own session id, which the deck records so it can
 	// resume this conversation after a restart. Only on a report that carries
@@ -306,9 +352,9 @@ export const DETAIL_EVENTS = [
 export type DetailEvent = (typeof DETAIL_EVENTS)[number];
 
 /**
- * The longest prompt put on argv. The deck keeps only the first 200 characters
- * of a reported prompt, so this bound only keeps a huge paste well clear of the
- * OS's per-argument limit; it never decides what the card shows.
+ * The longest prompt sent. The deck keeps only the first 200 characters of a
+ * reported prompt, so this bound only keeps a huge paste well clear of the
+ * CLI's input cap; it never decides what the card shows.
  */
 export const MAX_PROMPT_CHARS = 4000;
 
@@ -530,7 +576,8 @@ export function piEventReport(
 /**
  * How much an `agent-event` report carries, most first:
  *
- *   detail    — the prompt and tool detail (a deck from issue #622 on);
+ *   detail    — the tool name, and on standard input the directory, prompt
+ *               and tool detail;
  *   lifecycle — the bare `--type <state>` every deck accepts.
  *
  * The extension starts at `detail` and steps down only when the deck's CLI
@@ -543,7 +590,9 @@ export type ReportLevel = (typeof REPORT_LEVELS)[number];
 
 /**
  * The argv for `report` at `level`, or `null` when that level has nothing to
- * send for it — a detail report at `lifecycle`.
+ * send for it — a detail report at `lifecycle`, or a prompt report when the
+ * CLI cannot take the prompt (`withDetail` false). Without `withDetail` the
+ * directory, prompt and tool detail are left out altogether.
  */
 export function reportArgvAt(
 	report: AgentEventReport,
@@ -551,12 +600,16 @@ export function reportArgvAt(
 	withSession = false,
 	withInterrupted = false,
 	withModel = false,
+	withDetail = true,
 ): string[] | null {
 	switch (level) {
 		case "detail":
+			if (!withDetail && report.type === "prompt") {
+				return null;
+			}
 			return buildAgentEventArgv(
 				report.type,
-				report.detail,
+				withDetail ? report.detail : { toolName: report.detail.toolName },
 				withSession ? report.session : undefined,
 				withInterrupted && report.interrupted === true,
 				withModel ? report.model : undefined,
@@ -584,8 +637,12 @@ export class DeckExecError extends Error {
 
 /**
  * Send card reports at the highest level the deck's CLI accepts, and remember
- * it for the session. `run` shells the CLI and throws a {@link DeckExecError}
- * on a non-zero exit.
+ * it for the session. `run` shells the CLI, writing `input` to its standard
+ * input when there is one, and throws a {@link DeckExecError} on a non-zero
+ * exit.
+ *
+ * A CLI that refuses {@link DETAIL_STDIN_FLAG} gets the report without the
+ * directory, prompt and tool detail; they are never put on the argv instead.
  *
  * A report refused because the CLI does not know one of its flags is sent
  * again one level down, and the session stays at the level that then got
@@ -594,7 +651,9 @@ export class DeckExecError extends Error {
  * status. Every report is best-effort: nothing here throws. `signal` is handed
  * to every `run` for that report.
  */
-export function createReporter(run: (argv: string[], signal?: AbortSignal) => Promise<unknown>): {
+export function createReporter(
+	run: (argv: string[], signal?: AbortSignal, input?: string) => Promise<unknown>,
+): {
 	send: (report: AgentEventReport, signal?: AbortSignal) => Promise<void>;
 	level: () => ReportLevel;
 	sessions: () => boolean;
@@ -603,22 +662,30 @@ export function createReporter(run: (argv: string[], signal?: AbortSignal) => Pr
 	let sessions = true;
 	let interrupts = true;
 	let models = true;
+	let details = true;
 	const send = async (report: AgentEventReport, signal?: AbortSignal): Promise<void> => {
 		let tried: ReportLevel | null = level;
 		let withSession = sessions && agentSessionId(report.session) !== undefined;
 		let withInterrupted = interrupts && report.interrupted === true;
 		let withModel = models && nonBlankString(report.model) !== undefined;
 		while (tried !== null) {
-			const argv = reportArgvAt(report, tried, withSession, withInterrupted, withModel);
+			const argv = reportArgvAt(report, tried, withSession, withInterrupted, withModel, details);
 			if (argv === null) {
 				return;
 			}
+			const input = argv.includes(DETAIL_STDIN_FLAG) ? agentEventInput(report.detail) : undefined;
 			try {
-				await run(argv, signal);
+				await run(argv, signal, input);
 				level = tried;
 				return;
 			} catch (err) {
 				if (err instanceof DeckExecError && isUnsupportedFlagFailure(err.outcome)) {
+					// A CLI that cannot read the detail from stdin refuses this
+					// flag by name; the detail is then left out for the session.
+					if (input !== undefined && refusesFlag(err.outcome, DETAIL_STDIN_FLAG)) {
+						details = false;
+						continue;
+					}
 					// The newest flag is dropped first, for the rest of the
 					// session: the model, the interrupt (issue #2944), then the
 					// session id (issue #2495).
@@ -637,7 +704,10 @@ export function createReporter(run: (argv: string[], signal?: AbortSignal) => Pr
 						sessions = false;
 						continue;
 					}
+					// Remembered at once: a report with nothing to send at the
+					// lower level must not leave the next one to be refused too.
 					tried = levelBelow(tried);
+					level = tried ?? level;
 					continue;
 				}
 				const fallback = legacyAgentEventArgv(report);
@@ -693,6 +763,11 @@ export function legacyAgentEventArgv(report: AgentEventReport): string[] | null 
  */
 export function isUnsupportedFlagFailure(outcome: ExecOutcome): boolean {
 	return outcome.code === 2 && /^error: unexpected argument '--/.test((outcome.stderr ?? "").trimStart());
+}
+
+/** Whether the refusal {@link isUnsupportedFlagFailure} found names `flag`. */
+function refusesFlag(outcome: ExecOutcome, flag: string): boolean {
+	return (outcome.stderr ?? "").trimStart().startsWith(`error: unexpected argument '${flag}'`);
 }
 
 /**
@@ -976,7 +1051,7 @@ export function untagHandOver(text: unknown): { attempt: string; text: string } 
 
 /**
  * A dialog another Pi extension raised, as `dot-agent-deck await-answer --agent
- * pi --question <json>` takes it (the Rust `question::PiDialog`). MUST stay in
+ * pi` takes it on standard input (the Rust `question::PiDialog`). MUST stay in
  * sync with that struct.
  */
 export interface PiDialog {
@@ -993,13 +1068,18 @@ export interface PiDialog {
  * shows the question on the agent's card until the dialog is answered at the
  * keyboard. The deck answers nothing on it.
  */
-export function buildAwaitAnswerArgv(dialog: PiDialog): string[] {
-	return ["await-answer", "--agent", "pi", "--question", JSON.stringify(dialog)];
+export function buildAwaitAnswerArgv(): string[] {
+	return ["await-answer", "--agent", "pi"];
+}
+
+/** What `await-answer` reads on standard input for `dialog`. */
+export function awaitAnswerInput(dialog: PiDialog): string {
+	return toStdinJson(dialog);
 }
 
 /** What the wrapper needs from Pi: run the deck CLI, mint an id. */
 export interface QuestionDeps {
-	exec(argv: string[], signal: AbortSignal): Promise<unknown>;
+	exec(argv: string[], signal: AbortSignal, input: string): Promise<unknown>;
 	mintId(): string;
 }
 
@@ -1083,7 +1163,7 @@ function holdDialog(
 				}),
 		);
 		try {
-			deps.exec(buildAwaitAnswerArgv(dialog), execAbort.signal).catch(() => {
+			deps.exec(buildAwaitAnswerArgv(), execAbort.signal, awaitAnswerInput(dialog)).catch(() => {
 				// No deck, or the child was stopped: the keyboard answers.
 			});
 		} catch {

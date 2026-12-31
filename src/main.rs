@@ -439,6 +439,12 @@ enum Commands {
         /// The model the session runs, shown in the card's badge (issue #12).
         #[arg(long, allow_hyphen_values = true)]
         model: Option<String>,
+        /// Read the directory, prompt and tool detail from standard input as
+        /// one JSON object (`cwd`, `prompt`, `toolDetail`, each optional), at
+        /// most 1 MiB. A field given there replaces its flag. Input that
+        /// cannot be used is left out and the state is still reported.
+        #[arg(long = "detail-stdin", conflicts_with = "turn_reply_stdin")]
+        detail_stdin: bool,
         /// Accepted and ignored. Pi extensions from before PRD #1666 pass it on
         /// every report to declare that they report every prompt; nothing reads
         /// that any more, so the flag does nothing.
@@ -472,7 +478,8 @@ enum Commands {
         /// The producer: `opencode` (the question on stdin) or `pi`.
         #[arg(long)]
         agent: String,
-        /// The question, for a producer that cannot write stdin (Pi).
+        /// The question as an argument, for Pi extensions that pass it so.
+        /// Without it the question is read from stdin.
         #[arg(long)]
         question: Option<String>,
         /// Accepted for plugins installed before PRD #2875: the question is
@@ -3345,6 +3352,7 @@ fn main() -> ExitCode {
             tool_name,
             tool_detail,
             model,
+            detail_stdin,
             _reports_prompts,
             turn_reply_stdin,
             _turn_reply_failed,
@@ -3388,6 +3396,22 @@ fn main() -> ExitCode {
                     std::io::stdin(),
                     dot_agent_deck::hook::RETIRED_TURN_REPLY_STDIN_TIMEOUT,
                 );
+            }
+            let (mut cwd, mut prompt, mut tool_detail) = (cwd, prompt, tool_detail);
+            if detail_stdin {
+                match dot_agent_deck::hook::read_agent_event_detail(
+                    std::io::stdin(),
+                    dot_agent_deck::hook::AGENT_EVENT_DETAIL_STDIN_TIMEOUT,
+                ) {
+                    Ok(detail) => {
+                        cwd = detail.cwd.or(cwd);
+                        prompt = detail.prompt.or(prompt);
+                        tool_detail = detail.tool_detail.or(tool_detail);
+                    }
+                    Err(reason) => {
+                        eprintln!("Warning: {reason}; reporting the state without it.")
+                    }
+                }
             }
             let event = dot_agent_deck::hook::build_agent_event_cli(
                 pane_id,

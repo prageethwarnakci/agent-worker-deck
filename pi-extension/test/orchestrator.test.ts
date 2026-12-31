@@ -24,6 +24,7 @@ import {
 	agentSessionId,
 	sessionIdOf,
 	AGENT_STATES,
+	agentEventInput,
 	buildAgentEventArgv,
 	DETAIL_EVENTS,
 	buildDelegateArgv,
@@ -64,8 +65,8 @@ describe("row 8: delegate argv", () => {
 			"delegate",
 			"--to",
 			"coder",
-			"--task",
-			"fix the login bug",
+			"--task-file",
+			"-",
 		]);
 	});
 
@@ -76,8 +77,8 @@ describe("row 8: delegate argv", () => {
 			"coder",
 			"--to",
 			"tester",
-			"--task",
-			"ship it",
+			"--task-file",
+			"-",
 		]);
 	});
 
@@ -86,8 +87,8 @@ describe("row 8: delegate argv", () => {
 			"delegate",
 			"--to",
 			"coder",
-			"--task",
-			"task",
+			"--task-file",
+			"-",
 		]);
 	});
 
@@ -104,20 +105,20 @@ describe("row 8: delegate argv", () => {
 
 describe("row 8: work-done argv", () => {
 	test("builds argv without --done by default", () => {
-		assert.deepEqual(buildWorkDoneArgv("added tests"), ["work-done", "--task", "added tests"]);
+		assert.deepEqual(buildWorkDoneArgv("added tests"), ["work-done", "--task-file", "-"]);
 	});
 
 	test("appends --done when requested", () => {
 		assert.deepEqual(buildWorkDoneArgv("all milestones complete", true), [
 			"work-done",
-			"--task",
-			"all milestones complete",
+			"--task-file",
+			"-",
 			"--done",
 		]);
 	});
 
 	test("omits --done when explicitly false", () => {
-		assert.deepEqual(buildWorkDoneArgv("summary", false), ["work-done", "--task", "summary"]);
+		assert.deepEqual(buildWorkDoneArgv("summary", false), ["work-done", "--task-file", "-"]);
 	});
 
 	test("names the delegated task with --task-id (PRD #1666 part 3)", () => {
@@ -125,10 +126,10 @@ describe("row 8: work-done argv", () => {
 			"work-done",
 			"--task-id",
 			"m-abc-0123",
-			"--task",
-			"added tests",
+			"--task-file",
+			"-",
 		]);
-		assert.deepEqual(buildWorkDoneArgv("a note", false, "  "), ["work-done", "--task", "a note"]);
+		assert.deepEqual(buildWorkDoneArgv("a note", false, "  "), ["work-done", "--task-file", "-"]);
 	});
 
 	test("refuses a task id together with done", () => {
@@ -166,31 +167,47 @@ describe("row 8: agent-event argv", () => {
 				toolName: "bash",
 				toolDetail: "touch x.txt",
 			}),
-			["agent-event", "--type", "tool-start", "--cwd=/work/repo", "--tool-name=bash", "--tool-detail=touch x.txt"],
+			["agent-event", "--type", "tool-start", "--tool-name=bash", "--detail-stdin"],
 		);
 		assert.deepEqual(buildAgentEventArgv("prompt", { cwd: "/w", prompt: "fix it" }), [
 			"agent-event",
 			"--type",
 			"prompt",
-			"--cwd=/w",
-			"--prompt=fix it",
+			"--detail-stdin",
 		]);
 	});
 
-	test("a value starting with a dash stays inside its own flag", () => {
-		assert.deepEqual(buildAgentEventArgv("prompt", { prompt: "--help me" }), [
+	test("a tool name starting with a dash stays inside its own flag", () => {
+		assert.deepEqual(buildAgentEventArgv("tool-end", { toolName: "--help" }), [
 			"agent-event",
 			"--type",
-			"prompt",
-			"--prompt=--help me",
+			"tool-end",
+			"--tool-name=--help",
 		]);
-		assert.deepEqual(buildAgentEventArgv("tool-start", { toolName: "bash", toolDetail: "-rf build" }), [
-			"agent-event",
-			"--type",
-			"tool-start",
-			"--tool-name=bash",
-			"--tool-detail=-rf build",
-		]);
+	});
+
+	test("the directory, prompt and tool detail go to stdin, never argv", () => {
+		const detail = {
+			cwd: "/home/SENTINEL-DIR",
+			prompt: "SENTINEL-PROMPT",
+			toolName: "bash",
+			toolDetail: "SENTINEL-TOOL",
+		};
+		const argv = buildAgentEventArgv("tool-start", detail, "abc-1", false, "some-model");
+		assert.ok(!argv.join(" ").includes("SENTINEL"), argv.join(" "));
+		assert.deepEqual(JSON.parse(agentEventInput(detail)!), {
+			cwd: "/home/SENTINEL-DIR",
+			prompt: "SENTINEL-PROMPT",
+			toolDetail: "SENTINEL-TOOL",
+		});
+	});
+
+	test("stdin is JSON the CLI can parse, and bounded", () => {
+		assert.equal(agentEventInput({ toolName: "bash", cwd: " " }), undefined);
+		const input = agentEventInput({ prompt: "a\ud800b\u{1F600}", toolDetail: "p".repeat(100_000) })!;
+		const parsed = JSON.parse(input);
+		assert.equal(parsed.prompt, "a\uFFFDb\u{1F600}");
+		assert.equal(parsed.toolDetail.length, 4000);
 	});
 
 	test("omits blank or missing details rather than sending empty flags", () => {
@@ -558,7 +575,7 @@ describe("report levels for decks of every age", () => {
 
 	test("each level sends what it names, and a detail report has no lifecycle form", () => {
 		assert.deepEqual([...REPORT_LEVELS], ["detail", "lifecycle"]);
-		assert.deepEqual(reportArgvAt(prompt, "detail"), ["agent-event", "--type", "prompt", "--cwd=/w", "--prompt=go"]);
+		assert.deepEqual(reportArgvAt(prompt, "detail"), ["agent-event", "--type", "prompt", "--detail-stdin"]);
 		assert.equal(reportArgvAt(prompt, "lifecycle"), null);
 		assert.deepEqual(reportArgvAt(lifecycle, "lifecycle"), ["agent-event", "--type", "running"]);
 	});
@@ -570,8 +587,10 @@ describe("report levels for decks of every age", () => {
 	 */
 	function fakeCli(known: string[], options: { down?: boolean } = {}) {
 		const calls: string[][] = [];
-		const run = async (argv: string[]) => {
+		const inputs: (string | undefined)[] = [];
+		const run = async (argv: string[], _signal?: AbortSignal, input?: string) => {
 			calls.push(argv);
+			inputs.push(input);
 			const unknown = argv.slice(3).find((arg) => !known.includes(arg.split("=")[0]));
 			if (unknown !== undefined) {
 				const flag = unknown.split("=")[0];
@@ -582,18 +601,19 @@ describe("report levels for decks of every age", () => {
 			}
 			return { code: 0, stdout: "", stderr: "" };
 		};
-		return { calls, run };
+		return { calls, inputs, run };
 	}
-	const DETAIL_FLAGS = ["--cwd", "--prompt", "--tool-name", "--tool-detail"];
+	const DETAIL_FLAGS = ["--tool-name", "--detail-stdin"];
 
 	test("a deck from #622 on gets every report with its detail, first time", async () => {
 		const cli = fakeCli(DETAIL_FLAGS);
 		const reporter = createReporter(cli.run);
 		await reporter.send(prompt);
 		assert.equal(reporter.level(), "detail");
-		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "prompt", "--cwd=/w", "--prompt=go"]);
+		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "prompt", "--detail-stdin"]);
+		assert.deepEqual(JSON.parse(cli.inputs.at(-1)!), { cwd: "/w", prompt: "go" });
 		await reporter.send(lifecycle);
-		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "running", "--cwd=/w"]);
+		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "running", "--detail-stdin"]);
 		assert.equal(cli.calls.length, 2, "nothing was refused, so nothing was resent");
 	});
 
@@ -601,13 +621,48 @@ describe("report levels for decks of every age", () => {
 		const cli = fakeCli([]);
 		const reporter = createReporter(cli.run);
 		await reporter.send(lifecycle);
-		assert.equal(reporter.level(), "lifecycle");
 		assert.deepEqual(cli.calls, [
-			["agent-event", "--type", "running", "--cwd=/w"],
+			["agent-event", "--type", "running", "--detail-stdin"],
 			["agent-event", "--type", "running"],
 		]);
 		await reporter.send(prompt);
-		assert.equal(cli.calls.length, 2, "a detail report has nothing to send to such a deck");
+		assert.equal(cli.calls.length, 2, "a prompt report has nothing to send to such a deck");
+		await reporter.send({ type: "tool-start", detail: { toolName: "bash", toolDetail: "ls" } });
+		assert.equal(reporter.level(), "lifecycle");
+		await reporter.send(lifecycle);
+		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "running"]);
+	});
+
+	test("a deck that cannot read stdin detail loses it, and keeps the state and tool", async () => {
+		// Every flag such a deck has, the ones that used to carry the detail included.
+		const cli = fakeCli([
+			"--cwd",
+			"--prompt",
+			"--tool-name",
+			"--tool-detail",
+			"--model",
+			"--agent-session",
+			"--interrupted",
+		]);
+		const reporter = createReporter(cli.run);
+		const tool = {
+			type: "tool-start" as const,
+			detail: { cwd: "/SENTINEL-DIR", toolName: "bash", toolDetail: "SENTINEL-TOOL" },
+			session: "abc-1",
+			model: "some-model",
+		};
+		await reporter.send(tool);
+		await reporter.send({ type: "prompt", detail: { cwd: "/SENTINEL-DIR", prompt: "SENTINEL-PROMPT" } });
+		await reporter.send({ type: "running", detail: { cwd: "/SENTINEL-DIR" }, session: "abc-1" });
+		const rest = ["--tool-name=bash", "--agent-session=abc-1", "--model=some-model"];
+		assert.deepEqual(cli.calls, [
+			["agent-event", "--type", "tool-start", "--tool-name=bash", "--detail-stdin", ...rest.slice(1)],
+			["agent-event", "--type", "tool-start", ...rest],
+			["agent-event", "--type", "running", "--agent-session=abc-1"],
+		]);
+		assert.ok(!cli.calls.flat().join(" ").includes("SENTINEL"));
+		assert.equal(reporter.level(), "detail");
+		assert.equal(reporter.sessions(), true);
 	});
 
 	test("a deck that predates --model drops it once and keeps the detail", async () => {
@@ -617,11 +672,11 @@ describe("report levels for decks of every age", () => {
 		await reporter.send(report);
 		assert.equal(reporter.level(), "detail");
 		assert.deepEqual(cli.calls, [
-			["agent-event", "--type", "running", "--cwd=/w", "--model=claude-opus-4-1"],
-			["agent-event", "--type", "running", "--cwd=/w"],
+			["agent-event", "--type", "running", "--detail-stdin", "--model=claude-opus-4-1"],
+			["agent-event", "--type", "running", "--detail-stdin"],
 		]);
 		await reporter.send(report);
-		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "running", "--cwd=/w"]);
+		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "running", "--detail-stdin"]);
 		assert.equal(cli.calls.length, 3, "the model is not tried again");
 	});
 
@@ -631,7 +686,7 @@ describe("report levels for decks of every age", () => {
 		await reporter.send(lifecycle);
 		assert.equal(reporter.level(), "detail");
 		assert.deepEqual(cli.calls, [
-			["agent-event", "--type", "running", "--cwd=/w"],
+			["agent-event", "--type", "running", "--detail-stdin"],
 			["agent-event", "--type", "running"],
 		]);
 		await reporter.send(prompt);
@@ -674,14 +729,14 @@ describe("issue #2944: a turn the person interrupted reaches the deck as one", (
 			"agent-event",
 			"--type",
 			"finished",
-			"--cwd=/w",
+			"--detail-stdin",
 			"--interrupted",
 		]);
 		assert.deepEqual(reportArgvAt({ ...settled, type: "running" }, "detail", false, true), [
 			"agent-event",
 			"--type",
 			"running",
-			"--cwd=/w",
+			"--detail-stdin",
 		]);
 	});
 
@@ -699,7 +754,7 @@ describe("issue #2944: a turn the person interrupted reaches the deck as one", (
 		});
 		await reporter.send({ ...settled, session: ID });
 		await reporter.send({ ...settled, session: ID });
-		const plain = ["agent-event", "--type", "finished", "--cwd=/w", `--agent-session=${ID}`];
+		const plain = ["agent-event", "--type", "finished", "--detail-stdin", `--agent-session=${ID}`];
 		assert.deepEqual(calls, [[...plain, "--interrupted"], plain, plain]);
 		assert.equal(reporter.sessions(), true);
 		assert.equal(reporter.level(), "detail");
@@ -720,7 +775,7 @@ describe("issue #2944: a turn the person interrupted reaches the deck as one", (
 
 describe("issue #2495: Pi's own session id reaches the deck", () => {
 	const ID = "01a232be-71af-7657-adc2-22b8a848f425";
-	const DETAIL = ["--cwd", "--prompt", "--tool-name", "--tool-detail"];
+	const DETAIL = ["--tool-name", "--detail-stdin"];
 	function cliKnowing(known: string[]) {
 		const calls: string[][] = [];
 		const run = async (argv: string[]) => {
@@ -742,10 +797,10 @@ describe("issue #2495: Pi's own session id reaches the deck", () => {
 		const cli = cliKnowing([...DETAIL, AGENT_SESSION_FLAG]);
 		const reporter = createReporter(cli.run);
 		await reporter.send(started);
-		assert.deepEqual(cli.calls, [["agent-event", "--type", "finished", "--cwd=/w", `--agent-session=${ID}`]]);
+		assert.deepEqual(cli.calls, [["agent-event", "--type", "finished", "--detail-stdin", `--agent-session=${ID}`]]);
 		assert.equal(reporter.sessions(), true);
 		await reporter.send({ type: "running", detail: { cwd: "/w" } });
-		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "running", "--cwd=/w"], "none to send, none sent");
+		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "running", "--detail-stdin"], "none to send, none sent");
 	});
 
 	test("a deck that predates the flag drops the session id once and keeps the detail", async () => {
@@ -753,14 +808,14 @@ describe("issue #2495: Pi's own session id reaches the deck", () => {
 		const reporter = createReporter(cli.run);
 		await reporter.send(started);
 		assert.deepEqual(cli.calls, [
-			["agent-event", "--type", "finished", "--cwd=/w", `--agent-session=${ID}`],
-			["agent-event", "--type", "finished", "--cwd=/w"],
+			["agent-event", "--type", "finished", "--detail-stdin", `--agent-session=${ID}`],
+			["agent-event", "--type", "finished", "--detail-stdin"],
 		]);
 		assert.equal(reporter.sessions(), false);
 		assert.equal(reporter.level(), "detail");
 		await reporter.send(started);
 		assert.equal(cli.calls.length, 3, "no later report is spent on the session id");
-		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "finished", "--cwd=/w"]);
+		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "finished", "--detail-stdin"]);
 	});
 
 	test("an id the deck would not accept is not sent", () => {
@@ -772,7 +827,7 @@ describe("issue #2495: Pi's own session id reaches the deck", () => {
 			"agent-event",
 			"--type",
 			"running",
-			"--cwd=/w",
+			"--detail-stdin",
 		]);
 	});
 
@@ -808,7 +863,7 @@ describe("issue #2495: Pi's own session id reaches the deck", () => {
 		});
 		await reporter.send(started);
 		assert.deepEqual(calls, [
-			["agent-event", "--type", "finished", "--cwd=/w", `--agent-session=${ID}`],
+			["agent-event", "--type", "finished", "--detail-stdin", `--agent-session=${ID}`],
 			["agent-event", "--type", "finished", `--agent-session=${ID}`],
 		]);
 		assert.equal(reporter.sessions(), true);

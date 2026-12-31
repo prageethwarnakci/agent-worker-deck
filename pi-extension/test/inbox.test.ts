@@ -79,16 +79,30 @@ class Watcher extends EventEmitter {
 }
 
 let spawned: { bin: string; argv: string[]; options: any; child: Watcher }[];
+/** The CLI runs the extension spawned to write their stdin. */
+let piped: { argv: string[]; input: string }[];
+/** Each instance's stand-in Pi by its directory, to answer those runs as its `exec` does. */
+const decks = new Map<string, any>();
 beforeEach(() => {
 	freshProcess();
+	piped = [];
+	decks.clear();
 	mock.method(childProcess, "spawn", (bin: string, argv: string[], options: any) => {
 		const child = new Watcher(41000 + spawned.length);
 		if (argv.includes("wait")) {
 			spawned.push({ bin, argv, options, child });
 		} else {
-			// A report the CLI is spawned for (a turn's reply on stdin)
-			// finishes, as the real CLI does.
-			setImmediate(() => child.emit("close", 0, null));
+			// A run the CLI is spawned for with its stdin: answered by the
+			// instance's `exec`, so a test that replaces it sees these too.
+			// In microtasks, as `exec` answers: a whole macrotask more would
+			// move a report past the stand-in Pi's own turn boundaries.
+			(child.stdin as any).end = (input: string) => {
+				piped.push({ argv, input });
+				void Promise.resolve(decks.get(options.cwd)?.exec(bin, argv)).then(
+					(outcome: any) => child.emit("close", outcome?.code ?? 0, null),
+					() => child.emit("close", 1, null),
+				);
+			};
 		}
 		return child;
 	});
@@ -106,12 +120,14 @@ function instance(load = extension) {
 	const handlers = new Map<string, Handler>();
 	const sends: { text: string; options: any }[] = [];
 	const execs: string[][] = [];
-	const ctx: any = { cwd: "/scratch/pi-inbox", signal: undefined, isIdle: () => true, hasPendingMessages: () => false };
+	const cwd = `/scratch/pi-inbox/${decks.size}`;
+	const ctx: any = { cwd, signal: undefined, isIdle: () => true, hasPendingMessages: () => false };
 	/** When set, Pi runs the `input` gate inside `sendUserMessage`, as it does for an idle agent. */
 	let gateInline = false;
 	const gated: unknown[] = [];
+	const tools = new Map<string, any>();
 	const pi: any = {
-		registerTool() {},
+		registerTool(tool: any) { tools.set(tool.name, tool); },
 		on(name: string, handler: Handler) { handlers.set(name, handler); },
 		exec: async (_bin: string, argv: string[]) => { execs.push(argv); return { code: 0, stdout: "", stderr: "", killed: false }; },
 		sendUserMessage(text: string, options: any) {
@@ -120,13 +136,14 @@ function instance(load = extension) {
 			return undefined;
 		},
 	};
+	decks.set(cwd, pi);
 	load(pi);
 	const emit = async (name: string, event: any = {}) => handlers.get(name)?.(event, ctx);
 	/** Run the gate on the hand-over `i` sent, as Pi's `input` hooks would. */
 	const gate = (i = sends.length - 1) => emit("input", { text: sends[i].text, source: "extension" }) as Promise<any>;
 	/** The user message carrying `ids` started: their commit. */
 	const start = (...ids: string[]) => emit("message_start", { message: { role: "user", content: [{ type: "text", text: ids.map(block).join("\n\n") }] } });
-	return { handlers, sends, execs, ctx, pi, emit, gate, start, gated, inline: (on: boolean) => { gateInline = on; } };
+	return { tools, handlers, sends, execs, ctx, pi, emit, gate, start, gated, inline: (on: boolean) => { gateInline = on; } };
 }
 
 /**
@@ -2190,3 +2207,25 @@ test("pi_inbox_008 the backoff override fixes every respawn delay", async (t) =>
 		delete process.env.DOT_AGENT_DECK_INBOX_WATCHER_BACKOFF_MS;
 	}
 });
+
+/// Scenario: A Pi session reports its start, a prompt and a bash call, and its delegate and work_done tools run. Each value carrying the user's text or a path is written to the CLI's stdin, and none appears in any argv the extension ran.
+test("private values reach the CLI on stdin and never on argv", async () => {
+	const { pi } = await started();
+	await pi.emit("before_agent_start", { prompt: "SENTINEL-PROMPT" });
+	await pi.emit("tool_execution_start", { toolName: "bash", args: { command: "SENTINEL-TOOL" } });
+	await pi.tools.get("delegate").execute("c1", { role: "coder", task: "SENTINEL-TASK" }, undefined, undefined, pi.ctx);
+	await pi.tools.get("work_done").execute("c2", { summary: "SENTINEL-SUMMARY" }, undefined, undefined, pi.ctx);
+	await settle(20);
+
+	const argvs = [...pi.execs, ...spawned.map((s) => s.argv), ...piped.map((p) => p.argv)];
+	for (const argv of argvs) {
+		assert.ok(!/SENTINEL|scratch\/pi-inbox/.test(argv.join(" ")), argv.join(" "));
+	}
+	const inputs = piped.map((p) => p.input).join("\n");
+	for (const sent of ["SENTINEL-PROMPT", "SENTINEL-TOOL", "SENTINEL-TASK", "SENTINEL-SUMMARY", pi.ctx.cwd]) {
+		assert.ok(inputs.includes(sent), `${sent} goes to stdin`);
+	}
+	assert.equal(piped.find((p) => p.argv[0] === "delegate")?.input, "SENTINEL-TASK");
+	assert.equal(piped.find((p) => p.argv[0] === "work-done")?.input, "SENTINEL-SUMMARY");
+});
+
