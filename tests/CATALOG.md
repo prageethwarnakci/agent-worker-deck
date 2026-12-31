@@ -17824,8 +17824,8 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/status/047 — A held message is named on the pane's top border when no tab strip or title row can carry it.
 - **Layer:** L1 `TestBackend` (`src/ui.rs` `deck_attention_tests`), through `draw_frame`, which also sizes the panes.
 - **Agent:** none.
-- **Asserts:** on a one-tab Dashboard with the sidebar hidden or zoomed over, a held message draws the item once on the drawn pane's top border, with its names click targets, and the panes' PTYs are asked for the same size before, during and after the hold. On a narrow pane the border carries the short form, beside the pane's name where both fit and over its end where they do not, and the zoom marker stays ahead of the item. A pane named with wide characters leaves the item whole. With the sidebar or the tab strip shown, the item is drawn once on the title row or the strip.
-- **Does not assert:** the click reaching the pane through the run loop, the disconnected words, or a live agent.
+- **Asserts:** on a one-tab Dashboard with the sidebar hidden or zoomed over, a held message draws the item once on the drawn pane's top border, with its names click targets, and the panes' PTYs are asked for the same size before, during and after the hold. On a narrow pane the border carries the short form, beside the pane's name where both fit and over its end where they do not, and the zoom marker stays ahead of the item. A pane named with wide characters leaves the item whole. A disconnected pane keeps its disconnected words, and the zoom marker, ahead of the item. With the sidebar or the tab strip shown, the item is drawn once on the title row or the strip.
+- **Does not assert:** the click reaching the pane through the run loop, or a live agent.
 - **Platform coverage:** all.
 
 ##### inbox/claude/001 — Supported Claude installs one status handler and one day-long native waiter per managed event.

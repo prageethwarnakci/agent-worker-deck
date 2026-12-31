@@ -25184,6 +25184,31 @@ mod deck_attention_tests {
         }
     }
 
+    /// Scenario: A message is held on a disconnected pane, unzoomed and then
+    /// zoomed, on a Dashboard too narrow for the item beside the pane's title.
+    /// The disconnected words, and the zoom marker, stay on the border ahead of
+    /// the item.
+    #[spec("inbox/status/047")]
+    #[cfg(unix)]
+    #[test]
+    fn status_047_the_disconnected_words_stay_visible_beside_the_item() {
+        use crate::embedded_pane::PaneLostReason;
+
+        for (width, zoomed, shown) in [
+            (30, false, " — disconnected ✉ 1 held "),
+            (36, true, " — disconnected [Z] ✉ 1 held "),
+        ] {
+            let ctrl = two_panes();
+            ctrl.mark_pane_lost_for_test("p1", PaneLostReason::AgentGone);
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            ui.split_stage = SplitStage::Hidden;
+            holding(&mut ui);
+            let (rows, _) = drawn_dashboard(&mut ui, &ctrl, zoomed, false, width);
+            assert_eq!(items(&rows), 1, "{rows:#?}");
+            assert!(rows[0].contains(shown), "{width}: {rows:#?}");
+        }
+    }
+
     /// Scenario: A message is held beside a pane named with wide characters, at
     /// each of a run of narrow widths. The item is whole at each.
     #[spec("inbox/status/047")]

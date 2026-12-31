@@ -441,8 +441,9 @@ enum Commands {
         model: Option<String>,
         /// Read the directory, prompt and tool detail from standard input as
         /// one JSON object (`cwd`, `prompt`, `toolDetail`, each optional), at
-        /// most 1 MiB. A field given there replaces its flag. Input that
-        /// cannot be used is left out and the state is still reported.
+        /// most 1 MiB. A field given there replaces its flag unless it is
+        /// blank. Input that cannot be used is left out and the state is still
+        /// reported.
         #[arg(long = "detail-stdin", conflicts_with = "turn_reply_stdin")]
         detail_stdin: bool,
         /// Accepted and ignored. Pi extensions from before PRD #1666 pass it on
@@ -4046,12 +4047,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// The deck's project directory for the process-global config reads that have
-/// no narrower directory to key off — today just the `[features]` table
-/// (issue #577).
+/// The launch directory and the deck's project directory, in that order, for
+/// the process-global config reads that have no narrower directory to key off —
+/// today just the `[features]` table (issue #577).
 ///
-/// Resolved ONCE here, at the entry point, and handed to
-/// `features::init_and_watch` as an explicit directory — the same shape as
+/// Resolved ONCE at each entry point, and handed to
+/// `features::init_and_watch` as explicit directories — the same shape as
 /// `examine_worktrees(&cwd)` and `run_reclaim(&cwd, …)` below, and as
 /// `load_project_config(dir)` everywhere else. `features_config_path` no
 /// longer reaches for the process cwd itself, so nothing downstream of this
@@ -4061,8 +4062,9 @@ fn main() -> ExitCode {
 /// `resolve_project_dir` walks up to the nearest ancestor holding a trusted
 /// `.dot-agent-deck.toml`, so a deck started at `repo/src` finds `repo`'s
 /// flags instead of silently finding none. With no config at or above the
-/// launch directory it returns that directory unchanged, which is the
-/// pre-#577 path exactly.
+/// launch directory the project directory is the launch directory itself,
+/// which is the pre-#577 path exactly. The launch directory is returned too, so
+/// that a config skipped on the way up can be named.
 fn launch_dirs() -> (std::path::PathBuf, std::path::PathBuf) {
     let start = std::env::current_dir().unwrap_or_else(|e| {
         // Not fatal: `.` preserves the pre-#577 fallback, and a deck that

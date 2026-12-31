@@ -18,8 +18,9 @@
 //!    seen through `tauri build`, `tauri bundle`, `bundle:app`, `tauri-action`
 //!    and a `.sh` file named on a `run:` line, read relative to the step's
 //!    `working-directory`, the job's default one or the repository root. A
-//!    script run after a `cd`, a script run by another script and a composite
-//!    action are not followed.
+//!    `cd` is not read: with neither directory named, a leading `../` is
+//!    dropped, as if a `cd` into a subdirectory came before it. A script run
+//!    by another script and a composite action are not followed.
 //! 4. The other turned-off jobs keep their gate: `nix` and every job of the
 //!    docs site, stale and main-red workflows carry the upstream-only gate, and
 //!    `build-macos` stays off on pull requests.

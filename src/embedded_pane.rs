@@ -80,7 +80,8 @@ fn bump_next_id_past(next: &mut u64, parsed: u64) {
 
 /// The next id from the counter `next` that `taken` does not report as in use,
 /// advancing the counter past it. `None` when the counter has run out: it
-/// never returns `u64::MAX` and never returns an id twice or one in use.
+/// never returns `u64::MAX` or an id in use, and it returns an id a second
+/// time only after [`EmbeddedPaneController::give_back_id`] returned it.
 fn next_free_id(next: &mut u64, taken: impl Fn(&str) -> bool) -> Option<String> {
     loop {
         let current = *next;
@@ -2705,11 +2706,13 @@ impl EmbeddedPaneController {
     ///   are ([`Self::take_close_warnings`]).
     /// - An agent past the hydration cap: left out.
     ///
-    /// The pane id is chosen before the attach. No agent is given the number
-    /// another agent's `DOT_AGENT_DECK_PANE_ID` holds, those of agents past
-    /// the hydration cap included. A pane added under a new local id in place
-    /// of its agent's is counted in [`HydrationListing::fresh_ids`]; an id
-    /// chosen for an agent whose attach then fails is given back.
+    /// The pane id is chosen before the attach. A listed
+    /// `DOT_AGENT_DECK_PANE_ID` goes to the first agent that carries it,
+    /// whether or not its attach succeeds; no other agent is given that
+    /// number, those of agents past the hydration cap included. A pane added
+    /// under a new local id in place of its agent's is counted in
+    /// [`HydrationListing::fresh_ids`]; a new local id chosen for an agent
+    /// whose attach then fails is given back.
     ///
     /// Returns one [`HydratedPane`] per successfully attached agent, in
     /// the order returned by the daemon. Callers register each pane id
@@ -2800,6 +2803,8 @@ impl EmbeddedPaneController {
         let mut hydrated = Vec::new();
         let mut fresh_ids = 0usize;
         let mut without_id = 0usize;
+        // The carried ids a record of this pass has been given, attached or not.
+        let mut claimed: HashSet<String> = HashSet::new();
         // PRD #1666 part 2 (G-fix4): each attach is bound to the daemon process
         // that listed the agent, so a daemon restarted in between is not
         // attached under the listed id.
@@ -2822,12 +2827,14 @@ impl EmbeddedPaneController {
             // daemon-supplied value here too, so an older daemon that
             // doesn't yet scrub at capture can't poison this client's
             // pane registry. Same grammar as the daemon-side check. The id
-            // must also be unused by a pane held here, which the panes of
-            // this pass are too, so a duplicate `DOT_AGENT_DECK_PANE_ID` from
-            // a stale or hostile daemon cannot overwrite an earlier pane in
+            // must also be unused by a pane held here and by an earlier record
+            // of this pass, so a duplicate `DOT_AGENT_DECK_PANE_ID` from a
+            // stale or hostile daemon cannot overwrite an earlier pane in
             // `wire_stream_pane` (PRD #76 M2.x audit follow-up).
             let reused = record.pane_id_env.clone().filter(|id| {
-                agent_pty::is_valid_pane_id_env(id) && !self.panes.lock().unwrap().contains_key(id)
+                agent_pty::is_valid_pane_id_env(id)
+                    && claimed.insert(id.clone())
+                    && !self.panes.lock().unwrap().contains_key(id)
             });
             let fresh = reused.is_none();
             let pane_id = reused.or_else(|| {
@@ -8646,8 +8653,8 @@ mod tests {
         /// Scenario: the daemon lists three agents and refuses the attach of
         /// the first, which has no pane id, and of the second, which carries
         /// the id 5. The third, without an id, gets the number the first did
-        /// not use and is the one counted as given a new id; a fourth carrying
-        /// 5 keeps it.
+        /// not use; a fourth carrying 5 gets a new id, since 5 stays the
+        /// second's.
         #[test]
         fn pane_hydration_005_a_failed_attach_uses_up_no_pane_id() {
             let runtime = runtime();
@@ -8665,8 +8672,8 @@ mod tests {
             *controller.next_id.lock().unwrap() = 20;
 
             let listing = controller.hydrate_listing_from_daemon().expect("listed");
-            assert_eq!(pane_ids_by_agent(&listing), [("c", "20"), ("d", "5")]);
-            assert_eq!(listing.fresh_ids, 1);
+            assert_eq!(pane_ids_by_agent(&listing), [("c", "20"), ("d", "21")]);
+            assert_eq!(listing.fresh_ids, 2);
         }
 
         /// Scenario: the daemon lists an agent carrying the id 7, a second one
