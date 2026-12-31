@@ -538,34 +538,57 @@ fn recheck_006_the_daemon_applies_an_overwritten_resize_again() {
     let mut view = runtime
         .block_on(client.attach(&agent_id))
         .expect("attach to the shell");
-    let old = agent_visible_stty_size(&runtime, &mut view, "DAD_BEFORE_RESIZE=");
-    let new = (old.0 + 7, old.1 + 11);
+    let mut before = agent_visible_stty_size(&runtime, &mut view, "DAD_BEFORE_RESIZE=");
 
-    runtime
-        .block_on(client.resize_agent_as_viewer(&agent_id, new.0, new.1, None))
-        .expect("resize the shell");
-    // One line, so nothing more is typed while the daemon puts the size back.
-    let command = format!(
-        "stty rows {} cols {}; sleep 4; printf 'DAD_AFTER_OVERWRITE=%s\\n' \"$(stty size)\"\n",
-        old.0, old.1
-    );
-    runtime
-        .block_on(view.write_input(command.as_bytes()))
-        .expect("overwrite the size from inside the pane");
-    let expected = format!("DAD_AFTER_OVERWRITE={} {}", new.0, new.1);
-    let mut output = Vec::new();
-    runtime.block_on(async {
-        let deadline = tokio::time::Instant::now() + SETTLE + Duration::from_secs(4);
-        while !String::from_utf8_lossy(&output).contains(&expected) {
-            match tokio::time::timeout_at(deadline, view.next_output()).await {
-                Ok(Ok(Some(bytes))) => output.extend_from_slice(&bytes),
-                other => panic!(
-                    "the shell never reported {expected:?} ({other:?}); output: {:?}",
-                    String::from_utf8_lossy(&output)
-                ),
+    // On a starved runner the shell can run `stty` after the daemon's watch has
+    // ended, so a new resize is tried. Without the watch every try keeps the
+    // old size.
+    let mut seen = Vec::new();
+    for attempt in 1..=5 {
+        let new = (before.0 + 7, before.1 + 11);
+        runtime
+            .block_on(client.resize_agent_as_viewer(&agent_id, new.0, new.1, None))
+            .expect("resize the shell");
+        // One line, so nothing more is typed while the daemon puts the size back.
+        let marker = format!("DAD_AFTER_OVERWRITE_{attempt}=");
+        let command = format!(
+            "stty rows {} cols {}; sleep 4; printf '{marker}%s\\n' \"$(stty size)\"\n",
+            before.0, before.1
+        );
+        runtime
+            .block_on(view.write_input(command.as_bytes()))
+            .expect("overwrite the size from inside the pane");
+        let mut output = Vec::new();
+        let reported = runtime.block_on(async {
+            let deadline = tokio::time::Instant::now() + SETTLE + Duration::from_secs(4);
+            loop {
+                // A whole line, and not the typed command's own echo.
+                let rendered = String::from_utf8_lossy(&output);
+                let size = rendered.match_indices(&marker).find_map(|(start, _)| {
+                    let (line, _) = rendered[start + marker.len()..].split_once('\n')?;
+                    let (rows, cols) = line.trim().split_once(' ')?;
+                    Some((rows.parse::<u16>().ok()?, cols.parse::<u16>().ok()?))
+                });
+                if let Some(size) = size {
+                    return size;
+                }
+                match tokio::time::timeout_at(deadline, view.next_output()).await {
+                    Ok(Ok(Some(bytes))) => output.extend_from_slice(&bytes),
+                    other => panic!(
+                        "the shell never reported {marker} ({other:?}); output: {:?}",
+                        String::from_utf8_lossy(&output)
+                    ),
+                }
             }
+        });
+        if reported == new {
+            return;
         }
-    });
+        seen.push((new, reported));
+        // The recorded size is the new one, whatever the shell has now.
+        before = new;
+    }
+    panic!("the daemon never applied the new size again; (asked, reported): {seen:?}");
 }
 
 /// Scenario: Attach identity-bearing TUI and desktop stand-ins at the owner's

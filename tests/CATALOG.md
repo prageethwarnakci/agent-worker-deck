@@ -7799,7 +7799,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 ##### resize/recheck/001 — A resize overwritten with the old size is applied again.
 - **Layer:** Fast (`src/agent_pty.rs`, a `cat` pane; the overwrite is the test's own ioctl and the clock is passed in).
 - **Agent:** none.
-- **Asserts:** the first look applies nothing; a later one with the pane's input quiet sets the new size again, keeps the recorded size and counts one size change.
+- **Asserts:** the first look applies nothing; a later one with the pane's input quiet sets the new size again, keeps the recorded size, counts one size change, marks one layout edge and clears the replay ring while a live reader still gets the bytes.
 - **Does not assert:** a real shell's read and write back at its prompt.
 - **Platform coverage:** mac+linux.
 
@@ -7827,14 +7827,14 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 ##### resize/recheck/005 — The resize watcher applies an overwritten size without being asked.
 - **Layer:** Fast (`src/agent_pty.rs`, a `cat` pane).
 - **Agent:** none.
-- **Asserts:** with `watch_resizes` running, the new size comes back.
+- **Asserts:** with `watch_resizes` running, the new size comes back, for at least one of up to five resizes (a starved machine can let a watch window pass).
 - **Does not assert:** that the daemon starts it (`resize/recheck/006`).
 - **Platform coverage:** mac+linux.
 
 ##### resize/recheck/006 — The running daemon applies a resize again when the pane sets the old size.
 - **Layer:** L2 (`tests/e2e_pty_size_policy.rs`, the real binary and a `/bin/sh` pane).
 - **Agent:** none.
-- **Asserts:** after a resize the shell runs `stty` with the old size, and a few seconds later, with nothing else typed, reports the new one.
+- **Asserts:** after a resize the shell runs `stty` with the old size, and a few seconds later, with nothing else typed, reports the new one, for at least one of up to five resizes (a starved runner can run `stty` after the watch has ended).
 - **Does not assert:** bash's own write back at a prompt, which the `stty` stands in for.
 - **Platform coverage:** mac+linux.
 
