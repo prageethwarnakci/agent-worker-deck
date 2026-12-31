@@ -3933,7 +3933,7 @@ pub struct AgentEventDetail {
 /// `None` to a concrete type and never overwrites a known one.
 ///
 /// The detail is bounded the way the hook builders above bound theirs, because
-/// it arrives on argv from a producer rather than from the deck: a blank value
+/// it arrives from a producer rather than from the deck: a blank value
 /// is dropped rather than sent, the prompt goes through
 /// [`record_submitted_prompt`] exactly as a Claude or OpenCode prompt does, and
 /// the tool detail keeps only its first line, cut to the same 120 bytes as
@@ -4001,6 +4001,45 @@ pub fn build_agent_event_cli(
         }
     }
     event
+}
+
+/// The most `dot-agent-deck agent-event --detail-stdin` reads. Over it the
+/// whole input is refused rather than cut.
+pub const AGENT_EVENT_DETAIL_STDIN_CAP: u64 = 1024 * 1024;
+
+/// How long `agent-event --detail-stdin` waits for its stdin to end.
+pub const AGENT_EVENT_DETAIL_STDIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The JSON object `agent-event --detail-stdin` reads: the parts of
+/// [`AgentEventDetail`] that carry the user's text or file paths.
+#[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEventStdinDetail {
+    pub cwd: Option<String>,
+    pub prompt: Option<String>,
+    pub tool_detail: Option<String>,
+}
+
+/// Read one [`AgentEventStdinDetail`] from `input`, waiting at most `wait`.
+/// The error says why the input cannot be used and never quotes it.
+pub fn read_agent_event_detail<R>(
+    input: R,
+    wait: std::time::Duration,
+) -> Result<AgentEventStdinDetail, &'static str>
+where
+    R: std::io::Read + Send + 'static,
+{
+    let raw = match read_stdin_within_unless(input, AGENT_EVENT_DETAIL_STDIN_CAP, wait, |_| true) {
+        StdinRead::Complete(raw) => raw,
+        StdinRead::TimedOut(_) => return Err("the detail on stdin did not end in time"),
+        StdinRead::OverCap => return Err("the detail on stdin is over 1 MiB"),
+        StdinRead::Failed => return Err("the detail on stdin could not be read as UTF-8"),
+    };
+    // serde would also take an array for a struct, field by position.
+    if !raw.trim_start().starts_with('{') {
+        return Err("the detail on stdin is not a JSON object");
+    }
+    serde_json::from_str(&raw).map_err(|_| "the detail on stdin is not a JSON object of strings")
 }
 
 /// How long `dot-agent-deck agent-event --turn-reply-stdin` waits for its

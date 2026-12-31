@@ -227,6 +227,69 @@ fn a_detail_starting_with_a_dash_is_text_not_a_flag() {
     assert_eq!(event.cwd.as_deref(), Some("-odd-dir"));
 }
 
+/// Scenario: Report a tool call as the bundled extension does, with
+/// `--detail-stdin` and the directory and detail as JSON on stdin, then a
+/// prompt the same way. The frames carry them, and an unknown field is ignored.
+#[test]
+fn detail_on_stdin_reaches_the_wire() {
+    let line = agent_event_line(
+        &["--type", "tool-start", "--tool-name=bash", "--detail-stdin"],
+        Some(br#"{"cwd":"/work/repo","toolDetail":"ls -la\necho two","later":1}"#),
+    );
+    let event: AgentEvent = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(event.tool_name.as_deref(), Some("bash"));
+    assert_eq!(event.tool_detail.as_deref(), Some("ls -la"));
+    assert_eq!(event.cwd.as_deref(), Some("/work/repo"));
+
+    let line = agent_event_line(
+        &["--type", "prompt", "--detail-stdin"],
+        Some(br#"{"prompt":"--help me"}"#),
+    );
+    let event: AgentEvent = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(event.user_prompt.as_deref(), Some("--help me"));
+}
+
+/// Scenario: Run `agent-event --detail-stdin` with input that cannot be used:
+/// empty, not JSON, not an object, a field of the wrong type, not UTF-8, and
+/// over the 1 MiB cap. Each still reports the state and the tool name, with no
+/// directory or detail.
+#[test]
+fn unusable_detail_on_stdin_still_reports_the_state() {
+    let mut oversized = br#"{"cwd":"/w","toolDetail":""#.to_vec();
+    oversized.resize(oversized.len() + 2 * 1024 * 1024, b'x');
+    oversized.extend_from_slice(br#""}"#);
+    for input in [
+        &b""[..],
+        &b"{\"cwd\":"[..],
+        &br#"["/w","p","d"]"#[..],
+        &br#"{"cwd":"/w","toolDetail":7}"#[..],
+        &b"{\"cwd\":\"\xff\"}"[..],
+        &oversized[..],
+    ] {
+        let line = agent_event_line(
+            &["--type", "tool-start", "--tool-name=bash", "--detail-stdin"],
+            Some(input),
+        );
+        let event: AgentEvent = serde_json::from_str(line.trim()).unwrap();
+        let start = &input[..input.len().min(40)];
+        assert_eq!(event.event_type, EventType::ToolStart, "{start:?}");
+        assert_eq!(event.tool_name.as_deref(), Some("bash"), "{start:?}");
+        assert!(event.cwd.is_none(), "{start:?}");
+        assert!(event.tool_detail.is_none(), "{start:?}");
+    }
+}
+
+/// Scenario: Read the detail from a stdin nobody closes. The read gives up
+/// after its wait with an error instead of holding the report.
+#[test]
+fn a_detail_stdin_nobody_closes_is_given_up_on() {
+    let (reader, mut writer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    writer.write_all(br#"{"cwd":"/w"}"#).expect("write detail");
+    let read = dot_agent_deck::hook::read_agent_event_detail(reader, Duration::from_millis(200));
+    assert!(read.is_err(), "{read:?}");
+    drop(writer);
+}
+
 /// Scenario: Run `agent-event --type tool_start` (a misspelling). The CLI
 /// exits non-zero and its error lists every type it accepts.
 #[test]
