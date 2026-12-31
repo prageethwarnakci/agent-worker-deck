@@ -94,12 +94,14 @@ beforeEach(() => {
 		} else {
 			// A run the CLI is spawned for with its stdin: answered by the
 			// instance's `exec`, so a test that replaces it sees these too.
+			// In microtasks, as `exec` answers: a whole macrotask more would
+			// move a report past the stand-in Pi's own turn boundaries.
 			(child.stdin as any).end = (input: string) => {
 				piped.push({ argv, input });
-				setImmediate(async () => {
-					const outcome = await decks.get(options.cwd)?.exec(bin, argv).catch(() => ({ code: 1 }));
-					child.emit("close", outcome?.code ?? 0, null);
-				});
+				void Promise.resolve(decks.get(options.cwd)?.exec(bin, argv)).then(
+					(outcome: any) => child.emit("close", outcome?.code ?? 0, null),
+					() => child.emit("close", 1, null),
+				);
 			};
 		}
 		return child;

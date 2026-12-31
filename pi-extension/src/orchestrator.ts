@@ -704,7 +704,10 @@ export function createReporter(
 						sessions = false;
 						continue;
 					}
+					// Remembered at once: a report with nothing to send at the
+					// lower level must not leave the next one to be refused too.
 					tried = levelBelow(tried);
+					level = tried ?? level;
 					continue;
 				}
 				const fallback = legacyAgentEventArgv(report);
