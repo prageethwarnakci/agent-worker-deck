@@ -12399,6 +12399,20 @@ impl AppState {
         }
     }
 
+    /// Issue #49: whether a client's start carrying `identity` (`None` for a
+    /// start with no orchestration membership) must be refused `pane_id`: a
+    /// pane keeps its id while a role is registered for it, and only a start of
+    /// that same orchestration may take it.
+    pub fn pane_role_kept_from(
+        &self,
+        pane_id: &str,
+        identity: Option<&OrchestrationIdentity>,
+    ) -> bool {
+        self.pane_orchestration_map
+            .get(pane_id)
+            .is_some_and(|held| Some(held) != identity)
+    }
+
     /// Issue #555: admit or refuse the run title a `StartAgent` for an
     /// orchestration role pane is about to take, and on admission hold it for
     /// the start until [`Self::release_orchestration_title_claim`].

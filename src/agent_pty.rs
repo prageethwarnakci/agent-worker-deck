@@ -907,8 +907,11 @@ pub enum AgentPtyError {
     /// wrapper and leak the tail as raw keystrokes inside the agent TUI.
     #[error("Invalid pane payload: {0}")]
     InvalidPayload(#[from] PaneInputError),
-    /// A spawn carried a `DOT_AGENT_DECK_PANE_ID` env value that already
-    /// names another live agent in this registry. The `write_to_pane_*`
+    /// A spawn carried a `DOT_AGENT_DECK_PANE_ID` env value that is already
+    /// taken: by a live agent in this registry, a spawn or cleanup in progress
+    /// or, for a client's start (issue #49), a pane that is not closed (an
+    /// exited agent's, a respawn's, or one whose role is still registered).
+    /// The `write_to_pane_*`
     /// entrypoints key off `pane_id_env`, so accepting a second agent with the same id
     /// would silently route delegate/work-done writes to whichever entry
     /// `HashMap::values().find(...)` returns first — i.e., the wrong PTY.
@@ -15584,7 +15587,9 @@ impl AgentPtyRegistry {
     /// This and [`Self::spawn_agent_in_reporting_fork`] are the client start
     /// (issue #49): they refuse, as [`AgentPtyError::DuplicatePaneId`], a pane
     /// id a record still holds, an exited agent's included, until that pane is
-    /// closed. A respawn and the daemon's own spawns do not come through here.
+    /// closed. The daemon's start handler refuses a pane whose role is still
+    /// registered ([`crate::state::AppState::pane_role_kept_from`]). A respawn
+    /// and the daemon's own spawns do not come through here.
     pub fn spawn_agent_reporting_fork(
         self: &Arc<Self>,
         opts: SpawnOptions<'_>,
@@ -22194,8 +22199,10 @@ impl AgentPtyRegistry {
     /// Issue #49: whether `pane` is still some agent's, running or not: a
     /// record that no close has removed, or a respawn between its old record
     /// and its new one. A client's start is refused such a pane. A child whose
-    /// termination a close could not confirm does not hold it: its record was
-    /// removed by that close, and a successor is admitted (issue #1677).
+    /// termination a close could not confirm does not count here: its record
+    /// was removed by that close (issue #1677). A role still registered for the
+    /// pane keeps it all the same, see
+    /// [`crate::state::AppState::pane_role_kept_from`].
     fn pane_not_closed_locked(inner: &RegistryInner, pane: &str) -> bool {
         inner
             .agents

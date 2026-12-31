@@ -5171,6 +5171,22 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Test:** `pane_id_004_a_new_pane_stops_trying_after_a_bounded_number_of_ids` in `src/embedded_pane.rs`.
 - **Platform coverage:** mac+linux.
 
+##### daemon/pane-id/005 — A role's pane keeps its id after a respawn that failed (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; shell stand-ins and an injected spawn failure.
+- **Asserts:** after a role's respawn fails and leaves no agent on its pane, a client's start of another orchestration, or with no membership, is refused as `Duplicate pane id` and the role stays registered; a start of the same orchestration is accepted.
+- **Does not assert:** what a TUI shows.
+- **Test:** `pane_id_005_a_role_pane_keeps_its_id_after_a_failed_respawn` in `src/daemon_protocol.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/006 — A role's pane keeps its id after a close that could not confirm the agent ended (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; a child whose exit the test controls.
+- **Asserts:** after such a close, a client's start of another orchestration, or with no membership, is refused as `Duplicate pane id` and the role stays registered; once a later close confirms the exit, the id is accepted.
+- **Does not assert:** a real process stuck in the kernel.
+- **Test:** `pane_id_006_a_role_pane_keeps_its_id_after_an_unconfirmed_close` in `src/daemon_protocol.rs`.
+- **Platform coverage:** mac+linux.
+
 #### daemon/status
 
 ##### daemon/status/001 — `dot-agent-deck daemon status` names a managed agent and visibly reflects a driven live status, not a placeholder identical to an agent with no session.
@@ -8774,7 +8790,7 @@ without depending on the config struct API.
 - **Layer:** fast integration (`tests/work_done_reporting.rs`; real `handle_delegate` against daemon-owned PTYs, with the role maps populated as `StartAgent` populates them).
 - **Agent:** none (raw no-echo `cat` orchestrator observer; a shell-loop `coder` worker that exits on a trigger file; a `cat` successor spawned on the same pane id).
 - **Asserts:** control first — the first delegate is dispatched and its task is posted to the first worker's inbox, bound to that worker, and a second delegate WITHOUT `--supersede` is refused with `coder` in `busy` while that worker lives and owes it. Then the worker exits on its own without reporting, a successor takes the pane id, and a delegate WITHOUT `--supersede` comes back with `coder` in `delivered`, nothing in `busy` or `superseded`, and its task is posted to the successor's inbox, bound to the successor (PRD #1666 S5: a delegate posts, it does not type).
-- **Why it exists:** #1525 made `work-done` retire the commissions bound to an agent other than the pane's current occupant, but the busy check `delegate` runs when it arms a commission still counted them, so a live successor that owed nothing was refused as busy until `--supersede` or its own first `work-done`. Confirmed red on `main` at `e0b143e9` (`busy: [BusyWorker { role: "coder", outstanding: 1, … }]`). The same scenario through the real binary and CLI is `orchestration/delegate/051`.
+- **Why it exists:** #1525 made `work-done` retire the commissions bound to an agent other than the pane's current occupant, but the busy check `delegate` runs when it arms a commission still counted them, so a live successor that owed nothing was refused as busy until `--supersede` or its own first `work-done`. Confirmed red on `main` at `e0b143e9` (`busy: [BusyWorker { role: "coder", outstanding: 1, … }]`). The real-binary and CLI counterpart, which closes the pane first, is `orchestration/delegate/051`.
 - **Does not assert:** a pane with NO live occupant (a `clear = true` worker that exited owing a delegation, before anything has taken its pane): there is no current occupant to compare with, so the retirement keeps what was owed, exactly as crediting does, and that delegate is still refused as busy; a commission whose dispatch is still queued, which is kept (unit-tested on the ledger as `commission_ledger_keeps_the_queued_commission_by_arm_id`).
 - **Platform coverage:** mac+linux (unix-only — raw-mode shell observer).
 
@@ -8782,7 +8798,7 @@ without depending on the config struct API.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_delegate_exited_worker.rs`; the REAL `dot-agent-deck` binary through the vt100 `TuiDeck` harness with its lazy daemon, the REAL `delegate` CLI over the deck's hook socket, and the daemon's real `StartAgent` over the attach socket). Synthetic stand-ins.
 - **Agent:** none. The `delegate-exited-worker` fixture's `quitter` role (`clear = false`) runs `worker.py`, which exits on a trigger file WITHOUT reporting. The successor is `worker.py` too, started through `DaemonClient::start_agent` on the quitter's pane id and tab membership after `StopAgent` closes that pane (issue #49: the daemon keeps a pane's id until then), and logs what it reads to `successor-received.log`.
 - **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) control first — `delegate --to quitter` exits 0 and the worker reads its pointer, and a second `delegate --to quitter` exits non-zero saying the worker `still owes a work-done`. The worker exits on its own, its pane is closed, the successor becomes the role's live agent, and `delegate --to quitter` WITHOUT `--supersede` exits 0 and the successor reads the `worker-task-quitter.md` pointer.
-- **Why it exists:** the L2 counterpart of `orchestration/delegate/050`, through the real CLI's exit code. Confirmed red on `main` at `e0b143e9` (`exit=Some(1)`, "every worker it reached still owes a work-done for an earlier delegation").
+- **Why it exists:** shows through the real CLI's exit code that a successor on a closed pane is delegated to without `--supersede`. The close itself drops what the old worker owed, so this does not on its own pin issue #1531's retirement; `orchestration/delegate/050` does.
 - **Does not assert:** what the orchestrator's pane shows for the refusal; the TUI opening the successor's pane itself (the test sends the `StartAgent` a TUI would send).
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `python3` stand-in roles).
 
@@ -8914,10 +8930,10 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux (unix-only — raw-mode shell observer).
 
 ##### orchestration/work-done/014 — An agent that takes the pane id of a worker that EXITED ON ITS OWN does not inherit that worker's delegation commission: its `work-done` is reported as unsolicited and the last commissioned report stays filed (issue #507).
-- **Layer:** fast integration (`tests/work_done_reporting.rs`: real `handle_delegate` + `handle_work_done` against daemon-owned PTYs, and the registry's own `spawn_agent` for the successor — the spawn the daemon's `StartAgent` makes; no `e2e` feature gate).
+- **Layer:** fast integration (`tests/work_done_reporting.rs`: real `handle_delegate` + `handle_work_done` against daemon-owned PTYs, and the registry's own `spawn_agent` for the successor; no `e2e` feature gate).
 - **Agent:** none (raw no-echo `cat` orchestrator observer; the first worker is a shell loop that exits on a trigger file, the successor is `cat`). Both delegation watches are off (`worker_response_timeout_minutes = 0`) and `roles = []` keeps `clear` unresolved, so each delegate reaches the live worker without a respawn.
 - **Asserts:** control first — a delegate answered by the first worker is filed at `.dot-agent-deck/work-done-coder.md` (sentinel `commissioned-report-body-5e2c`) and named once in the orchestrator's inbox. A second delegate's task is then posted to the first worker's inbox and the ledger owes that commission to that agent. The worker's process exits on its own (no `StopAgent`, no `begin_pane_close`), a different agent takes the same pane id and reports `work-done`: the orchestrator's inbox still names the filed report exactly once, receives the successor's report labelled unsolicited with its sentinel, and `work-done-coder.md` still holds the commissioned report (PRD #1666 S5). PRD #1666 part 3, round 5 (plan D10, §8, rewritten on purpose): a report that names no task is a note, and its label is now `This report names no task, so the deck marked no task complete`.
-- **Why it exists:** the natural-exit sweep deliberately leaves commissions standing, so the predecessor's was still owed (its TTL is 7 days) and the successor's first `work-done` spent it: credited as delegated work and filed over the role's report. Confirmed red on `main` at `c7ef92f9` (a second "has completed their task" pointer, `left: 2`), and red again with only the crediting-time retire disabled. The keep-what-is-queued half and a successor that was itself delegated to are unit-tested (`agent_pty::spawn_tests::commission_ledger_retires_what_only_a_previous_occupant_owed`, `commission_ledger_keeps_the_queued_commission_by_arm_id`, `commission_ledger_retires_a_predecessor_s_commission_beside_the_successor_s_own`); the same scenario through the real binary is `orchestration/work-done/015`.
+- **Why it exists:** the natural-exit sweep deliberately leaves commissions standing, so the predecessor's was still owed (its TTL is 7 days) and the successor's first `work-done` spent it: credited as delegated work and filed over the role's report. Confirmed red on `main` at `c7ef92f9` (a second "has completed their task" pointer, `left: 2`), and red again with only the crediting-time retire disabled. The keep-what-is-queued half and a successor that was itself delegated to are unit-tested (`agent_pty::spawn_tests::commission_ledger_retires_what_only_a_previous_occupant_owed`, `commission_ledger_keeps_the_queued_commission_by_arm_id`, `commission_ledger_retires_a_predecessor_s_commission_beside_the_successor_s_own`); the real-binary counterpart, which closes the pane first, is `orchestration/work-done/015`.
 - **Does not assert:** a successor that arrives through `pane restart` or a `clear = true` respawn (those retire on replacement, issue #590); the idle-worker and silent-worker watches, which the exit sweep already retires; a successor reporting while a delegate to the pane is still queued, which is credited to that queued commission by design.
 - **Platform coverage:** mac+linux (unix-only — raw-mode shell observer).
 
