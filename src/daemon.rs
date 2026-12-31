@@ -1341,6 +1341,10 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         ))
     };
 
+    // Issue #56: apply a resize again when a program in the pane wrote the
+    // old size back over it.
+    let resize_recheck_handle = tokio::spawn(crate::agent_pty::watch_resizes(pty_registry.clone()));
+
     // PRD #1790: bring back on its own what the restart interrupted, once the
     // journal, the inbox and both endpoints are up (a restore's confirmation
     // needs hook ingest). `None` for a daemon with no work journal.
@@ -1462,6 +1466,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     claude_interrupt_handle.abort();
     status_osc_handle.abort();
     input_held_handle.abort();
+    resize_recheck_handle.abort();
     opencode_mode_handle.abort();
     idle_instances_handle.abort();
     if let Some(h) = auto_restore_handle {

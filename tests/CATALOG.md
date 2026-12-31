@@ -7794,6 +7794,50 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Does not assert:** that focus is still recorded (a daemon unit test covers it, and a returning client retaking the agent on attach); a production client's detach path, which `resize/policy/002` drives through the real TUI.
 - **Platform coverage:** mac+linux.
 
+#### resize/recheck
+
+##### resize/recheck/001 — A resize overwritten with the old size is applied again.
+- **Layer:** Fast (`src/agent_pty.rs`, a `cat` pane; the overwrite is the test's own ioctl and the clock is passed in).
+- **Agent:** none.
+- **Asserts:** the first look applies nothing; a later one with the pane's input quiet sets the new size again, keeps the recorded size and counts one size change.
+- **Does not assert:** a real shell's read and write back at its prompt.
+- **Platform coverage:** mac+linux.
+
+##### resize/recheck/002 — A size of a program's own, or one set after the watch window, is left alone.
+- **Layer:** Fast (`src/agent_pty.rs`, `cat` panes).
+- **Agent:** none.
+- **Asserts:** a third size stays, and the old size set once the window has ended stays.
+- **Does not assert:** a program that sets the old size on purpose inside the window, which the deck overrides.
+- **Platform coverage:** mac+linux.
+
+##### resize/recheck/003 — One resize is applied again only a fixed number of times.
+- **Layer:** Fast (`src/agent_pty.rs`, a `cat` pane).
+- **Agent:** none.
+- **Asserts:** with the old size set after each application, the new size is applied twice and the old one then stays.
+- **Does not assert:** resizes that follow one another, each of which is watched afresh.
+- **Platform coverage:** mac+linux.
+
+##### resize/recheck/004 — Nothing is applied while the pane is being typed into or nudged.
+- **Layer:** Fast (`src/agent_pty.rs`, a `cat` pane).
+- **Agent:** none.
+- **Asserts:** nothing is applied while the writer is held, just after human input, or during a repaint nudge, and the new size is applied once these are over; the quiet time is longer than the delay before an Enter.
+- **Does not assert:** a fenced writer (a check of the input box), or a client whose Enter is delayed past the quiet time.
+- **Platform coverage:** mac+linux.
+
+##### resize/recheck/005 — The resize watcher applies an overwritten size without being asked.
+- **Layer:** Fast (`src/agent_pty.rs`, a `cat` pane).
+- **Agent:** none.
+- **Asserts:** with `watch_resizes` running, the new size comes back.
+- **Does not assert:** that the daemon starts it (`resize/recheck/006`).
+- **Platform coverage:** mac+linux.
+
+##### resize/recheck/006 — The running daemon applies a resize again when the pane sets the old size.
+- **Layer:** L2 (`tests/e2e_pty_size_policy.rs`, the real binary and a `/bin/sh` pane).
+- **Agent:** none.
+- **Asserts:** after a resize the shell runs `stty` with the old size, and a few seconds later, with nothing else typed, reports the new one.
+- **Does not assert:** bash's own write back at a prompt, which the `stty` stands in for.
+- **Platform coverage:** mac+linux.
+
 #### resize/render
 
 ##### resize/render/001 — Enlarging the outer terminal fills the new width across an embedded pane — no empty band on the right edge.
