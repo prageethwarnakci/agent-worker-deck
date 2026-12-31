@@ -2892,7 +2892,10 @@ fn main() -> ExitCode {
         },
         Some(Commands::Features {
             action: FeaturesAction::Status,
-        }) => run_features_status(&launch_project_dir()),
+        }) => {
+            let (launch_dir, project_dir) = launch_dirs();
+            run_features_status(&project_dir, &launch_dir)
+        }
         Some(Commands::Init { path }) => dot_agent_deck::init::run_init(&path),
         Some(Commands::Watch { interval, command }) => {
             dot_agent_deck::watch::run_watch(interval, &command)
@@ -3404,9 +3407,7 @@ fn main() -> ExitCode {
                     dot_agent_deck::hook::AGENT_EVENT_DETAIL_STDIN_TIMEOUT,
                 ) {
                     Ok(detail) => {
-                        cwd = detail.cwd.or(cwd);
-                        prompt = detail.prompt.or(prompt);
-                        tool_detail = detail.tool_detail.or(tool_detail);
+                        (cwd, prompt, tool_detail) = detail.over(cwd, prompt, tool_detail);
                     }
                     Err(reason) => {
                         eprintln!("Warning: {reason}; reporting the state without it.")
@@ -4062,7 +4063,7 @@ fn main() -> ExitCode {
 /// flags instead of silently finding none. With no config at or above the
 /// launch directory it returns that directory unchanged, which is the
 /// pre-#577 path exactly.
-fn launch_project_dir() -> std::path::PathBuf {
+fn launch_dirs() -> (std::path::PathBuf, std::path::PathBuf) {
     let start = std::env::current_dir().unwrap_or_else(|e| {
         // Not fatal: `.` preserves the pre-#577 fallback, and a deck that
         // cannot resolve its own cwd still starts with the flag OFF.
@@ -4071,7 +4072,8 @@ fn launch_project_dir() -> std::path::PathBuf {
         );
         std::path::PathBuf::from(".")
     });
-    dot_agent_deck::config::resolve_project_dir(&start)
+    let project_dir = dot_agent_deck::config::resolve_project_dir(&start);
+    (start, project_dir)
 }
 
 /// `features status`: the value this command line resolves, through the same
@@ -4079,10 +4081,10 @@ fn launch_project_dir() -> std::path::PathBuf {
 ///
 /// A running deck can differ on a file it cannot load: it keeps the value it
 /// loaded before, while this command has none and reports the default.
-fn run_features_status(project_dir: &std::path::Path) -> ExitCode {
+fn run_features_status(project_dir: &std::path::Path, launch_dir: &std::path::Path) -> ExitCode {
     use dot_agent_deck::config::{
         EXPERIMENTAL_ENV, FeaturesFileOutcome, describe_features_file, features_config_path,
-        features_file_is_foreign, load_features_file, resolve_features, skipped_features_config,
+        features_file_is_foreign, load_features_file, resolve_features,
     };
     use dot_agent_deck::project_config::CONFIG_FILE_NAME;
 
@@ -4099,10 +4101,10 @@ fn run_features_status(project_dir: &std::path::Path) -> ExitCode {
             ("ancestor walk from the current directory", "project file")
         }
     };
-    let skipped = if named.is_ok() || path.is_file() {
+    let skipped = if named.is_ok() {
         None
     } else {
-        skipped_features_config(project_dir)
+        dot_agent_deck::features::skipped_config(launch_dir, project_dir, &path)
     };
     let outcome = describe_features_file(&path);
     let resolved = resolve_features(load_features_file(&path, Default::default()));
@@ -4362,8 +4364,9 @@ async fn run_tui_session() -> ExitCode {
     // `tracing::info!` line, which surfaces only when file logging is enabled
     // (`DOT_AGENT_DECK_LOG`). Warnings about the config file are printed here,
     // before the alternate screen. The project directory is resolved HERE, at
-    // the entry point, and passed down (issue #577) — see `launch_project_dir`.
-    for warning in dot_agent_deck::features::init_and_watch(&launch_project_dir()) {
+    // the entry point, and passed down (issue #577) — see `launch_dirs`.
+    let (launch_dir, project_dir) = launch_dirs();
+    for warning in dot_agent_deck::features::init_and_watch(&project_dir, &launch_dir) {
         eprintln!("Warning: {warning}");
     }
 
@@ -6100,7 +6103,8 @@ async fn run_daemon_serve_cli(
     // spawn in `platform::detach` sets no `current_dir`, so the daemon
     // inherits the launching TUI's directory and the two agree on the file by
     // construction.
-    dot_agent_deck::features::init_and_watch(&launch_project_dir());
+    let (launch_dir, project_dir) = launch_dirs();
+    dot_agent_deck::features::init_and_watch(&project_dir, &launch_dir);
     dot_agent_deck::self_upgrade::replace_running::sweep_running();
     // PRD #1666 part 3 (Q35-13): the e2e editor-probe assumption is read once,
     // here, before any endpoint is served; a list it refuses is logged now

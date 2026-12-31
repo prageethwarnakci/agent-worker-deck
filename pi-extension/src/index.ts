@@ -89,16 +89,17 @@ const PIPE_GRACE_MS = 1000;
 /**
  * Run the deck CLI with `input` on its standard input, which Pi's `exec` cannot
  * write (it spawns with stdin ignored). The user's text and file paths are
- * passed this way rather than as arguments.
+ * passed this way rather than as arguments. `bin` is for tests.
  */
-function execWithInput(
+export function execWithInput(
 	argv: string[],
 	input: string,
 	signal: AbortSignal | undefined,
 	cwd: string | undefined,
+	bin: string = deckBin,
 ): Promise<{ code: number; stdout: string; stderr: string; killed: boolean }> {
 	return new Promise((resolve, reject) => {
-		const child = spawn(deckBin, argv, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+		const child = spawn(bin, argv, { cwd, stdio: ["pipe", "pipe", "pipe"] });
 		const stdout: Buffer[] = [];
 		const stderr: Buffer[] = [];
 		let killed = false;
@@ -117,6 +118,11 @@ function execWithInput(
 		};
 		const finish = (code: number | null) => {
 			cleanUp();
+			// A descendant of the CLI can still hold the pipes open, which
+			// would keep them, and Pi's event loop, alive.
+			child.stdin?.destroy();
+			child.stdout?.destroy();
+			child.stderr?.destroy();
 			resolve({
 				code: code ?? 1,
 				stdout: Buffer.concat(stdout).toString("utf8"),

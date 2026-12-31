@@ -10,15 +10,16 @@
 //! 1. `.mcp.json` is absent.
 //! 2. Windows jobs stay off: a job whose id contains `windows`, or whose
 //!    `runs-on` or `strategy` names Windows, carries the upstream-only gate. A
-//!    `runs-on` that a file does not settle (an expression over inputs,
-//!    variables, job outputs or `fromJSON`, or a matrix key whose matrix is an
-//!    expression) counts as possibly Windows.
+//!    `runs-on` that a file does not settle (an expression over `inputs`,
+//!    `vars`, `needs`, `env`, `github`, `secrets` or `fromJSON`, or a matrix key
+//!    whose matrix is an expression) counts as possibly Windows.
 //! 3. Desktop app jobs and release bundles stay off: a job whose id starts with
 //!    `desktop`, or which builds the bundle, carries the same gate. A build is
 //!    seen through `tauri build`, `tauri bundle`, `bundle:app`, `tauri-action`
-//!    and a `.sh` file named on a `run:` line, read relative to the repository
-//!    root. A script run from a step's other working directory, a script run by
-//!    another script and a composite action are not followed.
+//!    and a `.sh` file named on a `run:` line, read relative to the step's
+//!    `working-directory`, the job's default one or the repository root. A
+//!    script run after a `cd`, a script run by another script and a composite
+//!    action are not followed.
 //! 4. The other turned-off jobs keep their gate: `nix` and every job of the
 //!    docs site, stale and main-red workflows carry the upstream-only gate, and
 //!    `build-macos` stays off on pull requests.
@@ -36,7 +37,7 @@
 //! Upstream pointers that issue #24 still tracks (Homebrew tap, bootstrap
 //! script, download URLs in scripts and docs) are deliberately not checked.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -178,6 +179,12 @@ fn check_jobs(root: &Path, file: &str, doc: &Yaml, failures: &mut Vec<String>) {
             let remedy = if any_string(&job["strategy"], &names_windows) {
                 ", or, if the job also builds other systems, remove the Windows leg from its \
                  matrix instead"
+            } else if runner_cannot_be_read(job)
+                && !names_windows(id)
+                && !any_string(&job["runs-on"], &names_windows)
+            {
+                ". Its `runs-on` could not be read from the file, so it counts as possibly \
+                 Windows; a runner written out in the file also passes"
             } else {
                 ""
             };
@@ -204,8 +211,8 @@ fn is_windows_job(id: &str, job: &Yaml) -> bool {
 }
 
 /// A `runs-on` that a file does not settle, so it may reach Windows: an
-/// expression over inputs, variables, job outputs or `fromJSON`, or a matrix
-/// key whose matrix is itself an expression.
+/// expression over `inputs`, `vars`, `needs`, `env`, `github`, `secrets` or
+/// `fromJSON`, or a matrix key whose matrix is itself an expression.
 fn runner_cannot_be_read(job: &Yaml) -> bool {
     any_string(&job["runs-on"], &|s| {
         let s = s.to_ascii_lowercase();
@@ -243,16 +250,45 @@ fn is_desktop_job(root: &Path, id: &str, job: &Yaml) -> bool {
                     .is_some_and(|uses| uses.to_ascii_lowercase().contains("tauri-action"))
                     || step["run"].as_str().is_some_and(|run| {
                         run.lines().any(|line| {
-                            builds_desktop(line) || runs_desktop_build_script(root, line)
+                            builds_desktop(line)
+                                || runs_desktop_build_script(
+                                    root,
+                                    working_directory(job, step),
+                                    line,
+                                )
                         })
                     })
             })
         })
 }
 
+/// The directory a `run:` step starts in, where the file says: its own
+/// `working-directory`, else the job's default.
+fn working_directory<'a>(job: &'a Yaml, step: &'a Yaml) -> Option<&'a str> {
+    step["working-directory"]
+        .as_str()
+        .or_else(|| job["defaults"]["run"]["working-directory"].as_str())
+        .filter(|dir| !dir.contains("${{"))
+}
+
+/// `word` under `dir`, both relative to the repository root, or `None` where
+/// that is absolute or leads out of the checkout.
+fn path_in_checkout(dir: &str, word: &str) -> Option<PathBuf> {
+    let mut path = PathBuf::new();
+    for part in Path::new(dir).join(word).components() {
+        match part {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            Component::ParentDir if path.pop() => {}
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+
 /// Whether `line` runs a script of this checkout that itself builds the
 /// desktop bundle.
-fn runs_desktop_build_script(root: &Path, line: &str) -> bool {
+fn runs_desktop_build_script(root: &Path, dir: Option<&str>, line: &str) -> bool {
     if line.trim_start().starts_with('#') {
         return false;
     }
@@ -260,9 +296,21 @@ fn runs_desktop_build_script(root: &Path, line: &str) -> bool {
         .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
         .filter(|word| word.ends_with(".sh") && !word.contains("${{") && !word.starts_with('/'))
         .filter_map(|word| {
-            let word = word.strip_prefix("./").unwrap_or(word);
-            let word = word.trim_start_matches("../");
-            std::fs::read_to_string(root.join(word)).ok()
+            let path = match dir {
+                Some(dir) => path_in_checkout(dir, word),
+                // With no directory named, a leading `../` is taken to follow
+                // a `cd` into a subdirectory.
+                None => {
+                    let word = word.strip_prefix("./").unwrap_or(word);
+                    path_in_checkout("", word.trim_start_matches("../"))
+                }
+            }?;
+            let path = root.join(path);
+            // A FIFO named `*.sh` would block the read.
+            if !path.is_file() {
+                return None;
+            }
+            std::fs::read_to_string(path).ok()
         })
         .any(|script| script.lines().any(builds_desktop))
 }
@@ -285,8 +333,10 @@ fn any_string(node: &Yaml, pred: &dyn Fn(&str) -> bool) -> bool {
 ///
 /// A value is read the way GitHub reads it: a string that is not a `${{ }}`
 /// wrapper is itself the expression, so a YAML-quoted `false` is the constant
-/// false. A string literal inside the expression (`'false'`, or
-/// `${{ 'false' }}`) is a non-empty string and is true, so it is not off.
+/// false. A string literal written as that expression (`'false'`) is a
+/// non-empty string and is true, so it is not off. GitHub collapses a lone
+/// literal in a wrapper, `${{ 'false' }}`, to the plain `false` and so treats
+/// the job as off; this check reads it as on, which only asks for a gate.
 ///
 /// A term that is the constant `false`, bare, in parentheses or in `${{ }}`,
 /// turns the job off whatever `wanted` is.
@@ -376,7 +426,8 @@ fn check_release_repository(root: &Path, failures: &mut Vec<String>) {
         [slug] => failures.push(format!(
             "{SEAM} points the release repository at `{slug}`, not at `{OWN_SLUG}`: if this \
              repository was renamed, `OWN_SLUG` in xtask/linkage-check/src/fork_declined_items.rs \
-             is what changes"
+             is what changes; if an upstream sync restored upstream's slug, restore this \
+             repository's in {SEAM} (docs/develop/fork-sync-workflow.md)"
         )),
         _ => failures.push(format!(
             "{SEAM}: expected one `derive_repo_identity!(\"<owner>/<repo>\")` line, found {}, so \
@@ -546,6 +597,7 @@ mod tests {
             "    strategy:\n      matrix:\n        os: ${{ fromJSON(needs.plan.outputs.os) }}\n    runs-on: ${{ matrix.os }}\n",
         ] {
             assert_one_failure(&job("ci.yml", "portable", body), "Windows job");
+            assert_one_failure(&job("ci.yml", "portable", body), "could not be read");
             let body = format!("{}{body}", gated());
             assert_eq!(job("ci.yml", "portable", &body), Vec::<String>::new());
         }
@@ -588,6 +640,48 @@ mod tests {
             ("scripts/quiet.sh", "# tauri build\nls\n"),
         ]);
         assert!(quiet.is_empty(), "got {quiet:?}");
+        // The same step fails once the script builds, so it is read.
+        let loud = run_files(&[
+            (
+                ".github/workflows/ci.yml",
+                "jobs:\n  test:\n    steps:\n      - run: scripts/quiet.sh\n",
+            ),
+            ("scripts/quiet.sh", "tauri build\n"),
+        ]);
+        assert_one_failure(&loud, "desktop app job");
+    }
+
+    #[test]
+    fn a_script_is_looked_up_in_the_steps_working_directory() {
+        let built = "pnpm tauri build\n";
+        for body in [
+            "    steps:\n      - run: ./scripts/x.sh\n        working-directory: desktop\n",
+            "    defaults:\n      run:\n        working-directory: desktop\n    steps:\n      - run: scripts/x.sh\n",
+        ] {
+            let workflow = format!("jobs:\n  package:\n{body}");
+            let found = run_files(&[
+                (".github/workflows/ci.yml", &workflow),
+                ("desktop/scripts/x.sh", built),
+            ]);
+            assert_one_failure(&found, "desktop app job");
+            // The root's script of that name is not the one the step runs.
+            let other = run_files(&[
+                (".github/workflows/ci.yml", &workflow),
+                ("scripts/x.sh", built),
+            ]);
+            assert!(other.is_empty(), "got {other:?}");
+        }
+    }
+
+    #[test]
+    fn a_script_path_stays_inside_the_checkout() {
+        assert_eq!(
+            path_in_checkout("desktop", "../scripts/x.sh"),
+            Some(PathBuf::from("scripts/x.sh"))
+        );
+        assert_eq!(path_in_checkout("", "a/../../x.sh"), None);
+        assert_eq!(path_in_checkout("..", "x.sh"), None);
+        assert_eq!(path_in_checkout("/etc", "x.sh"), None);
     }
 
     fn run_files(files: &[(&str, &str)]) -> Vec<String> {
@@ -630,7 +724,8 @@ mod tests {
             assert_eq!(job("ci.yml", "portable", &body), Vec::<String>::new());
         }
         // A YAML-quoted false is the string `false`, which GitHub reads as the
-        // expression false. A string literal inside the expression is true.
+        // expression false. A string literal written as the expression is true.
+        // GitHub treats `${{ 'false' }}` as off; the check reads it as on.
         for quoted in ["'false'", "\"false\""] {
             let body = format!("    if: {quoted}\n    runs-on: windows-latest\n");
             assert_eq!(job("ci.yml", "portable", &body), Vec::<String>::new());
@@ -678,6 +773,8 @@ mod tests {
         assert!(seam(OWN_SLUG).is_empty());
         assert!(seam("PrageethWarnakCI/Agent-Worker-Deck").is_empty());
         assert_one_failure(&seam("vfarcic/dot-agent-deck"), "not at");
+        assert_one_failure(&seam("vfarcic/dot-agent-deck"), "was renamed");
+        assert_one_failure(&seam("vfarcic/dot-agent-deck"), "upstream sync");
         assert_one_failure(&seam("VFarcic/Dot-Agent-Deck"), "not at");
         assert_one_failure(&seam("someone-else/agent-worker-deck"), "not at");
         assert_one_failure(&seam("owner/agent-worker-deck"), "not at");

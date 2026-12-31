@@ -4020,6 +4020,24 @@ pub struct AgentEventStdinDetail {
     pub tool_detail: Option<String>,
 }
 
+impl AgentEventStdinDetail {
+    /// The directory, prompt and tool detail to report: each field of this
+    /// input, or the flag's value where the input's is missing or blank.
+    pub fn over(
+        self,
+        cwd: Option<String>,
+        prompt: Option<String>,
+        tool_detail: Option<String>,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let given = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
+        (
+            given(self.cwd).or(cwd),
+            given(self.prompt).or(prompt),
+            given(self.tool_detail).or(tool_detail),
+        )
+    }
+}
+
 /// Read one [`AgentEventStdinDetail`] from `input`, waiting at most `wait`.
 /// The error says why the input cannot be used and never quotes it.
 pub fn read_agent_event_detail<R>(
