@@ -3,7 +3,8 @@ source: tests/render_dashboard.rs
 expression: cards
 ---
 === exit-zero ===
-┌ 1 ClaudeCode · api-svc ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+│api-svc                                                                                                                                                                           │
 │Dir:  api-svc                                                                                                                                                                     │
 │not delivered: the command started in the agent's pane exited (code 0) before taking this message                                                                                 │
 │Prmt: move the stats into the border                                                                                                                                              │
@@ -12,7 +13,8 @@ expression: cards
 │                                                                                                                                                                                  │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Last: 0s  Tools: 14 ┘
 
-┌ 1 ClaudeCode · api-svc ───────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────── ● Error ┐
+│api-svc                                                   │
 │Dir:  api-svc                                             │
 │not delivered: the command started in the agent's pane    │
 │exited (code 0) before taking this message                │
@@ -22,7 +24,8 @@ expression: cards
 └───────────────────────────────────── Last: 0s  Tools: 14 ┘
 
 === exit-seven ===
-┌ 1 ClaudeCode · api-svc ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+│api-svc                                                                                                                                                                           │
 │Dir:  api-svc                                                                                                                                                                     │
 │not delivered: the command started in the agent's pane exited (code 7) before taking this message                                                                                 │
 │Prmt: move the stats into the border                                                                                                                                              │
@@ -31,7 +34,8 @@ expression: cards
 │                                                                                                                                                                                  │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Last: 0s  Tools: 14 ┘
 
-┌ 1 ClaudeCode · api-svc ───────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────── ● Error ┐
+│api-svc                                                   │
 │Dir:  api-svc                                             │
 │not delivered: the command started in the agent's pane    │
 │exited (code 7) before taking this message                │
@@ -41,7 +45,8 @@ expression: cards
 └───────────────────────────────────── Last: 0s  Tools: 14 ┘
 
 === wrapper-exit-twenty-three ===
-┌ 1 ClaudeCode · api-svc ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+│api-svc                                                                                                                                                                           │
 │Dir:  api-svc                                                                                                                                                                     │
 │not delivered: the command started in the agent's pane exited (code 23) before taking this message                                                                                │
 │Prmt: move the stats into the border                                                                                                                                              │
@@ -50,7 +55,8 @@ expression: cards
 │                                                                                                                                                                                  │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Last: 0s  Tools: 14 ┘
 
-┌ 1 ClaudeCode · api-svc ───────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────── ● Error ┐
+│api-svc                                                   │
 │Dir:  api-svc                                             │
 │not delivered: the command started in the agent's pane    │
 │exited (code 23) before taking this message               │
@@ -60,7 +66,8 @@ expression: cards
 └───────────────────────────────────── Last: 0s  Tools: 14 ┘
 
 === connection-ended ===
-┌ 1 ClaudeCode · api-svc ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+│api-svc                                                                                                                                                                           │
 │Dir:  api-svc                                                                                                                                                                     │
 │not delivered: the deck's connection to the agent's pane ended before it took this message; whether the agent is still running is unknown                                         │
 │Prmt: move the stats into the border                                                                                                                                              │
@@ -69,7 +76,8 @@ expression: cards
 │                                                                                                                                                                                  │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Last: 0s  Tools: 14 ┘
 
-┌ 1 ClaudeCode · api-svc ───────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────── ● Error ┐
+│api-svc                                                   │
 │Dir:  api-svc                                             │
 │not delivered: the deck's connection to the agent's pane  │
 │ended before it took this message; whether the agent is   │
@@ -79,7 +87,8 @@ expression: cards
 └───────────────────────────────────── Last: 0s  Tools: 14 ┘
 
 === replaced ===
-┌ 1 ClaudeCode · api-svc ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+│api-svc                                                                                                                                                                           │
 │Dir:  api-svc                                                                                                                                                                     │
 │not delivered: the agent's pane was replaced before it took this message; the message stays with the previous agent                                                               │
 │Prmt: move the stats into the border                                                                                                                                              │
@@ -88,7 +97,8 @@ expression: cards
 │                                                                                                                                                                                  │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Last: 0s  Tools: 14 ┘
 
-┌ 1 ClaudeCode · api-svc ───────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────── ● Error ┐
+│api-svc                                                   │
 │Dir:  api-svc                                             │
 │not delivered: the agent's pane was replaced before it    │
 │took this message; the message stays with the previous    │
@@ -98,7 +108,8 @@ expression: cards
 └───────────────────────────────────── Last: 0s  Tools: 14 ┘
 
 === closed ===
-┌ 1 ClaudeCode · api-svc ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+│api-svc                                                                                                                                                                           │
 │Dir:  api-svc                                                                                                                                                                     │
 │not delivered: the pane was closed before the agent took this message                                                                                                             │
 │Prmt: move the stats into the border                                                                                                                                              │
@@ -107,7 +118,8 @@ expression: cards
 │                                                                                                                                                                                  │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Last: 0s  Tools: 14 ┘
 
-┌ 1 ClaudeCode · api-svc ───────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────── ● Error ┐
+│api-svc                                                   │
 │Dir:  api-svc                                             │
 │not delivered: the pane was closed before the agent took  │
 │this message                                              │
@@ -117,7 +129,8 @@ expression: cards
 └───────────────────────────────────── Last: 0s  Tools: 14 ┘
 
 === unknown ===
-┌ 1 ClaudeCode · api-svc ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ● Error ┐
+│api-svc                                                                                                                                                                           │
 │Dir:  api-svc                                                                                                                                                                     │
 │not delivered: the agent's pane ended before it took this message                                                                                                                 │
 │Prmt: move the stats into the border                                                                                                                                              │
@@ -126,7 +139,8 @@ expression: cards
 │                                                                                                                                                                                  │
 └───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Last: 0s  Tools: 14 ┘
 
-┌ 1 ClaudeCode · api-svc ───────────────────────── ● Error ┐
+┌ 1 ClaudeCode ─────────────────────────────────── ● Error ┐
+│api-svc                                                   │
 │Dir:  api-svc                                             │
 │not delivered: the agent's pane ended before it took this │
 │message                                                   │

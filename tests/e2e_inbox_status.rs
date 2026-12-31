@@ -78,13 +78,7 @@ fn assert_orchestrator_attention(deck: &common::TuiDeck, reason: &str) {
 
 /// Issue #2387: a held card on screen says `held` beside its status.
 fn assert_card_marked(deck: &common::TuiDeck, name: &str) {
-    let held = |grid: &str| {
-        grid.lines().any(|line| {
-            line.trim_start().starts_with(['┌', '┏', '╭'])
-                && line.contains(name)
-                && line.contains(" held ")
-        })
-    };
+    let held = |grid: &str| common::card_title_has(grid, name, " held ");
     assert!(
         common::wait_until(WAIT, || held(&deck.snapshot_grid())),
         "{name}'s card must carry the held marker beside its status; grid:\n{}",

@@ -276,7 +276,9 @@ fn spawn_009_declared_orchestration_launcher_wraps_and_badges_codex() {
     assert!(embedded_failure("launcher-selected inner mode", &args, &pane_grid).is_none());
     deck.send_bytes(b"\x04");
     deck.wait_for_string("[New Agent n/Ctrl+N]");
-    let codex_badge = deck.wait_for_grid_string_within("Codex ·", Duration::from_secs(5));
+    let codex_badge = deck.wait_for_grid_predicate_within(Duration::from_secs(5), |grid| {
+        common::any_card_title_has(grid, " Codex ")
+    });
     let grid = deck.snapshot_grid();
 
     assert!(
@@ -355,7 +357,9 @@ fn spawn_012_real_script_launched_codex_badges_before_first_prompt() {
 
     deck.send_bytes(b"\x04");
     deck.wait_for_string("[New Agent n/Ctrl+N]");
-    let codex_badge = deck.wait_for_grid_string_within("Codex ·", Duration::from_secs(5));
+    let codex_badge = deck.wait_for_grid_predicate_within(Duration::from_secs(5), |grid| {
+        common::any_card_title_has(grid, " Codex ")
+    });
     let grid = deck.snapshot_grid();
     let real_launch =
         std::fs::read_to_string(&launch_record).expect("read bespoke real-Codex launch record");

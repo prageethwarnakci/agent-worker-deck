@@ -41,11 +41,12 @@
 //!     arrived LATER, in `f1e9f82`, which replaced the downcast (untestable —
 //!     it silently no-ops for every controller but the concrete production one)
 //!     and extended the same retry to `Action::Focus`.
-//!   - `live/003`: the live-surfaced card's TITLE shows the schedule's friendly
-//!     name, not the truncated spawn pane id. Was RED; closed by `b0bdc4b`,
-//!     which threads the task name onto the synthetic `SessionStart` as
-//!     `metadata["display_name"]` and onto `SessionState.display_name`.
-//!   - `live/004`: that friendly title SURVIVES the agent's real `SessionStart`
+//!   - `live/003`: the live-surfaced card's name row shows the schedule's
+//!     friendly name, not the truncated spawn pane id. Was RED; closed by
+//!     `b0bdc4b`, which threads the task name onto the synthetic
+//!     `SessionStart` as `metadata["display_name"]` and onto
+//!     `SessionState.display_name`.
+//!   - `live/004`: that friendly name SURVIVES the agent's real `SessionStart`
 //!     hook superseding the placeholder. Was RED; closed by `ccadbbc`, which
 //!     captures the retired session's `display_name` (keyed by the stable pane
 //!     id) and seeds the replacement session with it. Shipped green in v0.35.0.
@@ -230,9 +231,9 @@ fn live_002_focusing_scheduled_card_does_not_delete_it() {
 /// deliberately UNRELATED to the schedule name, then fire it via `RunNow`
 /// WITHOUT detaching. After confirming the daemon registered the spawned agent
 /// under its friendly name (precondition) and the card surfaced live (its Dir
-/// line shows `runbox`), assert the card's TITLE shows the friendly schedule
+/// line shows `runbox`), assert the card's name row shows the friendly schedule
 /// name `morning-digest` — matching what a disconnect/reconnect already renders
-/// — and is NOT the truncated pane-id form (`… · sched-morni…`). Pins title
+/// — and is NOT the truncated pane-id form (`sched-morni`). Pins name
 /// parity between the live path and a reconnect: green since `b0bdc4b` threads
 /// the task name onto the synthetic `SessionStart` as `metadata["display_name"]`.
 /// When written this was RED — the live-surfacing path titled the card from the
@@ -243,8 +244,8 @@ fn live_003_scheduled_card_title_shows_friendly_name() {
     let scratch = common::harness_tempdir().expect("scratch tempdir");
     // The working-dir basename (`runbox`) is deliberately UNRELATED to the
     // schedule name. That is the whole point: the friendly name `morning-digest`
-    // can then reach the rendered grid ONLY through the card TITLE — never via
-    // the Dir line's cwd basename (the trap `scheduler/live/001`'s
+    // can then reach the rendered grid ONLY through the card's name row —
+    // never via the Dir line's cwd basename (the trap `scheduler/live/001`'s
     // name==basename fixture sidesteps, letting a stray substring match pass).
     let work = scratch.path().join("runbox");
     std::fs::create_dir_all(&work).expect("create work dir");
@@ -294,26 +295,26 @@ fn live_003_scheduled_card_title_shows_friendly_name() {
     let grid = deck.snapshot_grid();
 
     // The pin (title parity with a reconnect, which reads the friendly name from
-    // the daemon registry's `display_name`): the live-surfaced card's TITLE shows
-    // the friendly schedule name. Because the cwd basename is `runbox` and the
-    // placeholder card renders no prompt, `morning-digest` can ONLY appear on
-    // the grid via the card header — so this is a title assertion, not a stray
-    // substring match.
+    // the daemon registry's `display_name`): the live-surfaced card's name row
+    // shows the friendly schedule name. Because the cwd basename is `runbox`
+    // and the placeholder card renders no prompt, `morning-digest` can ONLY
+    // appear on the grid via the card's name row — so this is a name
+    // assertion, not a stray substring match.
     assert!(
         grid.contains("morning-digest"),
-        "live-surfaced scheduled card TITLE must show the friendly name \
-         'morning-digest' (a disconnect/reconnect already titles it so).\nGrid:\n{grid}"
+        "live-surfaced scheduled card's name row must show the friendly name \
+         'morning-digest' (a disconnect/reconnect already shows it so).\nGrid:\n{grid}"
     );
 
     // ...and must NOT fall back to the truncated pane id (`sched-morning-digest-0`
     // → its 11-char `id_display` prefix `sched-morni`). This is the load-bearing
-    // pin: `sched-morni` reaches the grid ONLY through the broken title's
-    // pane-id `id_display`, so its presence means the header is showing the
+    // pin: `sched-morni` reaches the grid ONLY through the broken name row's
+    // pane-id `id_display`, so its presence means the name row is showing the
     // pane id instead of the schedule name.
     assert!(
         !grid.contains("sched-morni"),
-        "live-surfaced scheduled card TITLE must NOT show the truncated pane-id \
-         form ('… · sched-morni…') — it should show the schedule name.\nGrid:\n{grid}"
+        "live-surfaced scheduled card's name row must NOT show the truncated pane-id \
+         form ('sched-morni…') — it should show the schedule name.\nGrid:\n{grid}"
     );
 
     drop(scratch);
@@ -322,7 +323,7 @@ fn live_003_scheduled_card_title_shows_friendly_name() {
 /// Scenario: Launch the deck attached to a daemon with one enabled schedule
 /// `morning-digest` (working_dir basename `runbox`, deliberately unrelated),
 /// fire it via `RunNow`, and wait for the synthetic placeholder card to surface
-/// LIVE with the friendly title `morning-digest` (the "name shows briefly"
+/// LIVE with the friendly name `morning-digest` (the "name shows briefly"
 /// state). THEN — mirroring what a real hook-emitting agent (claude/opencode,
 /// the primary scheduler case) does — inject the agent's REAL `SessionStart`
 /// hook for that pane carrying BOTH the daemon-spawned pane id AND its
@@ -331,8 +332,8 @@ fn live_003_scheduled_card_title_shows_friendly_name() {
 /// metadata. That mismatched agent id supersedes the placeholder (it is retired
 /// and a fresh live card replaces it). After the supersession lands (the card
 /// turns from a "No agent" placeholder into a live ClaudeCode agent), assert the
-/// card TITLE STILL shows `morning-digest` and has NOT reverted to the
-/// session-id hash form. Pins the friendly title across supersession: green
+/// card's name row STILL shows `morning-digest` and has NOT reverted to the
+/// session-id hash form. Pins the friendly name across supersession: green
 /// since `ccadbbc` carries the retired placeholder's `display_name` onto the
 /// replacement session, and SHIPPED GREEN in v0.35.0. When written this was RED
 /// — the superseding session was created with display_name=None, so its title
@@ -345,8 +346,8 @@ fn live_004_real_hook_supersession_keeps_friendly_title() {
     let scratch = common::harness_tempdir().expect("scratch tempdir");
     // Same trap as `scheduler/live/003`: the working-dir basename (`runbox`) is
     // deliberately UNRELATED to the schedule name, so `morning-digest` can reach
-    // the rendered grid ONLY through the card TITLE — never via the Dir line's
-    // cwd basename.
+    // the rendered grid ONLY through the card's name row — never via the Dir
+    // line's cwd basename.
     let work = scratch.path().join("runbox");
     std::fs::create_dir_all(&work).expect("create work dir");
 
@@ -443,26 +444,27 @@ fn live_004_real_hook_supersession_keeps_friendly_title() {
     let grid = deck.snapshot_grid();
 
     // The pin (title parity with a reconnect, which reads the friendly name from
-    // the daemon registry's `display_name`): the superseding live card's TITLE
-    // STILL shows `morning-digest`. Because the cwd basename is `runbox`, the only
-    // way `morning-digest` reaches the grid is via the card header. If this fails,
-    // the retire path dropped the display_name again and the title reverted to
-    // the session-id hash — the pre-`ccadbbc` behaviour.
+    // the daemon registry's `display_name`): the superseding live card's name
+    // row STILL shows `morning-digest`. Because the cwd basename is `runbox`,
+    // the only way `morning-digest` reaches the grid is via the card's name
+    // row. If this fails, the retire path dropped the display_name again and
+    // the name row reverted to the session-id hash — the pre-`ccadbbc`
+    // behaviour.
     assert!(
         grid.contains("morning-digest"),
         "after a real SessionStart hook supersedes the synthetic placeholder, the \
-         card TITLE must STILL show the friendly name 'morning-digest' (a reconnect \
+         card's name row must STILL show the friendly name 'morning-digest' (a reconnect \
          keeps it), but it reverted to the session-id hash.\nGrid:\n{grid}"
     );
 
     // ...and must NOT fall back to the session-id hash form. `9f8e7d6c-5b` is the
     // session id's 11-char `id_display` prefix — it reaches the grid ONLY through
-    // the reverted `ClaudeCode · 9f8e7d6c-5b` title, so its presence is the
+    // the reverted `9f8e7d6c-5b` name row, so its presence is the
     // load-bearing pin that the friendly name was lost on supersession.
     assert!(
         !grid.contains("9f8e7d6c-5b"),
-        "after supersession the card TITLE must NOT revert to the session-id hash \
-         ('… · 9f8e7d6c-5b…') — it should keep the schedule name.\nGrid:\n{grid}"
+        "after supersession the card's name row must NOT revert to the session-id hash \
+         ('9f8e7d6c-5b') — it should keep the schedule name.\nGrid:\n{grid}"
     );
 
     drop(scratch);
@@ -571,8 +573,8 @@ fn client_of(daemon: &common::DaemonProc) -> TuiDeck {
 fn assert_role_titles(deck: &TuiDeck, label: &str, when: &str) {
     let (col, row) = deck.wait_for_in_grid(label);
     deck.click(col + 1, row);
-    for (card, role) in [("· Orchestrator ", "orchestrator"), ("· coder ", "coder")] {
-        let (col, row) = deck.wait_for_in_grid(card);
+    for (card, role) in [("Orchestrator", "orchestrator"), ("coder", "coder")] {
+        let (col, row) = common::wait_for_card(deck, card);
         deck.click(col, row);
         deck.wait_until_grid(
             &format!("{when}: the scheduled orchestration's {role} pane titled by role"),

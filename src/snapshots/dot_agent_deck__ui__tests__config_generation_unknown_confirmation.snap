@@ -3,17 +3,17 @@ source: src/ui.rs
 expression: dialog
 ---
  agent-worker-deck — 1 agent(s)
-┏ ▸ 1 · pane-config… ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● No agent ┓
+┏ ▸ 1 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● No agent ┓
+┃pane-config…                                                           ┃
 ┃Dir:  project-on-the-daemon                                            ┃
 ┃Launch an agent to get started                                         ┃
-┃                                                                       ┃
 ┃                                                                       ┃
 ┃                                                                       ┃       ┌ Generate .dot-agent-deck.toml ───────────────────────────┐
 ┃                                                                       ┃       │                                                          │
 ┃                                                                       ┃       │  Want to instruct your agent to check this               │
 ┃                                                                       ┃       │  project for .dot-agent-deck.toml and create it,         │
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Last: 0s  Tools: 0 ┛       │  or propose updates to it if it already exists?          │
-                                                                                │                                                          │
+┃                                                                       ┃       │  or propose updates to it if it already exists?          │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Last: 0s  Tools: 0 ┛       │                                                          │
                                                                                 │  > Yes    — create or update config for this project     │
                                                                                 │    No     — skip for now                                 │
                                                                                 │                                                          │

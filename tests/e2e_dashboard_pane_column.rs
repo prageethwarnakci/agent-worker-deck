@@ -43,7 +43,7 @@ fn dashboard_001_ctrl_l_cycles_default_narrow_hidden_for_the_whole_deck() {
         .launch_with_fixture("orch-deck");
     deck.wait_for_string("[Command Mode Ctrl+D]"); // live PTY, PaneInput mode
     deck.wait_for_string("SPLIT>");
-    deck.wait_for_string("\u{00b7} dashsh"); // the pane's sidebar card
+    common::wait_for_card(&deck, "dashsh"); // the pane's sidebar card
     deck.wait_for_string("agent(s)"); // the sidebar's title
     expect_edge(&deck, PANE, 66, "default Dashboard split (33/67)");
 
@@ -54,7 +54,7 @@ fn dashboard_001_ctrl_l_cycles_default_narrow_hidden_for_the_whole_deck() {
     deck.send_bytes(b"\x0c");
     let hidden = deck.wait_for_grid_predicate_within(Duration::from_secs(5), |grid| {
         role_pane_left_edge(grid, PANE) == Some(0)
-            && !grid.contains("\u{00b7} dashsh")
+            && !common::card_is_named(grid, "dashsh")
             && !grid.contains("agent(s)")
     });
     assert!(
@@ -95,7 +95,7 @@ fn dashboard_001_ctrl_l_cycles_default_narrow_hidden_for_the_whole_deck() {
     );
     let grid = deck.snapshot_grid();
     assert!(
-        !grid.contains("\u{00b7} orchestrator") && !grid.contains("\u{00b7} worker"),
+        !common::card_is_named(&grid, "Orchestrator") && !common::card_is_named(&grid, "worker"),
         "a hidden sidebar must draw no role cards\nGrid:\n{grid}"
     );
 
@@ -112,7 +112,7 @@ fn dashboard_001_ctrl_l_cycles_default_narrow_hidden_for_the_whole_deck() {
         68,
         "third Ctrl+l must restore the orchestration default (34/66)",
     );
-    deck.wait_for_string("\u{00b7} worker");
+    common::wait_for_card(&deck, "worker");
 
     deck.send_bytes(b"\x1b[Z"); // Shift+Tab -> Dashboard
     expect_edge(

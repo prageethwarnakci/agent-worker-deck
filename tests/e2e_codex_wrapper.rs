@@ -226,7 +226,9 @@ fn codex_wrap_001_synthetic_codex_reaches_dashboard() {
         deck.snapshot_grid()
     );
     assert!(
-        deck.wait_for_grid_string_within("Codex ·", Duration::from_secs(10)),
+        deck.wait_for_grid_predicate_within(Duration::from_secs(10), |grid| {
+            common::any_card_title_has(grid, " Codex ")
+        }),
         "the live dashboard card did not show the Codex identity:\n{}",
         deck.snapshot_grid()
     );

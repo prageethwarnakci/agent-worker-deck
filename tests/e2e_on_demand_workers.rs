@@ -21,8 +21,7 @@ fn has_role_card(grid: &str, name: &str) -> bool {
     } else {
         name
     };
-    let label = format!("· {name} ");
-    grid.lines().any(|line| line.contains(&label))
+    common::card_is_named(grid, name)
 }
 
 fn launch() -> TuiDeck {
@@ -389,8 +388,7 @@ fn on_demand_010_user_closes_an_idle_instance_from_its_tab() {
     );
     assert!(
         deck.wait_for_grid_predicate_within(TIMEOUT, |grid| {
-            grid.lines()
-                .any(|line| line.contains("· reviewer-1") && line.contains("Idle"))
+            common::card_title_has(grid, "reviewer-1", "Idle")
         }),
         "a forgotten reviewer-1 must be visibly Idle in its own card:\n{}",
         deck.snapshot_grid()
@@ -1722,11 +1720,10 @@ fn on_demand_020_reconnect_without_the_project_file_keeps_each_instance() {
     // Focus reviewer-2's pane by its card's number, as a user does with
     // the digit keys.
     let grid = reattached.snapshot_grid();
-    let number = grid
-        .lines()
-        .find(|line| has_role_card(line, "reviewer-2"))
-        .and_then(|line| {
-            line.split_whitespace()
+    let number = common::card_heading(&grid, "reviewer-2")
+        .and_then(|card| {
+            card.top
+                .split_whitespace()
                 .find_map(|word| word.parse::<u8>().ok().filter(|n| (1..=9).contains(n)))
         })
         .unwrap_or_else(|| panic!("reviewer-2's card has a number:\n{grid}"));

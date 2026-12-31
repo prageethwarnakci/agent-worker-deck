@@ -186,6 +186,12 @@ pub const STATUS_OBSERVING: Color = Color::Yellow;
 /// selection; PRD #155 Option A split them so the two are provably distinct.
 pub const FOCUSED: Color = Color::Cyan;
 
+/// A session card's name row (issue #13), the owner's choice of colour. It
+/// shares its hue family with [`STATUS_ERROR`]; the name has its own body row,
+/// while a status is the chip on the border. By the reference xterm palette in
+/// [`STATUS_WAITING`]'s table it is **4.00:1** on white and **5.25:1** on black.
+pub const ROLE_NAME: Color = Color::LightRed;
+
 /// The selected deck card's border (paired with `BorderType::Thick` and the
 /// `▸ ` title marker — see `ui::card_border_glyph`).
 ///

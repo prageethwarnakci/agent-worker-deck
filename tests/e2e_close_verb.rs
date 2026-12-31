@@ -1010,8 +1010,7 @@ fn close_confirm_014_ctrl_w_warns_that_a_worktree_holding_others_is_kept() {
     test.assert_gone(std::slice::from_ref(&caller));
     test.deck
         .wait_until_grid("the dispatched card is the selected one", |grid| {
-            grid.lines()
-                .any(|l| l.contains('\u{25b8}') && l.contains(card.as_str()))
+            common::card_title_has(grid, card.as_str(), "\u{25b8}")
         });
 
     test.deck.send_keys(b"\x17");
@@ -1070,8 +1069,7 @@ fn close_confirm_012_ctrl_w_keep_worktree_keeps_a_clean_dispatched_tree() {
     test.assert_gone(std::slice::from_ref(&caller));
     test.deck
         .wait_until_grid("the dispatched card is the selected one", |grid| {
-            grid.lines()
-                .any(|l| l.contains('\u{25b8}') && l.contains(card.as_str()))
+            common::card_title_has(grid, card.as_str(), "\u{25b8}")
         });
 
     test.deck.send_keys(b"\x17");

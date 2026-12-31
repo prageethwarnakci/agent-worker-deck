@@ -87,20 +87,21 @@ const MOD_KEY: &str = "Ctrl";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CardDensity {
-    Minimal,  // 3 rows: Dir only, used only when Compact cannot fit every card (issue #1568)
-    Compact,  // 5 rows: 1 prompt, 1 tool
-    Normal,   // 8 rows: 1 prompt, 3 tools
-    Spacious, // 10 rows: 3 prompts, 3 tools
+    Minimal,  // 3 rows: name and Dir, used only when Compact cannot fit every card (issue #1568)
+    Compact,  // 6 rows: 1 prompt, 1 tool
+    Normal,   // 9 rows: 1 prompt, 3 tools
+    Spacious, // 11 rows: 3 prompts, 3 tools
 }
 
 impl CardDensity {
     /// Card height in rows, derived from the exact lines `render_session_card`
     /// emits so reserved height never drifts from rendered content:
-    ///   Dir (1) + prompts + [Normal/Spacious: blank separator] + tools, plus 2
-    ///   rows for the top/bottom border.
+    ///   name (1) + Dir (1) + prompts + [Normal/Spacious: blank separator] +
+    ///   tools, plus 2 rows for the top/bottom border.
     ///
-    /// Resulting heights: Minimal 3, Compact 5, Normal 8, Spacious 10. Minimal
-    /// has no prompt or tool rows at all, so its one inner row is `Dir:`.
+    /// Resulting heights: Minimal 3, Compact 6, Normal 9, Spacious 11. Minimal
+    /// has no prompt or tool rows and no `Dir:` row of its own: its one inner
+    /// row is the name row, which carries `Dir:` after the name (issue #13).
     ///
     /// Height is a function of density ALONE — PRD #339 moved the `Last` /
     /// `Tools` counters onto the bottom border, deleting the card-width axis
@@ -114,7 +115,8 @@ impl CardDensity {
         let prompts = self.max_prompts() as u16;
         let tools = self.max_tools() as u16;
         let separator = u16::from(self.has_separator());
-        (1 + prompts + separator + tools) + 2 // +2 top/bottom border
+        let dir_row = u16::from(self != CardDensity::Minimal);
+        (1 + dir_row + prompts + separator + tools) + 2 // +2 top/bottom border
     }
 
     fn max_tools(self) -> usize {
@@ -192,13 +194,11 @@ fn grid_columns(width: u16) -> usize {
 /// matter how many cards it had to show — a 7-role orchestration could not fit
 /// seven cards at any density and silently painted five.
 ///
-/// 40 is measured against the rendered card, not guessed. A role card's title is
-/// `` ` <n> <AgentType> · <role> ` `` sharing the top border with the
-/// ` ● Thinking ` status badge, inside two border columns. At 40 that leaves ten
-/// columns of role name (`ClaudeCode · documente…`), the full-width `Dir:` row
-/// and the widest `` ` Last: 0s  Tools: 14 ` `` bottom-border rung; by 30 the
-/// role name has vanished entirely (`ClaudeCode ·…`), which would defeat the
-/// point of painting the card at all.
+/// 40 was measured against the rendered card when a role card's name shared the
+/// top border with the status badge. The name now has a row of its own (issue
+/// #13), 38 columns of it at 40, under a title of ` <n> <AgentType> ` and the
+/// ` ● Thinking ` badge; 40 also holds the full-width `Dir:` row and the widest
+/// `` ` Last: 0s  Tools: 14 ` `` bottom-border rung.
 ///
 /// It is a floor that only ever buys completeness: [`choose_grid_layout`] goes
 /// below `grid_columns`'s comfortable widths **only** when the narrower card is
@@ -32792,40 +32792,29 @@ fn render_session_card(
     // PRD #20 M5 / finding #9: the agent-type label carries its registry badge
     // colour so EVERY card exposes a coloured type badge (cross-agent: Claude /
     // OpenCode / Pi / Codex each get their registry colour). The rest of the
-    // title stays primary text. A friendly `display_name` now renders ALONGSIDE
-    // the badge (`<type> · <name>`) rather than replacing it — most real panes
-    // have a display name, so dropping the badge there hid the type in the
-    // common case. A non-live card additionally shows a trailing
-    // `history` / `view-only` marker.
+    // title stays primary text. A non-live card additionally shows a trailing
+    // `history` / `view-only` marker. Issue #13: the name is not in the title;
+    // it has the card's first body row.
     let badge_style = Style::default()
         .fg(crate::agent_registry::spec(&shown_agent_type).badge_color)
         .add_modifier(Modifier::BOLD);
-    // The marker is appended AFTER the `<type> · <id-or-name>` so the
-    // `<type> · …` shape callers match on (e.g. `Codex ·`, `Pi · orch-01`)
-    // stays intact — only a trailing view-only annotation is added.
-    let label_after_badge = display_name
-        .map(|name| format!(" · {name} "))
-        .unwrap_or_else(|| format!(" · {id_display} "));
     // Issue #12: a placeholder has no agent to name, so it has no badge.
-    // Without one the badge segment stays, empty: the narrow-card fitting
-    // below reads the segments by position.
-    let (badge, plain_badge, label_after_badge) = if show_badge && !is_placeholder {
+    // Without one the badge segment stays, empty.
+    let (badge, plain_badge) = if show_badge && !is_placeholder {
         let badge = agent_badge_text(&shown_agent_type, session.model().as_deref());
-        (badge, shown_agent_type.to_string(), label_after_badge)
+        (badge, shown_agent_type.to_string())
     } else {
-        let label = label_after_badge.trim_start().to_string();
-        (String::new(), String::new(), label)
+        (String::new(), String::new())
     };
     let title_segments: Vec<(String, Style)> = {
         let mut segs = vec![
             (format!(" {sel_prefix}{num_prefix}"), shortcut_style),
             (badge, badge_style),
-            (label_after_badge, title_bold),
         ];
-        // Issue #37: a dispatcher's label follows the name, ahead of the
-        // markers, so the markers are still what a narrow card cuts first.
-        if let Some(kind) = kind_label {
-            segs.push((format!("· {kind} "), title_bold));
+        // The space that parts the badge from the border. The markers bring
+        // their own.
+        if !segs[1].0.is_empty() && is_live && !is_orphaned {
+            segs.push((" ".to_string(), title_bold));
         }
         if !is_live {
             segs.push((liveness_marker.to_string(), text_dim()));
@@ -32848,18 +32837,6 @@ fn render_session_card(
         flash_dot(&session.status, tick)
     };
     let status_text = format!(" {} {} ", dot, status_label);
-    // PRD #1666 §2.8: the inbox line rides the status badge — `✉2 queued` /
-    // `✉ delivered` where the title keeps room, the pending count alone on a
-    // narrow card, and nothing where even that does not fit. Issue #2143: this
-    // is the line's place only while it leaves the title whole. Where it would
-    // cut the title and the card draws a `Dir:` row, the line moves to the right
-    // end of that row, and the badge keeps the status alone — decided below,
-    // once the card's rows are known.
-    let inbox = if is_placeholder {
-        None
-    } else {
-        session.card_inbox()
-    };
     // Issue #2387: the deck holds a message for this agent. Beside the status,
     // never instead of it: the status is what the agent is doing, this is
     // what the deck is doing. Read from the card's own inbox, placeholder or
@@ -32869,26 +32846,19 @@ fn render_session_card(
         .card_inbox()
         .and_then(|inbox| inbox.attention_words())
         .map(|_| format!("{} ", crate::inbox_display::ATTENTION_HELD));
-    let status_badge = format!("{status_text}{}", held_marker.as_deref().unwrap_or(""));
-    let chip_inbox = inbox
-        .as_ref()
-        .and_then(|inbox| card_inbox_badge(inbox, &status_badge, area.width as usize));
-    let status_width = unicode_width::UnicodeWidthStr::width(status_badge.as_str());
-    let badge_width = status_width
-        + chip_inbox
+    // Issue #13: the chip is the status and the held marker alone. The inbox
+    // line is on the name row, so the title keeps the width it has with an
+    // empty inbox.
+    let status_width = unicode_width::UnicodeWidthStr::width(status_text.as_str())
+        + held_marker
             .as_deref()
             .map(unicode_width::UnicodeWidthStr::width)
             .unwrap_or(0);
     // What is left of the card's width once the right-hand status badge and the
-    // two border cells are paid for — with the inbox line in the badge, as this
-    // is the budget the decisions below are first made against (issue #2143).
-    // Issue #357: this is a COLUMN budget — both terms it subtracts are cells on
-    // the same row — and `truncate_styled_segments` now spends it as one. The
-    // badge is measured with `UnicodeWidthStr` for that reason rather than by
-    // `char`; the two agree on every badge this renders today (ASCII labels, and
-    // `flash_dot`'s `●` is ambiguous-width, so one column), so measuring in
-    // columns left this budget as it was.
-    let max_title = (area.width as usize).saturating_sub(badge_width + 2);
+    // two border cells are paid for. Issue #357: this is a COLUMN budget — both
+    // terms it subtracts are cells on the same row — and
+    // `truncate_styled_segments` spends it as one.
+    let max_title = (area.width as usize).saturating_sub(status_width + 2);
     let width_of = |segments: &[(String, Style)]| -> usize {
         segments
             .iter()
@@ -32901,7 +32871,6 @@ fn render_session_card(
     if width_of(&title_segments) > max_title {
         title_segments[1].0 = plain_badge;
     }
-    let title_width = width_of(&title_segments);
     // Issue #2075: a question the agent is waiting on, and how long it has
     // waited — the desktop tile's badge, in the same words. It ends the title
     // where the whole title still fits beside it, and takes a row of its own
@@ -32970,15 +32939,18 @@ fn render_session_card(
         session.tool_count as usize,
     );
 
-    // The title row's two titles are added after the rows are planned below,
-    // since where the inbox line goes decides how wide the title may be
-    // (issue #2143). The inner area never depends on them: `Borders::ALL`
-    // takes the same cells with or without a title.
+    let title_spans = truncate_styled_segments(title_segments, max_title);
+    let mut chip = vec![Span::styled(status_text, status_style)];
+    if let Some(marker) = held_marker {
+        chip.push(Span::styled(marker, deck_attention_style()));
+    }
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_type(border_type)
         .border_style(border_style)
-        .title_alignment(ratatui::layout::Alignment::Left);
+        .title(Line::from(title_spans))
+        .title_alignment(ratatui::layout::Alignment::Left)
+        .title(Line::from(chip).alignment(ratatui::layout::Alignment::Right));
     if let Some(badge) = pr_badge {
         block = block.title_bottom(Line::from(badge).alignment(ratatui::layout::Alignment::Left));
     }
@@ -33165,6 +33137,12 @@ fn render_session_card(
     let plain = |(text, style): (String, Style)| {
         Line::from(Span::styled(truncate_with_ellipsis(&text, w), style))
     };
+    // Whether the first status row says something is wrong or waits for the
+    // user, which on a 3-row card the name is cut for and which outranks the
+    // inbox line (issue #13). Background work alone does not; appended to a
+    // warning, it counts toward the width the line must leave.
+    let folded_is_warning = !attention.is_empty() || (question_row && background.is_none());
+    let first_reason_width = attention.first().map(|(text, _)| drawn_width(text));
     let shares_row = density == CardDensity::Minimal && !attention.is_empty();
     // The rows the wrapped notice may take: what the card has left after its
     // tools and every other status row, between one and
@@ -33175,7 +33153,9 @@ fn render_session_card(
     let other_rows = attention.len().saturating_sub(wraps.max(1))
         + usize::from(background.is_some() && !shares_row)
         + usize::from(question_row);
-    let notice_rows = ((inner.height as usize).saturating_sub(density.max_tools() + other_rows)
+    // One row is the name's (issue #13).
+    let notice_rows = ((inner.height as usize)
+        .saturating_sub(1 + density.max_tools() + other_rows)
         / wraps.max(1))
     .clamp(1, CARD_AGENT_NOTICE_ROWS);
     let wrapped = |index: usize, (text, style): (String, Style)| -> Vec<Line<'static>> {
@@ -33215,69 +33195,121 @@ fn render_session_card(
 
     let tool_lines = recent_tool_lines(session, density.max_tools());
 
+    // Issue #13: the name row is always the first body row, so everything else
+    // is fitted into one row less.
     let plan = fit_card_rows(
-        inner.height as usize,
+        (inner.height as usize).saturating_sub(1),
         status_lines.len(),
         prompts.len(),
         density.has_separator(),
         tool_lines.len(),
     );
 
-    // Issue #2143: where the inbox line goes. It stays in the badge, as it
-    // always has, while the whole title fits beside it. Where it would cut the
-    // title, it moves to the right end of the `Dir:` row, which costs no row
-    // since the card draws that row anyway, and the badge keeps the status
-    // alone, so the title is as wide as it would be with no inbox line.
-    //
-    // The line never disappears for this: where the card draws no `Dir:` row (a
-    // status row took its place, or the card is too short), or the row has no
-    // room for even the pending count beside its label and a character of the
-    // directory, the line stays in the badge and cuts the title as before.
-    //
-    // The decision comes last on purpose. It moves a string and widens the
-    // title, and it moves no row: the status rows and the `Dir:` row were all
-    // settled above with the line in the badge, so the
-    // placement cannot feed back into them.
-    let dir_inbox = if plan.dir && chip_inbox.is_some() && title_width > max_title {
-        inbox
-            .as_ref()
-            .and_then(|inbox| card_dir_row_inbox(inbox, w, cwd_display.as_ref()))
+    // The name is producer-controlled, and it shares its row with the inbox
+    // line. A display name with nothing to draw counts as no name.
+    let tidied = |text: &str| collapse_blanks(&text_beside_inbox_line(text));
+    let name = display_name
+        .map(|name| tidied(name))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| tidied(&id_display));
+    // A 3-row card has one inner row: name, inbox line, then `Dir:`, dropped
+    // right to left. A status row takes `Dir:`'s place (issue #1568).
+    let fold_dir = area.height == 3;
+    let folded_status = if fold_dir && !status_lines.is_empty() {
+        Some(status_lines.remove(0))
     } else {
         None
     };
-    let (chip_inbox, title_budget) = if dir_inbox.is_some() {
-        (None, (area.width as usize).saturating_sub(status_width + 2))
+    // A folded status row that is a warning: the name is cut to leave it room,
+    // and it outranks the inbox line. Background work alone is not one;
+    // appended to a reason, it is part of the row the line must fit beside.
+    let warning = folded_status
+        .as_ref()
+        .filter(|_| folded_is_warning)
+        .map(|status| {
+            let whole: usize = status
+                .spans
+                .iter()
+                .map(|span| drawn_width(&span.content))
+                .sum();
+            // The background count appended to a reason is not part of the
+            // warning, so only the reason and the `…` after it are kept room.
+            let reason =
+                first_reason_width.map_or(whole, |width| width + usize::from(whole > width));
+            FoldedWarning {
+                whole,
+                readable: reason.min(CARD_WARNING_READABLE),
+            }
+        });
+    let inbox = if is_placeholder {
+        None
     } else {
-        (chip_inbox, max_title)
+        session.card_inbox()
     };
+    let (name, label, inbox_line) = fit_name_row(&name, kind_label, inbox.as_ref(), warning, w);
+    let mut used = drawn_width(&name) + drawn_width(&label);
 
-    if let Some(kind) = kind_label {
-        let name = display_name.map_or(id_display.as_str(), String::as_str);
-        fit_dispatcher_title(&mut title_segments, name, kind, title_budget);
-    } else if let Some(name) = display_name {
-        fit_lettered_title(&mut title_segments, name, title_budget);
+    let mut name_spans: Vec<Span<'_>> = vec![
+        Span::styled(name, Style::default().fg(palette::ROLE_NAME)),
+        Span::styled(label, text_primary()),
+    ];
+    if let Some(line) = inbox_line {
+        if used > 0 {
+            name_spans.push(Span::raw(CARD_NAME_ROW_GAP));
+            used += CARD_NAME_ROW_GAP.len();
+        }
+        used += drawn_width(&line);
+        // Bold, which nothing else on the row is.
+        name_spans.push(Span::styled(
+            line,
+            text_primary().add_modifier(Modifier::BOLD),
+        ));
     }
-
-    let title_spans = truncate_styled_segments(title_segments, title_budget);
-    block = block.title(Line::from(title_spans)).title({
-        let mut badge = vec![Span::styled(status_text, status_style)];
-        if let Some(marker) = held_marker {
-            badge.push(Span::styled(marker, deck_attention_style()));
+    if fold_dir {
+        let remaining = w.saturating_sub(used);
+        match folded_status {
+            None => {
+                const FOLD_LABEL: &str = "  Dir: ";
+                if remaining > FOLD_LABEL.len() {
+                    name_spans.push(Span::styled(FOLD_LABEL, text_primary()));
+                    name_spans.extend(truncate_styled_segments(
+                        vec![(
+                            text_beside_inbox_line(cwd_display.as_ref()),
+                            Style::default(),
+                        )],
+                        remaining - FOLD_LABEL.len(),
+                    ));
+                }
+            }
+            Some(status) => {
+                if remaining > CARD_NAME_ROW_GAP.len() {
+                    name_spans.push(Span::raw(CARD_NAME_ROW_GAP));
+                    let segments = status
+                        .spans
+                        .into_iter()
+                        .map(|span| (span.content.into_owned(), span.style))
+                        .collect();
+                    name_spans.extend(truncate_styled_segments(
+                        segments,
+                        remaining - CARD_NAME_ROW_GAP.len(),
+                    ));
+                }
+            }
         }
-        if let Some(inbox) = chip_inbox {
-            badge.push(Span::styled(inbox, text_primary()));
-        }
-        Line::from(badge).alignment(ratatui::layout::Alignment::Right)
-    });
+    }
     frame.render_widget(block, area);
 
-    let mut lines: Vec<Line<'_>> = Vec::new();
-    if plan.dir {
+    let mut lines: Vec<Line<'_>> = vec![Line::from(name_spans)];
+    if plan.dir && !fold_dir {
         // PRD #339: with the counters on the border, `Dir:` gets the whole
-        // inner width at every card width — one un-branched form, always
-        // ellipsized (the old narrow branch bare-clipped the path with no
-        // `…`) — less the inbox line when it has moved here (issue #2143).
-        lines.push(card_dir_line(cwd_display.as_ref(), w, dir_inbox.as_deref()));
+        // inner width at every card width, ellipsized.
+        lines.push(Line::from(vec![
+            Span::styled(CARD_DIR_LABEL, text_primary()),
+            Span::raw(truncate_with_ellipsis(
+                cwd_display.as_ref(),
+                w.saturating_sub(CARD_DIR_LABEL.len()),
+            )),
+        ]));
     }
     lines.extend(status_lines);
     let skip_prompts = prompts.len() - plan.prompts;
@@ -33304,148 +33336,148 @@ fn render_session_card(
     frame.render_widget(content, inner);
 }
 
-/// Issue #15: keep the letter of a lettered orchestrator title, which tells
-/// orchestrators apart, on a card too narrow for the whole of it. `segments`
-/// are the card's title: the number, the agent type, ` · <name> ` and any
-/// markers. The title gives up the word, then the agent type, then everything
-/// but the letter.
-fn fit_lettered_title(segments: &mut [(String, Style)], name: &str, budget: usize) {
-    use crate::orchestrator_names::{fit_lettered, letter_mark};
-    let width = unicode_width::UnicodeWidthStr::width;
-    let used: usize = segments.iter().map(|(text, _)| width(text.as_str())).sum();
-    let Some(letter) = letter_mark(name).filter(|_| used > budget) else {
-        return;
-    };
-    // A marker after the name is cut with a `…`, which takes one column.
-    let room = budget.saturating_sub(usize::from(segments.len() > 3));
-    let [(lead, _), (agent, _), (label, _), ..] = segments else {
-        return;
-    };
-    let spaced = |text: String, before: usize| {
-        if before + width(text.as_str()) < room {
-            format!("{text} ")
-        } else {
-            text
-        }
-    };
-    let lead_width = width(lead.as_str());
-    // With no badge the name follows the card number directly (issue #12).
-    let separator = if agent.is_empty() { "· " } else { " · " };
-    let typed = lead_width + width(agent.as_str()) + width(separator);
-    if let Some(short) = fit_lettered(name, room.saturating_sub(typed)) {
-        *label = format!("{separator}{}", spaced(short, typed));
-        return;
-    }
-    agent.clear();
-    if let Some(short) = fit_lettered(name, room.saturating_sub(lead_width)) {
-        *label = spaced(short, lead_width);
-        return;
-    }
-    if lead_width + width(letter) > room {
-        *lead = if width(letter) < room { " " } else { "" }.to_string();
-    }
-    *label = letter.to_string();
-}
-
-/// Issue #37: the columns of a dispatcher card's name that its title keeps
+/// Issue #37: the columns of a dispatcher card's name that its row keeps
 /// before it gives up the word `Dispatcher`: the first three, and the `…` that
 /// says the rest was cut. A name that is no wider than this stays whole.
 const DISPATCHER_NAME_FLOOR: usize = 4;
 
-/// Issue #37: keep what a dispatcher card's title is for on a card too narrow
-/// for the whole of it. `segments` are the card's title, which this rewrites
-/// in place: the number and selection mark, the agent type, ` · <name> `,
-/// `· <kind> ` and then any markers; `name` and `kind` (`Dispatcher`, or
-/// `Dispatcher(B)`) are what the third and fourth hold.
-///
-/// The title gives up, in this order: the agent type; the end of the name,
-/// down to [`DISPATCHER_NAME_FLOOR`] columns; the end of the word, which keeps
-/// the letter (`Dispatc…(B)`); the word; the space between the name and the
-/// letter; and the number and selection mark. The name is never dropped, and
-/// the letter, which tells dispatchers apart, is the last thing lost after it.
-/// The markers go before any of this: they are cut with a `…`, which takes one
-/// column of the room the rest is fitted in.
-fn fit_dispatcher_title(segments: &mut [(String, Style)], name: &str, kind: &str, budget: usize) {
-    use crate::orchestrator_names::fit_word;
-    let width = unicode_width::UnicodeWidthStr::width;
-    let used: usize = segments.iter().map(|(text, _)| width(text.as_str())).sum();
-    if used <= budget {
-        return;
-    }
-    let room = budget.saturating_sub(usize::from(segments.len() > 4));
-    let [(lead, _), (agent, _), (label, _), (tag, _), ..] = segments else {
-        return;
-    };
-    let (word, mark) = kind.split_at(kind.find('(').unwrap_or(kind.len()));
-    // The space that ends a segment is kept only where it fits.
-    let spaced = |text: String, before: usize| {
-        if before + width(text.as_str()) < room {
-            format!("{text} ")
-        } else {
-            text
-        }
-    };
-    let lead_width = width(lead.as_str());
-    let whole = format!("· {kind}");
+/// The longest start of `text` that `columns` hold, ending in `…` when cut.
+fn cut_to_columns(text: &str, columns: usize) -> String {
+    truncate_styled_segments(vec![(text.to_string(), Style::default())], columns)
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
 
-    // The title as it is, bar the space at its end.
-    let before = lead_width + width(agent.as_str()) + width(label.as_str());
-    if before + width(whole.as_str()) <= room {
-        *tag = spaced(whole, before);
-        return;
+/// Issue #13: the columns of a card's name that deck text on the name row does
+/// not cut into, the length of `orchestrator`. A name no wider than this stays
+/// whole beside it.
+const CARD_NAME_FLOOR: usize = 12;
+
+/// The columns of a 3-row card's warning that the name is cut to leave, where
+/// the warning is at least that long.
+const CARD_WARNING_READABLE: usize = 16;
+
+/// What stands between a dispatcher's name and its label.
+const DISPATCHER_SEPARATOR: &str = " · ";
+
+/// The warning that shares a 3-row card's name row, in drawn columns.
+#[derive(Debug, Clone, Copy)]
+struct FoldedWarning {
+    /// The whole status row, as it would be drawn alone.
+    whole: usize,
+    /// The part of it that the name is cut to leave room for.
+    readable: usize,
+}
+
+/// Issue #13: what a card's name row of `columns` holds before `Dir:` or a
+/// status: the name, a dispatcher's label (empty for every other card) and the
+/// inbox line.
+///
+/// The name is cut, down to [`CARD_NAME_FLOOR`] columns, to make room for the
+/// full inbox line (`✉2 queued`, `✉ delivered`), and failing that for the
+/// pending count alone (`✉2`). A dispatcher's label stays whole beside the line
+/// where both fit; otherwise it gives way as [`card_name_text`] says, keeping
+/// its letter. A `warning` outranks the line, which is then drawn where the
+/// whole status row, with any background text appended to the warning, still
+/// fits after it, and the name is cut to leave the warning
+/// its readable part. With no deck text to make room for, or too narrow a row
+/// for any beside a name at the floor, the name row is [`card_name_text`]'s
+/// over the whole width.
+fn fit_name_row(
+    name: &str,
+    kind: Option<&str>,
+    inbox: Option<&crate::inbox_display::CardInbox>,
+    warning: Option<FoldedWarning>,
+    columns: usize,
+) -> (String, String, Option<String>) {
+    let floor = drawn_width(&card_name_text(name, None, CARD_NAME_FLOOR, CARD_NAME_FLOOR).0);
+    let gap = if floor == 0 {
+        0
+    } else {
+        CARD_NAME_ROW_GAP.len()
+    };
+    let (labelled, lettered) = kind.map_or((floor, floor), |kind| {
+        let mark = &kind[kind.find('(').unwrap_or(kind.len())..];
+        (
+            floor + drawn_width(DISPATCHER_SEPARATOR) + drawn_width(kind),
+            floor + drawn_width(mark),
+        )
+    });
+    let after = warning.map_or(0, |warning| gap + warning.whole);
+    let fits = |beside: usize, text: &String| beside + gap + drawn_width(text) + after <= columns;
+    let full = inbox.and_then(|inbox| inbox.full_text());
+    let short = inbox.and_then(|inbox| inbox.short_text());
+    let line = [full.clone(), short.clone()]
+        .into_iter()
+        .flatten()
+        .find(|text| fits(labelled, text))
+        .or_else(|| short.or(full).filter(|text| fits(lettered, text)));
+    // The columns left to the name and label, where deck text takes some.
+    let left = match (&line, warning) {
+        (Some(line), _) => Some(columns - gap - drawn_width(line) - after),
+        (None, Some(warning)) if columns > lettered + gap => {
+            Some(columns.saturating_sub(gap + warning.readable).max(lettered))
+        }
+        _ => None,
+    };
+    let (name, label) = match left {
+        Some(left) => card_name_text(name, kind, left, CARD_NAME_FLOOR),
+        None => card_name_text(name, kind, columns, DISPATCHER_NAME_FLOOR),
+    };
+    (name, label, line)
+}
+
+/// What a card's name row of `columns` opens with: the name, and a
+/// dispatcher's label after it (`kind`, `Dispatcher` or `Dispatcher(B)`), the
+/// label empty for every other card.
+///
+/// A lettered orchestrator name too wide for the row is cut inside the word so
+/// that the letter stays (issue #15). A dispatcher's row gives up, in this
+/// order: the end of the name, down to `name_floor` columns; the end of the
+/// word, which keeps the letter (`Dispatc…(B)`); the word; and the space
+/// between the name and the letter (issue #37). `name_floor` is
+/// [`DISPATCHER_NAME_FLOOR`], or [`CARD_NAME_FLOOR`] where [`fit_name_row`]
+/// makes room for deck text.
+fn card_name_text(
+    name: &str,
+    kind: Option<&str>,
+    columns: usize,
+    name_floor: usize,
+) -> (String, String) {
+    use crate::orchestrator_names::{fit_lettered, fit_word, letter_mark};
+    let Some(kind) = kind else {
+        let fitted = match letter_mark(name) {
+            Some(letter) if drawn_width(name) > columns && letter.len() <= columns => {
+                fit_lettered(name, columns).unwrap_or_else(|| letter.to_string())
+            }
+            _ => cut_to_columns(name, columns),
+        };
+        return (fitted, String::new());
+    };
+    let whole = format!("{DISPATCHER_SEPARATOR}{kind}");
+    let room = columns.saturating_sub(drawn_width(&whole));
+    let floor = cut_to_columns(name, name_floor);
+    let floor_width = drawn_width(&floor);
+    if room >= floor_width {
+        return (cut_to_columns(name, room), whole);
     }
-    // The agent type goes first.
-    agent.clear();
-    let before = lead_width + width(name) + 1;
-    if before + width(whole.as_str()) <= room {
-        *label = format!("{name} ");
-        *tag = spaced(whole, before);
-        return;
+    let (word, mark) = kind.split_at(kind.find('(').unwrap_or(kind.len()));
+    let room = columns.saturating_sub(floor_width + drawn_width(DISPATCHER_SEPARATOR));
+    if let Some(short) = fit_word(word, mark, room) {
+        return (floor, format!("{DISPATCHER_SEPARATOR}{short}"));
     }
-    // Then the end of the name, as far as its floor.
-    let floor = truncate_with_ellipsis(name, DISPATCHER_NAME_FLOOR);
-    let floor_width = width(floor.as_str());
-    let available = room.saturating_sub(lead_width + 1 + width(whole.as_str()));
-    if available >= floor_width {
-        let short = truncate_with_ellipsis(name, available);
-        let before = lead_width + width(short.as_str()) + 1;
-        *label = format!("{short} ");
-        *tag = spaced(whole, before);
-        return;
-    }
-    // Then the end of the word, which keeps the letter.
-    let before = lead_width + floor_width + 1;
-    *label = format!("{floor} ");
-    if let Some(short) = fit_word(word, mark, room.saturating_sub(before + 2)) {
-        *tag = spaced(format!("· {short}"), before);
-        return;
-    }
-    // Then the word itself, so that the letter stands beside the name. The
-    // space between them gives way before the number and selection mark do,
-    // and each of those leads is tried with the space first.
-    let leads = [lead.clone(), " ".to_string(), String::new()];
     if !mark.is_empty() {
-        for kept in &leads {
-            for gap in [1, 0] {
-                let before = width(kept.as_str()) + floor_width + gap;
-                if before + width(mark) <= room {
-                    *lead = kept.clone();
-                    *label = format!("{floor}{}", " ".repeat(gap));
-                    *tag = spaced(mark.to_string(), before);
-                    return;
-                }
+        for gap in [" ", ""] {
+            if floor_width + gap.len() + mark.len() <= columns {
+                return (floor, format!("{gap}{mark}"));
             }
         }
     }
-    // Nothing is left of the label but the name, as wide as the card lets it.
-    let kept = leads
-        .into_iter()
-        .find(|kept| width(kept.as_str()) + floor_width <= room)
-        .unwrap_or_default();
-    let before = width(kept.as_str());
-    *lead = kept;
-    *label = spaced(floor, before);
-    tag.clear();
+    (
+        cut_to_columns(name, floor_width.min(columns)),
+        String::new(),
+    )
 }
 
 /// PRD #2050: the most rows a card gives the daemon's agent notice, which
@@ -33466,139 +33498,74 @@ fn card_wrapped_rows(text: &str, width: usize, max_rows: usize) -> Vec<String> {
     rows
 }
 
-/// Title columns a card keeps before its inbox line gives up its words for
-/// the bare count ([`card_inbox_badge`]).
-const CARD_TITLE_MIN_FOR_INBOX_WORDS: usize = 16;
-
-/// PRD #1666 §2.8: the inbox text a card of `width` columns appends to its
-/// status badge, trailing space included — the full line where the title keeps
-/// [`CARD_TITLE_MIN_FOR_INBOX_WORDS`] columns, the pending count alone where
-/// only that fits, else nothing.
-fn card_inbox_badge(
-    inbox: &crate::inbox_display::CardInbox,
-    status_text: &str,
-    width: usize,
-) -> Option<String> {
-    let status = unicode_width::UnicodeWidthStr::width(status_text);
-    let fits = |text: &str, title: usize| {
-        status + unicode_width::UnicodeWidthStr::width(text) + 2 + title <= width
-    };
-    if let Some(full) = inbox.full_text().map(|text| format!("{text} "))
-        && fits(&full, CARD_TITLE_MIN_FOR_INBOX_WORDS)
-    {
-        return Some(full);
-    }
-    inbox
-        .short_text()
-        .map(|text| format!("{text} "))
-        .filter(|short| fits(short, 0))
-}
-
-/// Issue #2143: the label a card's `Dir:` row opens with, and its columns.
+/// The label a card's `Dir:` row opens with.
 const CARD_DIR_LABEL: &str = "Dir:  ";
-const CARD_DIR_LABEL_WIDTH: usize = 6;
 
-/// Issue #2143: the columns kept clear between the directory and the inbox
-/// line on the `Dir:` row.
-const CARD_DIR_INBOX_GAP: usize = 1;
+/// The gap between the parts of a card's name row.
+const CARD_NAME_ROW_GAP: &str = "  ";
 
-/// Issue #2143: `cwd` as a `Dir:` row draws it beside the inbox line. The
-/// directory's name is the producer's: a hook event names it, or a clone's own
-/// subdirectory does. Beside the line it must not be able to pass for it, nor
-/// to bend the row around it, so control and bidi characters are dropped
+/// Issue #2143: producer-controlled text as a card draws it on a row beside the
+/// inbox line. A card's name comes from a pane rename, a config or a hook
+/// producer, and a directory's from a hook event or a clone's own
+/// subdirectory. Beside the line neither may pass for it, nor bend the row
+/// around it, so control and bidi characters are dropped
 /// ([`crate::untrusted_text::strip_control_and_bidi`]) and the envelope glyph
 /// the line opens with, [`crate::inbox_display::GLYPH`], is shown as `?`. The
 /// glyph is one column either way, so no width moves.
-fn dir_text_beside_inbox_line(cwd: &str) -> String {
-    crate::untrusted_text::strip_control_and_bidi(cwd, false)
+fn text_beside_inbox_line(text: &str) -> String {
+    crate::untrusted_text::strip_control_and_bidi(text, false)
         .replace(crate::inbox_display::GLYPH, "?")
 }
 
-/// Issue #2143: the inbox text a card's `Dir:` row of `inner_width` columns can
-/// carry at its right edge beside the directory `cwd`, trailing space included:
-/// the full line, else the pending count alone, else `None`, which leaves the
-/// line in the status badge ([`card_inbox_badge`]).
-///
-/// The line has priority over the directory, which is cut to make room. What
-/// must fit is the `Dir:  ` label, a [`CARD_DIR_INBOX_GAP`], the line and the
-/// least of the directory: its first visible character and the `…` that says
-/// the rest was cut, or the whole of it when that is shorter.
-fn card_dir_row_inbox(
-    inbox: &crate::inbox_display::CardInbox,
-    inner_width: usize,
-    cwd: &str,
-) -> Option<String> {
-    let cwd = dir_text_beside_inbox_line(cwd);
-    let span = Span::raw(cwd.as_str());
-    let first = drawn_clusters(&span)
-        .map(|(_, width)| width)
-        .find(|width| *width > 0)
-        .unwrap_or(0);
-    let kept = drawn_width(&cwd).min(first.saturating_add(1));
-    let fits = |text: &str| {
-        CARD_DIR_LABEL_WIDTH
-            .saturating_add(kept)
-            .saturating_add(CARD_DIR_INBOX_GAP)
-            .saturating_add(unicode_width::UnicodeWidthStr::width(text))
-            <= inner_width
-    };
-    [inbox.full_text(), inbox.short_text()]
-        .into_iter()
-        .flatten()
-        .map(|text| format!("{text} "))
-        .find(|text| fits(text))
+/// Whether `c` draws as nothing: white space, the braille blank, and the
+/// ranges Unicode sets aside as default-ignorable (soft hyphen, Hangul fillers,
+/// zero-width and joining marks, variation selectors, tags).
+fn draws_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
 }
 
-/// Issue #2143: a card's `Dir:` row, `inner_width` columns wide — the label and
-/// the directory, cut with `…` when it does not fit, and with `inbox` (the text
-/// [`card_dir_row_inbox`] chose) the line at the row's right edge, the directory
-/// cut to leave it a [`CARD_DIR_INBOX_GAP`].
-///
-/// Every width here is in drawn columns, and the directory is cut by
-/// [`truncate_styled_segments`] on the same measure, so the row is never wider
-/// than `inner_width` and the line is never what loses a column. The line is
-/// bold, which nothing else on the row is, and the directory is drawn through
-/// [`dir_text_beside_inbox_line`], so the line cannot be mistaken for text the
-/// directory's name carries.
-fn card_dir_line(cwd: &str, inner_width: usize, inbox: Option<&str>) -> Line<'static> {
-    let label = Span::styled(CARD_DIR_LABEL, text_primary());
-    let Some(inbox) = inbox else {
-        return Line::from(vec![
-            label,
-            Span::raw(truncate_with_ellipsis(
-                cwd,
-                inner_width.saturating_sub(CARD_DIR_LABEL_WIDTH),
-            )),
-        ]);
-    };
-    let inbox_width = drawn_width(inbox);
-    let budget = inner_width.saturating_sub(
-        CARD_DIR_LABEL_WIDTH
-            .saturating_add(CARD_DIR_INBOX_GAP)
-            .saturating_add(inbox_width),
-    );
-    let dir = truncate_styled_segments(
-        vec![(dir_text_beside_inbox_line(cwd), Style::default())],
-        budget,
-    );
-    let dir_width: usize = dir
-        .iter()
-        .flat_map(|span| drawn_clusters(span))
-        .map(|(_, width)| width)
-        .sum();
-    let pad = inner_width.saturating_sub(
-        CARD_DIR_LABEL_WIDTH
-            .saturating_add(dir_width)
-            .saturating_add(inbox_width),
-    );
-    let mut spans = vec![label];
-    spans.extend(dir);
-    spans.push(Span::raw(" ".repeat(pad)));
-    spans.push(Span::styled(
-        inbox.to_string(),
-        text_primary().add_modifier(Modifier::BOLD),
-    ));
-    Line::from(spans)
+/// `text` with each run of blank clusters as one space, none at either end, and
+/// the zero-width ones dropped. A cluster holding anything visible stays whole,
+/// so a joined emoji keeps its joiner.
+fn collapse_blanks(text: &str) -> String {
+    let span = Span::raw(text);
+    let mut out = String::new();
+    let mut gap = false;
+    for (cluster, width) in drawn_clusters(&span) {
+        if cluster.chars().all(draws_blank) {
+            gap |= width > 0;
+            continue;
+        }
+        if gap && !out.is_empty() {
+            out.push(' ');
+        }
+        gap = false;
+        out.push_str(cluster);
+    }
+    out
 }
 
 /// Issue #1678: a Minimal card's one content row when it has both a status
@@ -48962,8 +48929,8 @@ mod tests {
         ui.display_names.remove(&format!("session-{pane}"));
     }
 
-    /// The titles of the cards one full dashboard frame draws for `state`:
-    /// each `ClaudeCode · <name>`, as `<name>`, in name order.
+    /// The names of the cards one full dashboard frame draws for `state`: the
+    /// first word of the name row under each `ClaudeCode` title, in name order.
     fn drawn_card_names(state: &AppState, ui: &mut UiState) -> Vec<String> {
         let backend = TestBackend::new(80, 60);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -48999,10 +48966,18 @@ mod tests {
             .unwrap();
         let drawn = buffer_to_string(terminal.backend().buffer());
         assert!(!drawn.contains("ORCHESTRATOR"), "{drawn}");
-        let mut names: Vec<String> = drawn
-            .split("ClaudeCode · ")
-            .skip(1)
-            .map(|rest| rest.split_whitespace().next().unwrap_or_default().into())
+        let rows: Vec<&str> = drawn.lines().collect();
+        let mut names: Vec<String> = rows
+            .windows(2)
+            .filter(|pair| pair[0].contains("ClaudeCode"))
+            .map(|pair| {
+                pair[1]
+                    .trim_start_matches(['│', '┃'])
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .into()
+            })
             .collect();
         names.sort();
         names
@@ -49084,9 +49059,9 @@ mod tests {
         );
     }
 
-    /// The top row of a selected or unselected card number 1 titled
+    /// The name row of a selected or unselected card number 1 named
     /// `Orchestrator(B)`, `width` columns wide.
-    fn lettered_title_row(
+    fn lettered_name_row(
         session: &SessionState,
         width: u16,
         selected: bool,
@@ -49115,13 +49090,13 @@ mod tests {
             })
             .unwrap();
         let drawn = buffer_to_string(terminal.backend().buffer());
-        drawn.lines().next().unwrap_or_default().to_string()
+        drawn.lines().nth(1).unwrap_or_default().to_string()
     }
 
-    /// Scenario: draw a card titled `Orchestrator(B)` at every width from 25 to
+    /// Scenario: draw a card named `Orchestrator(B)` at every width from 6 to
     /// 60 columns, selected and not, in each status, with and without a queued
-    /// message and the orphaned marker. The title always holds `(B)`: the word
-    /// is shortened first, and the agent type goes before the letter does.
+    /// message and the orphaned marker. The name row always holds `(B)`: the
+    /// word is shortened, then dropped, and the letter stays.
     #[spec("orchestration/card-names/006")]
     #[test]
     fn card_names_006_a_narrow_card_keeps_the_letter() {
@@ -49148,8 +49123,8 @@ mod tests {
             ] {
                 for selected in [false, true] {
                     for density in [CardDensity::Minimal, CardDensity::Normal] {
-                        for width in 25..=60u16 {
-                            let row = lettered_title_row(&session, width, selected, density);
+                        for width in 6..=60u16 {
+                            let row = lettered_name_row(&session, width, selected, density);
                             assert!(
                                 row.contains("(B)"),
                                 "{status:?} {width} columns, selected {selected}: {row}"
@@ -49160,13 +49135,10 @@ mod tests {
             }
         }
         let idle = make_session(SessionStatus::Idle);
-        let row = lettered_title_row(&idle, 36, false, CardDensity::Normal);
-        assert!(row.contains("ClaudeCode · Orch"), "{row}");
-        assert!(row.contains("…(B)"), "{row}");
-        let asking = make_session(SessionStatus::WaitingForInput);
-        let row = lettered_title_row(&asking, 30, true, CardDensity::Normal);
-        assert!(row.contains("▸ 1 Orch…(B)"), "{row}");
-        assert!(!row.contains("ClaudeCode"), "{row}");
+        let row = |width| lettered_name_row(&idle, width, false, CardDensity::Normal);
+        assert!(row(36).contains("│Orchestrator(B) "), "{}", row(36));
+        assert!(row(14).contains("│Orchestr…(B)│"), "{}", row(14));
+        assert!(row(6).contains("│(B) │"), "{}", row(6));
     }
 
     /// The tab of a team whose roles are `panes`, under the instance id `id`.
@@ -49336,10 +49308,17 @@ mod tests {
         buffer_to_string(terminal.backend().buffer())
     }
 
-    /// What follows `name` on its card's title in `drawn`: `Dispatcher`,
+    /// Whether a card's name row in `drawn` opens with `text`.
+    fn on_a_name_row(drawn: &str, text: &str) -> bool {
+        ['│', '┃']
+            .iter()
+            .any(|border| drawn.contains(&format!("{border}{text}")))
+    }
+
+    /// What follows `name` on its card's name row in `drawn`: `Dispatcher`,
     /// `Dispatcher(B)`, ... `None` when nothing does.
     fn label_after(drawn: &str, name: &str) -> Option<String> {
-        let lead = format!("· {name} · ");
+        let lead = format!("{name} · ");
         let after = &drawn[drawn.find(&lead)? + lead.len()..];
         let label: String = after
             .chars()
@@ -49350,10 +49329,10 @@ mod tests {
 
     /// Scenario: draw the dashboard with a dispatcher that runs Claude Code,
     /// beside a plain pane and one whose agent the daemon records as a
-    /// schedule author. The dispatcher's card reads `ClaudeCode · my-project ·
+    /// schedule author. The dispatcher's name row reads `my-project ·
     /// Dispatcher` with no letter, and the others have nothing after their
-    /// names. With its agent not yet identified, the dispatcher's card reads
-    /// `· my-project · Dispatcher`, with no agent badge.
+    /// names. With its agent not yet identified, the dispatcher's name row
+    /// reads the same, with no agent badge in the title.
     #[test]
     #[spec("dispatch/card-label/005")]
     fn card_label_005_a_dispatcher_card_reads_dispatcher_after_its_name() {
@@ -49380,17 +49359,14 @@ mod tests {
         );
 
         let drawn = drawn_deck(&state, &mut ui);
-        assert!(
-            drawn.contains("ClaudeCode · my-project · Dispatcher "),
-            "{drawn}"
-        );
+        assert!(on_a_name_row(&drawn, "my-project · Dispatcher "), "{drawn}");
         assert!(
             !drawn.contains("Dispatcher("),
             "a lone dispatcher carries no letter:\n{drawn}"
         );
-        assert!(drawn.contains("ClaudeCode · notes "), "{drawn}");
+        assert!(on_a_name_row(&drawn, "notes "), "{drawn}");
         assert_eq!(label_after(&drawn, "notes"), None, "{drawn}");
-        assert!(drawn.contains("ClaudeCode · nightly "), "{drawn}");
+        assert!(on_a_name_row(&drawn, "nightly "), "{drawn}");
         assert_eq!(label_after(&drawn, "nightly"), None, "{drawn}");
 
         state
@@ -49399,16 +49375,13 @@ mod tests {
             .expect("the dispatcher's card")
             .agent_type = AgentType::None;
         let drawn = drawn_deck(&state, &mut ui);
-        assert!(
-            drawn.contains(" · my-project · Dispatcher ") && !drawn.contains("No agent · "),
-            "{drawn}"
-        );
+        assert!(on_a_name_row(&drawn, "my-project · Dispatcher "), "{drawn}");
     }
 
-    /// Scenario: draw 40-column cards for a plain name, a lettered
+    /// Scenario: draw 36-column cards for a plain name, a lettered
     /// orchestrator title and a dispatcher, each with and without a reported
-    /// model. The title rows are the same, so the model gives way to the name;
-    /// an 80-column card shows it.
+    /// model. The title rows are the same, so the model is what gives way; an
+    /// 80-column card shows it, and no title carries the name.
     #[test]
     #[spec("dashboard/agent-badge/011")]
     fn agent_badge_011_the_model_gives_way_on_a_narrow_card() {
@@ -49445,14 +49418,15 @@ mod tests {
             ("Orchestrator(A)", None),
             ("my-project", Some("Dispatcher")),
         ] {
-            let narrow = title(name, kind, Some("claude-opus-4-1"), 40);
-            assert_eq!(narrow, title(name, kind, None, 40), "{name}");
+            let narrow = title(name, kind, Some("claude-opus-4-1"), 36);
+            assert_eq!(narrow, title(name, kind, None, 36), "{name}");
             assert!(!narrow.contains("opus"), "{narrow}");
             let wide = title(name, kind, Some("claude-opus-4-1"), 80);
             assert!(wide.contains("ClaudeCode (opus-4-1)"), "{wide}");
         }
-        let plain = title("worker", None, Some("claude-opus-4-1"), 40);
-        assert!(plain.contains("ClaudeCode · worker"), "{plain}");
+        let plain = title("worker", None, Some("claude-opus-4-1"), 36);
+        assert!(plain.contains("1 ClaudeCode "), "{plain}");
+        assert!(!plain.contains("worker"), "{plain}");
     }
 
     /// Scenario: word the badge for each agent type with a model that carries
@@ -49544,12 +49518,12 @@ mod tests {
         // the dispatchers' letters.
         add_named_card(&mut state, &mut ui, ("pane-8", "lead", "lead", true));
         let drawn = drawn_deck(&state, &mut ui);
-        assert!(drawn.contains("· Orchestrator "), "{drawn}");
+        assert!(on_a_name_row(&drawn, "Orchestrator "), "{drawn}");
         assert!(!drawn.contains("Orchestrator("), "{drawn}");
         add_named_card(&mut state, &mut ui, ("pane-9", "lead", "lead", true));
         let drawn = drawn_deck(&state, &mut ui);
-        assert!(drawn.contains("· Orchestrator(A) "), "{drawn}");
-        assert!(drawn.contains("· Orchestrator(B) "), "{drawn}");
+        assert!(on_a_name_row(&drawn, "Orchestrator(A) "), "{drawn}");
+        assert!(on_a_name_row(&drawn, "Orchestrator(B) "), "{drawn}");
         assert_eq!(
             ["epsilon", "beta"].map(|name| label_after(&drawn, name)),
             ["Dispatcher(A)", "Dispatcher(B)"].map(|label| Some(label.to_string())),
@@ -49557,10 +49531,10 @@ mod tests {
         );
     }
 
-    /// A Claude Code card of a dispatcher named `my-project`, number 1, in the
-    /// top row of `width` columns that `density` gives it: `session` in the
-    /// `observing` state or not, selected or not, its label `kind`.
-    fn dispatcher_title_row(
+    /// The name row of a Claude Code card of a dispatcher named `my-project`,
+    /// number 1, `width` columns wide: `session` in the `observing` state or
+    /// not, selected or not, its label `kind`.
+    fn dispatcher_name_row(
         session: &SessionState,
         kind: &str,
         width: u16,
@@ -49591,16 +49565,17 @@ mod tests {
             })
             .unwrap();
         let drawn = buffer_to_string(terminal.backend().buffer());
-        drawn.lines().next().unwrap_or_default().to_string()
+        drawn.lines().nth(1).unwrap_or_default().to_string()
     }
 
     /// Scenario: draw a dispatcher card named `my-project` at every width from
-    /// 25 to 60 columns, labelled `Dispatcher(B)` and `Dispatcher`, selected and
+    /// 9 to 60 columns, labelled `Dispatcher(B)` and `Dispatcher`, selected and
     /// not, in each status and Observing, with and without a queued message and
-    /// the orphaned marker. The title always holds the first three columns of
-    /// the name, and `(B)` when the label has one. The agent type goes before
-    /// the end of the name does, and the end of the name before the word
-    /// `Dispatcher` does.
+    /// the orphaned marker. The name row always holds the first three columns
+    /// of the name, and `(B)` when the label has one. The end of the name goes
+    /// before the word `Dispatcher` does, unless the row makes room for deck
+    /// text and the name is short enough to stay whole, and the word before the
+    /// letter.
     #[spec("dispatch/card-label/007")]
     #[test]
     fn card_label_007_a_narrow_card_keeps_the_name_then_the_letter() {
@@ -49631,8 +49606,8 @@ mod tests {
                 ] {
                     for selected in [false, true] {
                         for density in [CardDensity::Minimal, CardDensity::Normal] {
-                            for width in 25..=60u16 {
-                                let row = dispatcher_title_row(
+                            for width in 9..=60u16 {
+                                let row = dispatcher_name_row(
                                     &session, kind, width, selected, density, *observing,
                                 );
                                 let at = format!(
@@ -49643,15 +49618,10 @@ mod tests {
                                 if kind.ends_with("(B)") {
                                     assert!(row.contains("(B)"), "the letter goes last: {at}");
                                 }
-                                if !row.contains("my-project") {
-                                    assert!(
-                                        !row.contains("ClaudeCode"),
-                                        "the agent type goes first: {at}"
-                                    );
-                                }
                                 if !row.contains("Dispatcher") {
                                     assert!(
-                                        row.contains("my-…") && !row.contains("my-p"),
+                                        (row.contains("my-…") && !row.contains("my-p"))
+                                            || row.contains("my-project"),
                                         "the name goes before the word: {at}"
                                     );
                                 }
@@ -49662,46 +49632,21 @@ mod tests {
             }
         }
 
-        let row = |session: &SessionState, kind, width, selected| {
-            dispatcher_title_row(session, kind, width, selected, CardDensity::Normal, false)
-        };
         let idle = make_session(SessionStatus::Idle);
-        assert!(
-            row(&idle, "Dispatcher(B)", 60, false)
-                .contains("1 ClaudeCode · my-project · Dispatcher(B) "),
-            "whole"
-        );
-        let narrower = row(&idle, "Dispatcher(B)", 44, false);
-        assert!(
-            narrower.contains("1 my-project · Dispatcher(B) ") && !narrower.contains("ClaudeCode"),
-            "the agent type first: {narrower}"
-        );
-        assert!(
-            row(&idle, "Dispatcher(B)", 36, false).contains("1 my-pro… · Dispatcher(B)"),
-            "then the end of the name"
-        );
-        assert!(
-            row(&idle, "Dispatcher(B)", 30, false).contains("1 my-… · Dispat…(B)"),
-            "then the end of the word"
-        );
-        let asking = make_session(SessionStatus::WaitingForInput);
-        assert!(
-            row(&asking, "Dispatcher(B)", 29, true).contains("▸ 1 my-…(B)"),
-            "then the word"
-        );
-        let narrowest = row(&asking, "Dispatcher(B)", 25, true);
-        assert!(
-            narrowest.contains("my-…(B)") && !narrowest.contains('▸'),
-            "then the number and the selection mark: {narrowest}"
-        );
-        // With no letter to keep, the word is what goes after the name.
-        assert!(row(&asking, "Dispatcher", 39, true).contains("▸ 1 my-… · Dispatcher"));
-        assert!(row(&asking, "Dispatcher", 31, true).contains("▸ 1 my-… · D…"));
-        let nameless = row(&asking, "Dispatcher", 26, true);
-        assert!(
-            nameless.contains("▸ 1 my-…") && !nameless.contains('·'),
-            "{nameless}"
-        );
+        let row = |kind, width| {
+            dispatcher_name_row(&idle, kind, width, false, CardDensity::Normal, false)
+        };
+        for (kind, width, expected) in [
+            ("Dispatcher(B)", 28, "│my-project · Dispatcher(B)│"),
+            ("Dispatcher(B)", 24, "│my-pr… · Dispatcher(B)│"),
+            ("Dispatcher(B)", 18, "│my-… · Dispa…(B)│"),
+            ("Dispatcher(B)", 11, "│my-… (B) │"),
+            ("Dispatcher(B)", 9, "│my-…(B)│"),
+            ("Dispatcher", 18, "│my-… · Dispatch…│"),
+            ("Dispatcher", 10, "│my-…    │"),
+        ] {
+            assert_eq!(row(kind, width), expected, "{kind} {width}");
+        }
     }
 
     /// Scenario: draw an orchestrator seat that the daemon also records as a
@@ -49722,7 +49667,7 @@ mod tests {
             );
         }
         let drawn = drawn_deck(&state, &mut ui);
-        assert!(drawn.contains("ClaudeCode · Orchestrator "), "{drawn}");
+        assert!(on_a_name_row(&drawn, "Orchestrator "), "{drawn}");
         assert_eq!(label_after(&drawn, "Orchestrator"), None, "{drawn}");
         assert_eq!(
             label_after(&drawn, "my-project"),
@@ -49943,7 +49888,7 @@ mod tests {
     /// Scenario: A card whose agent waits on a question it raised 12 minutes
     /// ago shows `QUESTION 12m` at the end of its title, as the desktop tile
     /// does; a card with no question shows no badge; and a card too narrow for
-    /// the badge beside its name shows it, whole, on a row of its own
+    /// the badge on its title shows it, whole, on a row of its own
     /// (issue #2075).
     #[spec("question/escalate/001")]
     #[test]
@@ -49978,7 +49923,7 @@ mod tests {
         let waiting = session_with_question(chrono::Duration::minutes(12), now);
         let card = render(&waiting, "lead", 74);
         let title = card.lines().next().unwrap();
-        assert!(title.contains("· lead QUESTION 12m"), "{card}");
+        assert!(title.contains("ClaudeCode QUESTION 12m"), "{card}");
         assert!(title.contains("Needs Input"), "{card}");
 
         let plain = make_session(SessionStatus::WaitingForInput);
@@ -50151,7 +50096,8 @@ mod tests {
             card_rows(session, "lead", width, CardDensity::Compact).join("\n")
         };
         insta::assert_snapshot!(rows(&held, 80), @r"
-        ┌ 1 ClaudeCode · lead ────────────────────────────────────── ● Working held ✉1 ┐
+        ┌ 1 ClaudeCode ──────────────────────────────────────────────── ● Working held ┐
+        │lead  ✉1                                                                      │
         │Dir:  —                                                                       │
         │✉1 waiting for the agent to fetch it. Send it a prompt.                       │
         │                                                                              │
@@ -50170,8 +50116,8 @@ mod tests {
     /// Scenario: draw cards with an inbox line, with a long name and a lettered
     /// orchestrator title, a wide-character directory and a plain one, at every
     /// density and every width from 0 to 90 columns. Nothing panics, the line is
-    /// drawn at most once, never both in the top border and on the `Dir:` row,
-    /// and from 34 columns the lettered title keeps its letter.
+    /// drawn at most once and never in the top border, and from 8 columns the
+    /// lettered name keeps its letter.
     #[test]
     #[spec("inbox/status/041")]
     fn status_041_an_inbox_line_on_any_card_size_never_panics_and_is_drawn_once() {
@@ -50213,9 +50159,13 @@ mod tests {
                                 drawn.matches('✉').count() <= 1,
                                 "{width} columns, {density:?}:\n{drawn}"
                             );
-                            if name.ends_with("(B)") && width >= 34 {
+                            assert!(
+                                rows.first().is_none_or(|top| !top.contains('✉')),
+                                "{width} columns, {density:?}:\n{drawn}"
+                            );
+                            if name.ends_with("(B)") && width >= 8 {
                                 assert!(
-                                    rows[0].contains("(B)"),
+                                    rows[1].contains("(B)"),
                                     "{width} columns, {density:?}:\n{drawn}"
                                 );
                             }
@@ -50226,178 +50176,380 @@ mod tests {
         }
     }
 
-    /// Scenario: ask which inbox line a `Dir:` row can carry, for a plain
-    /// directory, a one-character one, an empty one and a wide-character one, as
-    /// the row narrows through the widths where the full words, the bare count
-    /// and nothing fit, and for rows too narrow to hold even the label.
+    /// Scenario: draw a card named `lead` with two messages queued, and one with
+    /// a message delivered, narrowing through the widths where the whole line,
+    /// the bare count and nothing fit beside the name. The line sits two spaces
+    /// after the name, a name of 12 columns or fewer is not cut for it, and the
+    /// top border carries the status alone.
     #[test]
     #[spec("inbox/status/041")]
-    fn status_041_the_dir_row_carries_the_full_line_then_the_count_then_nothing() {
+    fn status_041_the_name_row_carries_the_full_line_then_the_count_then_nothing() {
+        let queued = session_with_inbox(
+            SessionStatus::Working,
+            &crate::inbox_display::CardInbox {
+                pending: 2,
+                ..Default::default()
+            },
+        );
+        let delivered = session_with_inbox(
+            SessionStatus::Working,
+            &crate::inbox_display::CardInbox {
+                delivered: true,
+                ..Default::default()
+            },
+        );
+        let name_row = |session: &SessionState, width| {
+            let rows = card_rows(session, "lead", width, CardDensity::Compact);
+            assert!(!rows[0].contains('✉'), "{rows:?}");
+            assert!(!rows[0].contains("lead"), "{rows:?}");
+            assert!(rows[2].starts_with("│Dir:  —"), "{rows:?}");
+            rows[1].trim_matches('│').trim_end().to_string()
+        };
+        // `lead` (4), the gap (2) and the line (9): 15 inner columns.
+        assert_eq!(name_row(&queued, 17), "lead  ✉2 queued");
+        assert_eq!(name_row(&queued, 16), "lead  ✉2");
+        assert_eq!(name_row(&queued, 10), "lead  ✉2");
+        assert_eq!(name_row(&queued, 9), "lead");
+        assert_eq!(name_row(&delivered, 30), "lead  ✉ delivered");
+        // `✉ delivered` has no count to fall back to.
+        assert_eq!(name_row(&delivered, 18), "lead");
+    }
+
+    /// Scenario: name a card with an escape, a bidi override and the inbox
+    /// glyph, with nothing in its inbox. The name row shows the glyph as `?` and
+    /// drops the other two, so the name cannot pass for the inbox line.
+    #[test]
+    #[spec("inbox/status/041")]
+    fn status_041_a_name_cannot_pass_for_the_inbox_line() {
+        let session = make_session(SessionStatus::Idle);
+        let rows = card_rows(
+            &session,
+            "le\u{1b}ad\u{202e}  ✉2 queued",
+            40,
+            CardDensity::Compact,
+        );
+        assert!(rows[1].starts_with("│lead ?2 queued "), "{rows:?}");
+        assert!(!rows.join("\n").contains('✉'), "{rows:?}");
+    }
+
+    /// Scenario: draw 40-column cards with two messages queued whose names are
+    /// padded with spaces, the braille blank, a Hangul filler and zero-width
+    /// marks, then one named with blanks alone. Each run of blanks draws as one
+    /// space with none at either end, the inbox line and `Dir:` stay on the
+    /// card, and a name of blanks alone falls back to the session id.
+    #[test]
+    #[spec("inbox/status/041")]
+    fn status_041_blank_padding_in_a_name_does_not_push_deck_text_off() {
+        let mut session = session_with_inbox(
+            SessionStatus::Working,
+            &crate::inbox_display::CardInbox {
+                pending: 2,
+                ..Default::default()
+            },
+        );
+        session.cwd = Some("/work/api-svc".into());
+        session.session_id = "sess-1".into();
+        let row = |name: &str| {
+            let rows = card_rows(&session, name, 40, CardDensity::Minimal);
+            rows[1].trim_matches(['│', '┃']).trim_end().to_string()
+        };
+        let trailing = format!("coder{}\u{2800}", " ".repeat(32));
+        assert_eq!(row(&trailing), "coder  ✉2 queued  Dir: api-svc");
+        let inside = format!(
+            "\u{3164}co{}\u{200b}\u{2800}\u{3164}\u{ffa0}der\u{115f}",
+            " ".repeat(20)
+        );
+        assert_eq!(row(&inside), "co der  ✉2 queued  Dir: api-svc");
+        assert_eq!(row("\u{2800} \u{3164}"), "sess-1  ✉2 queued  Dir: api-svc");
+        // A joiner inside a visible cluster is part of what is drawn.
+        let joined = "\u{1f468}\u{200d}\u{1f469}";
+        assert_eq!(collapse_blanks(joined), joined);
+    }
+
+    /// Scenario: draw three-row cards named `lead` in `api-svc`, idle with a
+    /// queued message and then Blocked, narrowing the row. `Dir:` gives way
+    /// first and the inbox line next, not the short name; the Blocked reason takes
+    /// `Dir:`'s place and outranks the inbox line, while background work does
+    /// not.
+    #[test]
+    #[spec("inbox/status/043")]
+    fn status_043_a_three_row_card_drops_dir_then_the_inbox_line() {
         let queued = crate::inbox_display::CardInbox {
             pending: 2,
             ..Default::default()
         };
-        let delivered = crate::inbox_display::CardInbox {
-            delivered: true,
+        let row = |session: &SessionState, width| {
+            let mut session = session.clone();
+            session.cwd = Some("/work/api-svc".into());
+            let rows = card_rows(&session, "lead", width, CardDensity::Minimal);
+            assert_eq!(rows.len(), 3);
+            rows[1].trim_matches(['│', '┃']).trim_end().to_string()
+        };
+        let idle = session_with_inbox(SessionStatus::Idle, &queued);
+        assert_eq!(row(&idle, 40), "lead  ✉2 queued  Dir: api-svc");
+        assert_eq!(row(&idle, 27), "lead  ✉2 queued  Dir: ap…");
+        assert_eq!(row(&idle, 19), "lead  ✉2 queued");
+        assert_eq!(row(&idle, 16), "lead  ✉2");
+        assert_eq!(row(&idle, 9), "lead");
+
+        let blocked = session_with_inbox(SessionStatus::Blocked, &queued);
+        let wide = row(&blocked, 80);
+        assert!(wide.starts_with("lead  ✉2 queued  ⚠ "), "{wide}");
+        assert!(!wide.contains("Dir:"), "{wide}");
+        // Too narrow for the reason whole after the line: the line goes.
+        let narrow = row(&blocked, 24);
+        assert!(narrow.starts_with("lead  ⚠ "), "{narrow}");
+    }
+
+    /// A name of 38 columns, the inside of a 40-column card.
+    const LONG_NAME: &str = "release-manager-assistant-for-payments";
+
+    /// The name row of a card number 1 named `name`, without its borders.
+    fn inner_name_row(
+        session: &SessionState,
+        name: &str,
+        width: u16,
+        density: CardDensity,
+    ) -> String {
+        card_rows(session, name, width, density)[1]
+            .trim_matches(['│', '┃'])
+            .trim_end()
+            .to_string()
+    }
+
+    fn two_queued() -> crate::inbox_display::CardInbox {
+        crate::inbox_display::CardInbox {
+            pending: 2,
             ..Default::default()
-        };
-        let ask = card_dir_row_inbox;
-        // The label (6), a character of `api-svc` and the `…` (2), the gap (1)
-        // and the line (10): 19 columns for the words, 12 for the count.
-        assert_eq!(ask(&queued, 19, "api-svc").as_deref(), Some("✉2 queued "));
-        assert_eq!(ask(&queued, 18, "api-svc").as_deref(), Some("✉2 "));
-        assert_eq!(ask(&queued, 12, "api-svc").as_deref(), Some("✉2 "));
-        assert_eq!(ask(&queued, 11, "api-svc"), None);
-        // `✉ delivered` has no count to fall back to.
-        assert_eq!(
-            ask(&delivered, 21, "api-svc").as_deref(),
-            Some("✉ delivered ")
-        );
-        assert_eq!(ask(&delivered, 20, "api-svc"), None);
-        // A directory shorter than two columns keeps all of itself, no `…`.
-        assert_eq!(ask(&queued, 18, "a").as_deref(), Some("✉2 queued "));
-        assert_eq!(ask(&queued, 17, "").as_deref(), Some("✉2 queued "));
-        assert_eq!(ask(&queued, 16, "").as_deref(), Some("✉2 "));
-        // A wide first character needs its two columns and the `…`.
-        assert_eq!(ask(&queued, 20, "日本語").as_deref(), Some("✉2 queued "));
-        assert_eq!(ask(&queued, 19, "日本語").as_deref(), Some("✉2 "));
-        for width in 0..=4 {
-            assert_eq!(ask(&queued, width, "api-svc"), None);
-            assert_eq!(ask(&delivered, width, "api-svc"), None);
         }
-        assert_eq!(
-            ask(&crate::inbox_display::CardInbox::default(), 80, "api-svc"),
-            None
-        );
     }
 
-    /// Scenario: lay out a `Dir:` row with and without an inbox line, for a
-    /// directory that fits, one that has to be cut, a wide-character one and
-    /// rows narrower than the label. The line ends the row, the directory is cut
-    /// with `…` to leave a column before it, and no row is wider than asked.
+    /// Scenario: draw cards with two messages queued and a name of 38 columns,
+    /// narrowing from 40 columns. The name is cut with `…` to keep the full
+    /// line, then the count, never below 12 columns; only a row that cannot
+    /// hold the count beside 12 columns of the name leaves the line out.
     #[test]
-    #[spec("inbox/status/041")]
-    fn status_041_the_dir_row_ends_with_the_line_and_never_overruns() {
-        let text = |line: &Line<'_>| {
-            line.spans
-                .iter()
-                .map(|s| s.content.as_ref())
-                .collect::<String>()
-        };
-        let row =
-            |cwd: &str, width: usize, inbox: Option<&str>| text(&card_dir_line(cwd, width, inbox));
-        assert_eq!(row("api-svc", 18, Some("✉2 ")), "Dir:  api-svc  ✉2 ");
-        assert_eq!(row("api-svc", 18, None), "Dir:  api-svc");
-        assert_eq!(
-            row("dot-agent-deck-worktree-name", 22, Some("✉2 queued ")),
-            "Dir:  dot-… ✉2 queued "
-        );
-        assert_eq!(
-            row("dot-agent-deck-worktree-name", 22, None),
-            "Dir:  dot-agent-deck-…"
-        );
-        // A wide character is cut whole: two columns of `日` and the `…`.
-        assert_eq!(
-            row("日本語日本語", 20, Some("✉2 queued ")),
-            "Dir:  日… ✉2 queued "
-        );
-        for cwd in [
-            "api-svc",
-            "dot-agent-deck-worktree-name",
-            "日本語日本語",
-            "",
-            "e\u{301}e\u{301}e\u{301}",
+    #[spec("inbox/status/046")]
+    fn status_046_a_long_name_is_cut_to_keep_the_inbox_line() {
+        let session = session_with_inbox(SessionStatus::Idle, &two_queued());
+        for (width, expected) in [
+            (40, "release-manager-assistant-…  ✉2 queued"),
+            (25, "release-man…  ✉2 queued"),
+            (24, "release-manager-a…  ✉2"),
+            (18, "release-man…  ✉2"),
+            (17, "release-manage…"),
         ] {
-            for width in 0..=40 {
-                for inbox in [None, Some("✉2 "), Some("✉2 queued ")] {
-                    let drawn = drawn_width(&row(cwd, width, inbox));
-                    // The label, and with a line the gap and the line, are
-                    // whole whatever the row's width, so a row narrower than
-                    // those is as wide as they are.
-                    let fixed = match inbox {
-                        Some(line) => CARD_DIR_LABEL_WIDTH + CARD_DIR_INBOX_GAP + drawn_width(line),
-                        None => CARD_DIR_LABEL_WIDTH,
-                    };
-                    assert!(
-                        drawn <= width.max(fixed),
-                        "{cwd:?} in {width} with {inbox:?}: {drawn}"
-                    );
-                }
-            }
+            assert_eq!(
+                inner_name_row(&session, LONG_NAME, width, CardDensity::Normal),
+                expected,
+                "{width} columns"
+            );
         }
     }
 
-    /// Scenario: draw cards with a queued, a delivered, a stalled and an
-    /// uncertain inbox line, in an Idle and in a Blocked status, with a short name,
-    /// a long one and a lettered orchestrator title, at every density and every width from 5
-    /// to 90 columns. Wherever the line the top border
-    /// carried before issue #2143 (`card_inbox_badge`) would have shown, the card
-    /// shows a line somewhere, in the top border or on the `Dir:` row.
+    /// Scenario: draw a 40-column card named `Orchestrator(` and 114 capitals,
+    /// once with two messages queued and once orphaned on a three-row card. The
+    /// name is cut with `…` like any other, and the inbox line or the warning
+    /// stays beside it.
     #[test]
-    #[spec("inbox/status/043")]
-    fn status_043_a_line_the_top_border_showed_is_still_shown_somewhere() {
-        let inboxes = [
-            crate::inbox_display::CardInbox {
-                pending: 2,
-                ..Default::default()
-            },
-            crate::inbox_display::CardInbox {
-                delivered: true,
-                ..Default::default()
-            },
-            crate::inbox_display::CardInbox {
-                pending: 1,
-                stalled: true,
-                ..Default::default()
-            },
-            crate::inbox_display::CardInbox {
-                uncertain: 1,
-                ..Default::default()
-            },
-        ];
-        let mut shown_before = 0usize;
-        for inbox in &inboxes {
-            for status in [SessionStatus::Idle, SessionStatus::Blocked] {
-                // The badge text the card builds for this status at tick 0.
-                let status_text =
-                    format!(" {} {} ", flash_dot(&status, 0), status_style(&status).0);
-                // One directory: the row keeps the same two columns of any.
-                for cwd in ["/work/dot-agent-deck-worktree-name"] {
-                    let mut session = session_with_inbox(status.clone(), inbox);
-                    session.cwd = Some(cwd.to_string());
-                    for name in [
-                        "lead",
-                        "orchestrator-with-a-very-long-role-name",
-                        "Orchestrator(B)",
-                    ] {
-                        for density in [
-                            CardDensity::Minimal,
-                            CardDensity::Compact,
-                            CardDensity::Normal,
-                            CardDensity::Spacious,
-                        ] {
-                            for width in 5..=90u16 {
-                                if card_inbox_badge(inbox, &status_text, usize::from(width))
-                                    .is_none()
-                                {
-                                    continue;
-                                }
-                                shown_before += 1;
-                                let drawn = card_rows(&session, name, width, density).join("\n");
-                                assert!(
-                                    drawn.contains('✉'),
-                                    "{inbox:?} {status:?} {name} {width} columns, {density:?}, \
-                                     a line the top border showed \
-                                     is gone:\n{drawn}"
-                                );
-                            }
-                        }
-                    }
-                }
+    #[spec("inbox/status/046")]
+    fn status_046_a_long_lettered_orchestrator_name_is_cut_like_any_other() {
+        let name = format!("Orchestrator({})", "A".repeat(114));
+        let queued = session_with_inbox(SessionStatus::Idle, &two_queued());
+        assert_eq!(
+            inner_name_row(&queued, &name, 40, CardDensity::Normal),
+            "Orchestrator(AAAAAAAAAAAAA…  ✉2 queued"
+        );
+        let mut orphaned = make_session(SessionStatus::Idle);
+        orphaned.orchestration_orphaned = true;
+        assert_eq!(
+            inner_name_row(&orphaned, &name, 40, CardDensity::Minimal),
+            "Orchestrator(AAAAAA…  Orphaned — dele…"
+        );
+    }
+
+    /// Scenario: draw cards named `orchestrator`, 12 columns, with two messages
+    /// queued and then Blocked on a three-row card. The name is whole beside
+    /// the line, the count, nothing and the warning.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_name_of_twelve_columns_is_not_cut_for_deck_text() {
+        let session = session_with_inbox(SessionStatus::Idle, &two_queued());
+        for (width, expected) in [
+            (25, "orchestrator  ✉2 queued"),
+            (24, "orchestrator  ✉2"),
+            (18, "orchestrator  ✉2"),
+            (17, "orchestrator"),
+        ] {
+            assert_eq!(
+                inner_name_row(&session, "orchestrator", width, CardDensity::Normal),
+                expected,
+                "{width} columns"
+            );
+        }
+        let blocked = session_with_inbox(SessionStatus::Blocked, &two_queued());
+        for width in 17..=60u16 {
+            let row = inner_name_row(&blocked, "orchestrator", width, CardDensity::Minimal);
+            assert!(row.starts_with("orchestrator  "), "{width} columns: {row}");
+        }
+    }
+
+    /// Scenario: draw three-row cards with a 38-column name that are orphaned,
+    /// with and without queued messages, then ones with a short question. The
+    /// name is cut to leave 16 columns of the warning, or all of a shorter one,
+    /// and the inbox line is drawn only where the warning is still whole.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_long_name_leaves_a_three_row_cards_warning_readable() {
+        let mut orphaned = session_with_inbox(SessionStatus::Idle, &two_queued());
+        orphaned.orchestration_orphaned = true;
+        let mut without_inbox = make_session(SessionStatus::Idle);
+        without_inbox.orchestration_orphaned = true;
+        for session in [&orphaned, &without_inbox] {
+            for (width, expected) in [
+                (40, "release-manager-ass…  Orphaned — dele…"),
+                (30, "release-man…  Orphaned — de…"),
+            ] {
+                assert_eq!(
+                    inner_name_row(session, LONG_NAME, width, CardDensity::Minimal),
+                    expected,
+                    "{width} columns"
+                );
             }
         }
-        // The sweep is not vacuous: it covered thousands of cards with a line.
-        assert!(shown_before > 3_000, "{shown_before}");
+        assert_eq!(
+            inner_name_row(&orphaned, LONG_NAME, 80, CardDensity::Minimal),
+            "release-manager-assistant-for-p…  ✉2 queued  Orphaned — delegation unavailable"
+        );
+
+        let now = Utc::now();
+        let asking = session_with_question(chrono::Duration::minutes(5), now);
+        assert_eq!(
+            inner_name_row(&asking, LONG_NAME, 30, CardDensity::Minimal),
+            "release-manage…  QUESTION 5m"
+        );
+    }
+
+    /// Scenario: draw 40-column three-row cards with a 38-column name that are
+    /// Blocked, whose input the deck holds, and whose doorbell is held. Each
+    /// keeps its warning on the name row after the cut name.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_long_name_keeps_each_kind_of_warning_on_the_row() {
+        let mut blocked = make_session(SessionStatus::Blocked);
+        blocked.blocked = Some(crate::state::BlockedReason {
+            kind: crate::state::BlockedKind::CreditsDepleted,
+            detected_at_ms: Utc::now().timestamp_millis(),
+            detail: Some("the provider refused the request".into()),
+            resets_at_ms: None,
+        });
+        let mut input_held = session_with_inbox(
+            SessionStatus::Idle,
+            &crate::inbox_display::CardInbox::default(),
+        );
+        input_held
+            .recent_events
+            .back_mut()
+            .expect("the inbox entry")
+            .metadata
+            .insert(
+                crate::inbox_display::CARD_INBOX_INPUT_HELD_METADATA_KEY.to_string(),
+                "queue_full".to_string(),
+            );
+        assert!(input_held.input_held_notice().is_some());
+        let doorbell = session_with_inbox(
+            SessionStatus::Idle,
+            &crate::inbox_display::CardInbox {
+                pending: 1,
+                hold: Some(crate::inbox_display::WakeHold::CannotType),
+                ..Default::default()
+            },
+        );
+        for session in [&blocked, &input_held, &doorbell] {
+            let row = inner_name_row(session, LONG_NAME, 40, CardDensity::Minimal);
+            assert!(row.starts_with("release-manager-ass…  "), "{row}");
+            assert_eq!(drawn_width(&row), 38, "{row}");
+        }
+    }
+
+    /// Scenario: draw a 40-column three-row card with a 30-column name and
+    /// background work. Neither `Dir:` nor the background line is a warning, so
+    /// the name stays whole and they take what it leaves.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_dir_and_background_do_not_cut_a_long_name() {
+        let name = "release-manager-assistant-for-";
+        let mut idle = session_with_inbox(
+            SessionStatus::Idle,
+            &crate::inbox_display::CardInbox::default(),
+        );
+        idle.cwd = Some("/work/api-svc".into());
+        let row = inner_name_row(&idle, name, 40, CardDensity::Minimal);
+        assert!(row.starts_with(&format!("{name}  Dir: ")), "{row}");
+
+        let event = idle.recent_events.back_mut().expect("the inbox entry");
+        event.background = Some(crate::event::BackgroundWork {
+            commands: 1,
+            ..Default::default()
+        });
+        event.background_revision = Some(1);
+        let row = inner_name_row(&idle, name, 40, CardDensity::Minimal);
+        assert!(row.starts_with(&format!("{name}  Backg")), "{row}");
+    }
+
+    /// Scenario: draw dispatcher cards with a 38-column name, two messages
+    /// queued and then orphaned, narrowing the row. The label stays whole
+    /// beside the inbox line where both fit, and otherwise is shortened with
+    /// its letter kept, so that the line and the warning stay on the card.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_dispatcher_label_does_not_push_deck_text_off() {
+        let row = |session: &SessionState, width: u16, density: CardDensity| {
+            let backend = ratatui::backend::TestBackend::new(width, density.card_height());
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let name = LONG_NAME.to_string();
+            terminal
+                .draw(|frame| {
+                    render_session_card(
+                        frame,
+                        frame.area(),
+                        session,
+                        0,
+                        false,
+                        Some(&name),
+                        Some("Dispatcher(B)"),
+                        Some(1),
+                        density,
+                        UiMode::Normal,
+                        None,
+                        Utc::now(),
+                        false,
+                        true,
+                    );
+                })
+                .unwrap();
+            let drawn = buffer_to_string(terminal.backend().buffer());
+            let row = drawn.lines().nth(1).unwrap_or_default();
+            row.trim_matches('│').trim_end().to_string()
+        };
+        let queued = session_with_inbox(SessionStatus::Idle, &two_queued());
+        for (width, expected) in [
+            (41, "release-man… · Dispatcher(B)  ✉2 queued"),
+            (40, "release-manager-a… · Dispatcher(B)  ✉2"),
+            (28, "release-man… · Dis…(B)  ✉2"),
+        ] {
+            assert_eq!(
+                row(&queued, width, CardDensity::Normal),
+                expected,
+                "{width} columns"
+            );
+        }
+        let mut orphaned = make_session(SessionStatus::Idle);
+        orphaned.orchestration_orphaned = true;
+        assert_eq!(
+            row(&orphaned, 40, CardDensity::Minimal),
+            "release-man… · D…(B)  Orphaned — dele…"
+        );
     }
 
     /// An OpenCode card carrying the daemon's agent notice `notice` (beside a
@@ -50470,6 +50622,7 @@ mod tests {
             CardDensity::Normal,
         );
         insta::assert_snapshot!(card, @r"
+        │auditor                                                   │
         │Dir:  —                                                   │
         │Add --standalone to the command or run opencode service   │
         │set disabled true, then restart: OpenCode 2's shared      │
@@ -50490,6 +50643,7 @@ mod tests {
             CardDensity::Normal,
         );
         insta::assert_snapshot!(card, @r"
+        │auditor                                                   │
         │Dir:  —                                                   │
         │Run agent-worker-deck hooks install --agent opencode, then│
         │restart: the deck's OpenCode plugin is not reporting from │
@@ -50512,6 +50666,7 @@ mod tests {
             CardDensity::Normal,
         );
         insta::assert_snapshot!(card, @r"
+        │auditor                                                   │
         │Dir:  —                                                   │
         │Add --standalone to the command (OpenCode 2) or run       │
         │agent-worker-deck hooks install --agent opencode, then    │
@@ -50529,6 +50684,7 @@ mod tests {
         let text = crate::agent_notice::AgentNotice::opencode_unsupported_version((1, 18, 28)).text;
         let card = opencode_card_with_agent_notice(&text, 60, CardDensity::Normal);
         insta::assert_snapshot!(card, @r"
+        │auditor                                                   │
         │Dir:  —                                                   │
         │Upgrade OpenCode to 1.18.29 or later, then restart:       │
         │version 1.18.28 is too old for the deck                   │
@@ -50550,6 +50706,7 @@ mod tests {
             CardDensity::Compact,
         );
         insta::assert_snapshot!(compact, @r"
+        │auditor                                                   │
         │Dir:  —                                                   │
         │Add --standalone to the command or run opencode service   │
         │set disabled true, then restart: OpenCode 2's shared serv…│
@@ -50560,7 +50717,7 @@ mod tests {
             CardDensity::Minimal,
         );
         insta::assert_snapshot!(minimal, @r"
-        │Add --standalone to the command or run opencode service s…│
+        │auditor  Add --standalone to the command or run opencode …│
         ");
     }
 
@@ -50798,7 +50955,7 @@ mod tests {
 
     #[test]
     fn choose_grid_layout_density_ladder() {
-        // Spacious=10, Normal=8, Compact=5. Widths pick the starting column
+        // Spacious=11, Normal=9, Compact=6. Widths pick the starting column
         // count: <100 -> 1, >=100 -> 2 (see `grid_columns`).
 
         // 1 card, 1 col, plenty of height -> Spacious
@@ -50810,36 +50967,36 @@ mod tests {
             }
         );
 
-        // 2 cards, 2 cols = 1 row, height 10 -> Spacious (1*10=10)
+        // 2 cards, 2 cols = 1 row, height 11 -> Spacious (1*11=11)
         assert_eq!(
-            choose_grid_layout(2, 100, 10),
+            choose_grid_layout(2, 100, 11),
             GridLayout {
                 cols: 2,
                 density: CardDensity::Spacious
             }
         );
 
-        // 2 cards, 2 cols = 1 row, height 9 -> Normal (1*8=8 fits)
+        // 2 cards, 2 cols = 1 row, height 10 -> Normal (1*9=9 fits)
         assert_eq!(
-            choose_grid_layout(2, 100, 9),
+            choose_grid_layout(2, 100, 10),
             GridLayout {
                 cols: 2,
                 density: CardDensity::Normal
             }
         );
 
-        // 4 cards, 2 cols = 2 rows, height 16 -> Normal (2*8=16)
+        // 4 cards, 2 cols = 2 rows, height 18 -> Normal (2*9=18)
         assert_eq!(
-            choose_grid_layout(4, 100, 16),
+            choose_grid_layout(4, 100, 18),
             GridLayout {
                 cols: 2,
                 density: CardDensity::Normal
             }
         );
 
-        // 4 cards, 2 cols = 2 rows, height 15 -> Compact (2*5=10 fits)
+        // 4 cards, 2 cols = 2 rows, height 17 -> Compact (2*6=12 fits)
         assert_eq!(
-            choose_grid_layout(4, 100, 15),
+            choose_grid_layout(4, 100, 17),
             GridLayout {
                 cols: 2,
                 density: CardDensity::Compact
@@ -50859,19 +51016,19 @@ mod tests {
     #[test]
     fn choose_grid_layout_density_boundaries() {
         // Density is a function of card count, columns, and height only once the
-        // column count is settled. Spacious=10, Normal=8, Compact=5.
+        // column count is settled. Spacious=11, Normal=9, Compact=6.
 
-        // 1 card, height 11 -> Spacious (1*10=10)
+        // 1 card, height 11 -> Spacious (1*11=11)
         assert_eq!(choose_grid_layout(1, 90, 11).density, CardDensity::Spacious);
 
-        // 1 card, height 10 -> Spacious (1*10=10)
-        assert_eq!(choose_grid_layout(1, 90, 10).density, CardDensity::Spacious);
+        // 1 card, height 10 -> Normal (1*9=9)
+        assert_eq!(choose_grid_layout(1, 90, 10).density, CardDensity::Normal);
 
-        // 2 cards, 1 col, height 18 -> Normal (2*8=16)
+        // 2 cards, 1 col, height 19 -> Normal (2*9=18)
+        assert_eq!(choose_grid_layout(2, 90, 19).density, CardDensity::Normal);
+
+        // 2 cards, 1 col, height 18 -> Normal (2*9=18)
         assert_eq!(choose_grid_layout(2, 90, 18).density, CardDensity::Normal);
-
-        // 2 cards, 1 col, height 17 -> Normal (2*8=16)
-        assert_eq!(choose_grid_layout(2, 90, 17).density, CardDensity::Normal);
     }
 
     /// Issue #588: `MIN_CARD_W` may only ever *widen* the search. If the ceiling
@@ -50892,13 +51049,13 @@ mod tests {
     }
 
     /// Issue #588's reported case and its neighbours. Seven roles on a
-    /// 90-column deck: one column needs 7*5 = 35 rows at the densest tier, two
-    /// columns need 7.div_ceil(2)*5 = 20.
+    /// 90-column deck: one column needs 7*6 = 42 rows at Compact, two
+    /// columns need 7.div_ceil(2)*6 = 24.
     #[test]
     fn choose_grid_layout_widens_only_to_fit_every_card() {
-        // 35 rows available: one column already fits all seven, so nothing is
+        // 42 rows available: one column already fits all seven, so nothing is
         // spent. This is the property that keeps every existing layout intact.
-        assert_eq!(choose_grid_layout(7, 90, 35).cols, 1);
+        assert_eq!(choose_grid_layout(7, 90, 42).cols, 1);
 
         // 25 rows — the reported geometry. One column fits five of seven at
         // Compact; a second column fits all seven with room to spare.
@@ -50910,18 +51067,18 @@ mod tests {
             }
         );
 
-        // 34 rows: one column misses Compact by a single row. The second column
+        // 41 rows: one column misses Compact by a single row. The second column
         // buys back enough height for Normal — the issue's open question
         // answered as it suggests, richer cards over a narrower grid.
         assert_eq!(
-            choose_grid_layout(7, 90, 34),
+            choose_grid_layout(7, 90, 41),
             GridLayout {
                 cols: 2,
                 density: CardDensity::Normal
             }
         );
 
-        // 10 rows: two columns still need 20, and 90 columns allows no third at
+        // 10 rows: two columns still need 24, and 90 columns allows no third at
         // MIN_CARD_W. Nothing fits, so the deck keeps the column count it has
         // always had and the caller signals the overflow instead.
         assert_eq!(
@@ -50967,14 +51124,14 @@ mod tests {
     }
 
     /// Acceptance criterion 1: `card_height` is derived from rendered content,
-    /// so it returns exactly Compact=5 / Normal=8 / Spacious=10. Locks the
+    /// so it returns exactly Compact=6 / Normal=9 / Spacious=11. Locks the
     /// three density-derived values against future drift.
     #[test]
     fn card_height_001_content_derived_values() {
         assert_eq!(CardDensity::Minimal.card_height(), 3);
-        assert_eq!(CardDensity::Compact.card_height(), 5);
-        assert_eq!(CardDensity::Normal.card_height(), 8);
-        assert_eq!(CardDensity::Spacious.card_height(), 10);
+        assert_eq!(CardDensity::Compact.card_height(), 6);
+        assert_eq!(CardDensity::Normal.card_height(), 9);
+        assert_eq!(CardDensity::Spacious.card_height(), 11);
     }
 
     /// Issue #1368: a status row is fitted inside the density's height — the
@@ -50983,7 +51140,8 @@ mod tests {
     #[test]
     fn fit_card_rows_makes_room_for_status_rows() {
         let plan = |d: CardDensity, status| {
-            let budget = d.card_height() as usize - 2;
+            // The borders and the name row are never shed.
+            let budget = d.card_height() as usize - 3;
             fit_card_rows(
                 budget,
                 status,
@@ -51006,9 +51164,9 @@ mod tests {
         assert_eq!(plan(CardDensity::Normal, 2), row(true, 0, false));
         assert_eq!(plan(CardDensity::Spacious, 2), row(true, 2, false));
         assert_eq!(plan(CardDensity::Compact, 2), row(false, 0, false));
-        // Issue #1568: Minimal's one inner row is `Dir:`, and a status row
-        // takes its place.
-        assert_eq!(plan(CardDensity::Minimal, 0), row(true, 0, false));
+        // Issue #13: Minimal's one inner row is the name's, so no row is left
+        // for `Dir:`, which rides that row instead.
+        assert_eq!(plan(CardDensity::Minimal, 0), row(false, 0, false));
         assert_eq!(plan(CardDensity::Minimal, 1), row(false, 0, false));
     }
 
@@ -51017,7 +51175,7 @@ mod tests {
     #[test]
     fn choose_grid_layout_takes_minimal_only_when_compact_fits_nowhere() {
         // 90 columns allows two card columns. 25 rows: one column of Compact
-        // misses (35) but two fit (20). One column of Minimal (21) would fit too,
+        // misses (42) but two fit (24). One column of Minimal (21) would fit too,
         // and must not be preferred over the layout this deck already had.
         assert_eq!(
             choose_grid_layout(7, 90, 25),
@@ -51027,7 +51185,7 @@ mod tests {
             }
         );
 
-        // 79 columns holds one card column. 23 rows: Compact needs 35, Minimal 21.
+        // 79 columns holds one card column. 23 rows: Compact needs 42, Minimal 21.
         assert_eq!(
             choose_grid_layout(7, 79, 23),
             GridLayout {
@@ -51036,7 +51194,7 @@ mod tests {
             }
         );
 
-        // 90 columns, 14 rows: Compact needs 20 even at two columns; Minimal needs
+        // 90 columns, 14 rows: Compact needs 24 even at two columns; Minimal needs
         // 21 at one column and 12 at two, so the deck widens to stay complete.
         assert_eq!(
             choose_grid_layout(7, 90, 14),
@@ -60498,7 +60656,7 @@ mod tests {
     }
 
     /// The names in `expected`, in the top-to-bottom order the frame draws
-    /// their cards. Each name is matched on a card title row, so a name that
+    /// their cards. Each name is matched on a card name row, so a name that
     /// is missing from the frame fails loudly rather than being skipped.
     fn order_drawn_names<'a>(rows: &[String], expected: &[&'a str]) -> Vec<&'a str> {
         let mut found: Vec<(usize, &str)> = expected
@@ -60506,7 +60664,9 @@ mod tests {
             .map(|name| {
                 let row = rows
                     .iter()
-                    .position(|row| row.contains(&format!(" {name} ")))
+                    .position(|row| {
+                        row.contains(&format!("│{name} ")) || row.contains(&format!("┃{name} "))
+                    })
                     .unwrap_or_else(|| {
                         panic!("`{name}` has no card in the frame:\n{}", rows.join("\n"))
                     });

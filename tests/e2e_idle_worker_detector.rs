@@ -37,9 +37,7 @@ fn idle_role_label(role: &str) -> String {
 }
 
 fn has_role_status(grid: &str, role: &str, status: &str) -> bool {
-    let role_needle = format!("\u{00b7} {role}");
-    grid.lines()
-        .any(|line| line.contains(&role_needle) && line.contains(status))
+    common::card_title_has(grid, role, status)
 }
 
 /// Wrap-tolerant wait for `needle` inside the orchestration PANE COLUMN.
@@ -184,7 +182,7 @@ fn idle_worker_011_silent_worker_prompt_is_visible_in_attached_tui() {
         "has not reached the worker",
         "dot-agent-deck (daemon notice)",
     );
-    let (col, row) = deck.wait_for_in_grid("· Orchestrator");
+    let (col, row) = common::wait_for_card(&deck, "Orchestrator");
     deck.click(col, row);
     assert!(
         common::wait_until(Duration::from_secs(20), || {

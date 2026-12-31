@@ -627,7 +627,7 @@ fn journal_restore_201_superseded_startup_cannot_badge_the_successor_as_orchestr
         let deck = control.launch(false);
         let (col, row) = deck.wait_for_in_grid("old-team [×]");
         deck.click(col + 2, row);
-        deck.wait_for_in_grid("· Orchestrator ");
+        common::wait_for_card(&deck, "Orchestrator");
     }
     let daemon = StartupDaemon::new(true, true);
     let deck = daemon.launch(false);
@@ -639,7 +639,7 @@ fn journal_restore_201_superseded_startup_cannot_badge_the_successor_as_orchestr
     });
     let grid = deck.snapshot_grid();
     assert!(
-        !grid.contains("· Orchestrator"),
+        !common::card_is_named(&grid, "Orchestrator"),
         "superseded startup gave daemon B's ordinary agent A's orchestrator name after restart cleanup; trace: {:?}\n{grid}",
         daemon.trace()
     );
@@ -718,8 +718,14 @@ fn journal_restore_202_superseded_startup_cannot_suppress_a_saved_shell() {
 }
 
 fn shell_card_visible(grid: &str) -> bool {
-    grid.lines()
-        .any(|line| line.contains(" · shell") && (line.contains('━') || line.contains('─')))
+    shell_card_count(grid) > 0
+}
+
+fn shell_card_count(grid: &str) -> usize {
+    common::card_headings(grid)
+        .iter()
+        .filter(|card| card.row == "shell" || card.row.starts_with("shell "))
+        .count()
 }
 
 /// Scenario: Start the real TUI on A's coordinator, pause after its startup listing passes the gate and seeds its cards, then reconnect the subscriber to B's ordinary agent on reused pane 1. Resuming startup must leave B not titled Orchestrator after restart cleanup; the same flow without a restart keeps A's coordinator so titled.
@@ -732,7 +738,7 @@ fn journal_restore_211_restart_after_startup_gate_cannot_badge_the_successor() {
         control.resume_after_gate();
         let (col, row) = deck.wait_for_in_grid("old-team [×]");
         deck.click(col + 2, row);
-        deck.wait_for_in_grid("· Orchestrator ");
+        common::wait_for_card(&deck, "Orchestrator");
     }
     let daemon = StartupDaemon::with_window(true, true, true);
     let deck = daemon.launch(false);
@@ -746,7 +752,7 @@ fn journal_restore_211_restart_after_startup_gate_cannot_badge_the_successor() {
     });
     let grid = deck.snapshot_grid();
     assert!(
-        !grid.contains("· Orchestrator"),
+        !common::card_is_named(&grid, "Orchestrator"),
         "restart after the startup gate gave B's ordinary agent A's orchestrator name after restart cleanup; trace: {:?}\n{grid}",
         daemon.trace()
     );
@@ -822,7 +828,7 @@ fn journal_restore_223_failed_relist_cannot_duplicate_the_successors_saved_shell
             "fixture: only the failure case refuses B's decision-time list; trace: {trace:?}"
         );
         let grid = deck.snapshot_grid();
-        let shell_cards = grid.lines().filter(|line| shell_card_visible(line)).count();
+        let shell_cards = shell_card_count(&grid);
         assert!(
             shell_cards == 1 && !trace.iter().any(|line| line.starts_with("start:")),
             "a failed re-list means unknown, not an empty daemon: keep B's existing saved shell without replay or duplicate cards (fail_relist={fail_relist}, shell_cards={shell_cards}); trace: {trace:?}\n{grid}"
@@ -851,7 +857,7 @@ fn journal_restore_244_exhausted_startup_listings_cannot_replay_the_saved_worksp
         );
     }
     let grid = deck.snapshot_grid();
-    let shell_cards = grid.lines().filter(|line| shell_card_visible(line)).count();
+    let shell_cards = shell_card_count(&grid);
     assert!(
         shell_cards == 1 && !trace.iter().any(|line| line.starts_with("start:")),
         "startup listings that were all dropped mean what runs is not known, not an empty \

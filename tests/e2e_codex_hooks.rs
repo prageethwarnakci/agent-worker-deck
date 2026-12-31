@@ -283,7 +283,9 @@ fn codex_hooks_003_non_codex_launcher_gets_startup_integration() {
     deck.send_bytes(b"\x04");
     deck.wait_for_string("Dir:");
     assert!(
-        deck.wait_for_grid_string_within("Codex ·", Duration::from_secs(15)),
+        deck.wait_for_grid_predicate_within(Duration::from_secs(15), |grid| {
+            common::any_card_title_has(grid, " Codex ")
+        }),
         "the non-codex launcher never produced a Codex card after startup install+trust:\n{}",
         deck.snapshot_grid()
     );
@@ -295,9 +297,8 @@ fn codex_hooks_003_non_codex_launcher_gets_startup_integration() {
     );
 }
 
-/// The Codex card's header row, from its left edge to the first top-right
-/// corner on that row: `┏ ▸ 1 Codex · <dir> ━━━ ● Idle ┓`, where the card shows
-/// its status.
+/// The Codex card's top border, from corner to corner:
+/// `┏ ▸ 1 Codex ━━━ ● Idle ┓`, where the card shows its status.
 ///
 /// Scoped to the card because the dashboard also shows the focused agent's
 /// pane, and that pane is real Codex painting its own words. PRD #1631's
@@ -305,10 +306,11 @@ fn codex_hooks_003_non_codex_launcher_gets_startup_integration() {
 /// found Codex's own `• Working (8s • esc to interrupt) · Running hook` status
 /// line, which Codex paints while its turn-end hook runs, after the card had
 /// already gone Idle on that hook's event. The card read `● Idle` throughout.
-fn codex_card_header(grid: &str) -> Option<&str> {
-    let row = grid.lines().find(|line| line.contains("Codex · "))?;
-    let end = row.find(['┓', '┐']).unwrap_or(row.len());
-    Some(&row[..end])
+fn codex_card_header(grid: &str) -> Option<String> {
+    common::card_headings(grid)
+        .into_iter()
+        .map(|card| card.top)
+        .find(|top| top.starts_with(['┌', '┏']) && top.contains(" Codex "))
 }
 
 /// Issue #1493: the dashboard shows the Codex card as Idle, and only Idle, for

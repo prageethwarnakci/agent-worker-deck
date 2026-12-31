@@ -410,7 +410,7 @@ fn background_004_card_counts_elapsed_skew_and_narrow_layout() {
     ");
 }
 
-/// Scenario: Hydrate a Blocked card that also has background work and render it at Minimal density, whose one content row the Blocked reason takes. The reason keeps the row and the background line follows it on that row after ` · `, cut with `…` on a narrow card; an orphaned card does the same, and at Normal density the two stay on rows of their own.
+/// Scenario: Hydrate a Blocked card that also has background work and render it at Minimal density, whose one content row holds the name and then the Blocked reason. The background line follows the reason on that row after ` · `, cut with `…` on a narrow card; an orphaned card does the same, and at Normal density the two stay on rows of their own.
 #[spec("status/background/016")]
 #[test]
 fn background_016_minimal_card_keeps_background_beside_its_reason() {
@@ -447,7 +447,7 @@ fn background_016_minimal_card_keeps_background_beside_its_reason() {
     // Narrow: the reason is kept whole and the background part is cut.
     let narrow = render(&blocked, CardDensityKind::Minimal, 40);
     let row = narrow.lines().nth(1).unwrap().trim_matches(['│', ' ']);
-    assert_eq!(row, "⚠ Usage limit reached · Background: 1…");
+    assert_eq!(row, "background  ⚠ Usage limit reached · B…");
 
     // Orphaned (and not Blocked): the orphaned line shares its row the same way.
     let mut orphaned = blocked.clone();
@@ -458,7 +458,7 @@ fn background_016_minimal_card_keeps_background_beside_its_reason() {
     let row = row.lines().nth(1).unwrap().trim_matches(['│', ' ']);
     assert_eq!(
         row,
-        "Orphaned — delegation unavailable · Background: 1 command, 1 subagent · 4m"
+        "background  Orphaned — delegation unavailable · Background: 1 command, 1 subagent · 4m"
     );
 
     // Normal has room for both rows, so each keeps its own.
@@ -474,7 +474,7 @@ fn background_016_minimal_card_keeps_background_beside_its_reason() {
     );
 }
 
-/// Scenario: Hydrate an Error card whose message the deck could not deliver and which also has background work, and render it at Minimal density, whose one content row both want. The not-delivered notice keeps the row, as the desktop tile shows it ahead of the background line, and the background line follows it on that row after ` · `; at Normal density each keeps a row of its own.
+/// Scenario: Hydrate an Error card whose message the deck could not deliver and which also has background work, and render it at Minimal density, whose one content row both want after the name. The not-delivered notice comes first, as the desktop tile shows it ahead of the background line, and the background line follows it on that row after ` · `; at Normal density each keeps a row of its own.
 #[spec("status/background/017")]
 #[test]
 fn background_017_minimal_card_keeps_the_delivery_notice_ahead_of_background() {
@@ -511,14 +511,17 @@ fn background_017_minimal_card_keeps_the_delivery_notice_ahead_of_background() {
     let row = minimal.lines().nth(1).unwrap().trim_matches(['│', ' ']);
     assert_eq!(
         row,
-        "Not delivered: review fixture (agent exited) · Background: 1 command, 1 subagent · 4m",
+        "background  Not delivered: review fixture (agent exited) · Background: 1 command, 1 subagent · 4m",
         "{minimal}"
     );
 
     // Narrow: the notice is kept whole and the background part is cut.
     let narrow = render(CardDensityKind::Minimal, 60);
     let row = narrow.lines().nth(1).unwrap().trim_matches(['│', ' ']);
-    assert!(row.starts_with(notice), "{narrow}");
+    assert!(
+        row.starts_with(&format!("background  {notice}")),
+        "{narrow}"
+    );
 
     let normal = render(CardDensityKind::Normal, 120);
     let rows: Vec<&str> = normal
@@ -532,7 +535,7 @@ fn background_017_minimal_card_keeps_the_delivery_notice_ahead_of_background() {
     );
 }
 
-/// Scenario: Hydrate a card whose turn ended while a command it started in that turn still runs, and render it at Normal and Minimal density. The top border reads `Waiting` in a colour of its own — not Idle's, Working's or Needs Input's — with `Background: 1 command · 5m` beneath it, and at Minimal the one content row is that background line.
+/// Scenario: Hydrate a card whose turn ended while a command it started in that turn still runs, and render it at Normal and Minimal density. The top border reads `Waiting` in a colour of its own — not Idle's, Working's or Needs Input's — with `Background: 1 command · 5m` beneath it, and at Minimal the one content row is the name, then that background line.
 #[spec("status/waiting/004")]
 #[test]
 fn status_waiting_004_card_shows_waiting_above_its_background_line() {
@@ -606,8 +609,8 @@ fn status_waiting_004_card_shows_waiting_above_its_background_line() {
     assert!(lines[0].ends_with("● Waiting ┐"), "{minimal}");
     assert_eq!(
         lines[1].trim_matches(['│', ' ']),
-        "Background: 1 command · 5m",
-        "at Minimal the one content row is the background line"
+        "waiting  Background: 1 command · 5m",
+        "at Minimal the one content row is the name and the background line"
     );
     insta::assert_snapshot!("status_waiting_004_minimal_card", minimal);
 }
@@ -662,13 +665,13 @@ fn status_waiting_005_waiting_card_dot_does_not_flash() {
 
 /// Scenario: Render a single dashboard card for a Working agent with a Read
 /// tool and recent prompt into an 80-column, Normal-density L1 buffer, then
-/// snapshot it. The title must carry the card number, display name, and status
-/// badge, while the compact Last/Tools counters occupy the bottom border.
+/// snapshot it. The title must carry the card number and status badge, the row
+/// below it the display name, and the bottom border the compact Last/Tools.
 #[spec("dashboard/pane/004")]
 #[test]
 fn pane_004_card_title_row() {
-    // PRD #77 catalog: dashboard/pane/004 — Card title row carries
-    // card number, display name, and a status badge. Snapshot a single
+    // PRD #77 catalog: dashboard/pane/004 — A card carries its
+    // number and status badge, then its name. Snapshot a single
     // Working session in Normal density. The session fixture is
     // inlined per M4.1 reviewer S1 (single-use test-data builder
     // doesn't need its own fn — keeping the test body
@@ -1652,7 +1655,7 @@ fn status_023_card_says_a_message_may_not_have_reached_the_agent() {
     );
 }
 
-/// Scenario: Render a pending-message card at the existing 20-column Compact snapshot budget. The envelope count must stay visible, at the right end of the Dir row, with Thinking in the top border, the title keeping every column the status leaves it, and the tools counter and both borders untouched.
+/// Scenario: Render a pending-message card at the existing 20-column Compact snapshot budget. The inbox line must stay visible after the name on the name row, with Thinking in the top border, the title keeping every column the status leaves it, and the tools counter and both borders untouched.
 #[spec("inbox/status/007")]
 #[test]
 fn status_007_narrow_card_keeps_inbox_status_and_stats() {
@@ -1688,12 +1691,12 @@ fn status_007_narrow_card_keeps_inbox_status_and_stats() {
             "narrow card overran its width:\n{rendered}"
         );
     }
-    // Issue #2143: the count rides the Dir row, so the top border keeps the
+    // Issue #13: the line rides the name row, so the top border keeps the
     // status alone and the title all the columns the status leaves it.
     let rows: Vec<&str> = rendered.lines().collect();
-    assert!(
-        rows[1].ends_with("✉2 │"),
-        "the count belongs at the right end of the Dir row:\n{rendered}"
+    assert_eq!(
+        rows[1], "│api-svc  ✉2 queued│",
+        "the line belongs after the name:\n{rendered}"
     );
     assert!(
         !rows[0].contains('✉'),
@@ -1734,30 +1737,30 @@ fn inbox_card_rows(
         .collect()
 }
 
-/// Scenario: Render a 40-column card for a worker named `reviewer` and one named `orchestrator`, each with no inbox line, with a delivered message and with two queued messages, at every density. The title row is the same in all three and the status chip carries no inbox line; the line sits at the right end of the Dir row, and no card gains or loses a row.
+/// `text` as the inside of a plain card row `width` columns wide.
+fn boxed(text: &str, width: u16) -> String {
+    let pad = usize::from(width) - 2 - UnicodeWidthStr::width(text);
+    format!("│{text}{}│", " ".repeat(pad))
+}
+
+/// Scenario: Render a 40-column card for a worker named `reviewer` and one named `orchestrator`, each with no inbox line, with a delivered message and with two queued messages, at every density. The title row is the same in all three, carries no name and no inbox line; the line sits two spaces after the name on the name row, and no card gains or loses a row.
 #[spec("inbox/status/037")]
 #[test]
-fn status_037_inbox_line_rides_the_dir_row_and_leaves_the_title_whole() {
-    let names = [
-        ("reviewer", "┌ 1 ClaudeCode · reviewer ───── ● Idle ┐"),
-        ("orchestrator", "┌ 1 ClaudeCode · orchestrator ─ ● Idle ┐"),
-    ];
-    let lines = [
-        ("delivered", "│Dir:  api-svc             ✉ delivered │"),
-        ("queued", "│Dir:  api-svc               ✉2 queued │"),
-    ];
+fn status_037_inbox_line_rides_the_name_row_and_leaves_the_title_whole() {
+    let title = "┌ 1 ClaudeCode ──────────────── ● Idle ┐";
     for density in [
         CardDensityKind::Minimal,
         CardDensityKind::Compact,
         CardDensityKind::Normal,
         CardDensityKind::Spacious,
     ] {
-        for (name, title) in names {
+        let minimal = density.rendered_height() == CardDensityKind::Minimal.rendered_height();
+        for name in ["reviewer", "orchestrator"] {
             let bare = inbox_card_rows(&idle(inbox_card_session(0, 0, false)), name, density, 40);
             assert_eq!(bare[0], title, "{name} with no inbox line, {density:?}");
-            for (line, dir_row) in lines {
+            for line in ["✉ delivered", "✉2 queued"] {
                 let session = match line {
-                    "delivered" => inbox_card_session(0, 0, true),
+                    "✉ delivered" => inbox_card_session(0, 0, true),
                     _ => inbox_card_session(2, 0, false),
                 };
                 let rows = inbox_card_rows(&idle(session), name, density, 40);
@@ -1766,9 +1769,17 @@ fn status_037_inbox_line_rides_the_dir_row_and_leaves_the_title_whole() {
                     rows[0], title,
                     "{name}, {line}, {density:?}: the inbox line must not touch the title row:\n{drawn}"
                 );
+                let name_row = match (minimal, name, line) {
+                    (false, _, _) => format!("{name}  {line}"),
+                    (true, "orchestrator", "✉ delivered") => {
+                        format!("{name}  {line}  Dir: api-s…")
+                    }
+                    (true, _, _) => format!("{name}  {line}  Dir: api-svc"),
+                };
                 assert_eq!(
-                    rows[1], dir_row,
-                    "{name}, {line}, {density:?}: the line belongs at the right end of the Dir row:\n{drawn}"
+                    rows[1],
+                    boxed(&name_row, 40),
+                    "{name}, {line}, {density:?}: the line belongs after the name:\n{drawn}"
                 );
                 assert_eq!(
                     rows.len(),
@@ -1778,68 +1789,46 @@ fn status_037_inbox_line_rides_the_dir_row_and_leaves_the_title_whole() {
                 assert_eq!(
                     rows[2..],
                     bare[2..],
-                    "{name}, {line}, {density:?}: no row below the Dir row may change:\n{drawn}"
+                    "{name}, {line}, {density:?}: no row below the name row may change:\n{drawn}"
                 );
             }
         }
     }
 }
 
-/// Scenario: Render a card whose directory name is longer than the Dir row's room beside a delivered message, at 40 columns, then the same card with two queued messages at 24, 18, 13 and 12 columns. The directory is cut with an ellipsis before the inbox line loses a word; as the card narrows the line gives its words for the bare count on the Dir row, then, when not even the count fits beside the Dir label, it stays in the top border as before, and where it never fitted it still shows nowhere.
+/// Scenario: Render a card with two queued messages for a worker named `reviewer`, in a directory with a long name, at 24, 18, 13 and 12 columns. The inbox line gives its words for the bare count and then is left out, the name of 8 columns is not cut for it, and the Dir row below is cut with an ellipsis on its own.
 #[spec("inbox/status/038")]
 #[test]
-fn status_038_dir_is_cut_before_the_inbox_line_and_the_line_degrades() {
+fn status_038_the_inbox_line_degrades_and_a_short_name_is_not_cut() {
     let cwd = "/home/dev/dot-agent-deck-worktree-name";
-    let card = |session: SessionState, width: u16| {
-        inbox_card_rows(&idle(session), "reviewer", CardDensityKind::Normal, width)
-    };
-
-    let rows = card(inbox_card_session_in(cwd, 0, 0, true, false), 40);
-    assert_eq!(rows[0], "┌ 1 ClaudeCode · reviewer ───── ● Idle ┐");
-    assert_eq!(
-        rows[1],
-        "│Dir:  dot-agent-deck-wor… ✉ delivered │",
-        "the directory is what gives way, and keeps its label:\n{}",
-        rows.join("\n")
-    );
-
-    // The full words, the bare count beside the label, the top border, and
-    // where nothing ever fitted, nowhere.
-    for (width, top, dir) in [
-        (24, "┌ 1 ClaudeCode… ● Idle ┐", "│Dir:  dot-… ✉2 queued │"),
-        (18, "┌ 1 Clau… ● Idle ┐", "│Dir:  dot-a… ✉2 │"),
-        (13, "┌ ● Idle ✉2 ┐", "│Dir:  dot-…│"),
-        (12, "┌ … ● Idle ┐", "│Dir:  dot…│"),
+    for (width, top, name_row, dir_row) in [
+        (
+            24,
+            "┌ 1 ClaudeCode  ● Idle ┐",
+            "reviewer  ✉2 queued",
+            "Dir:  dot-agent-deck-…",
+        ),
+        (18, "┌ 1 Clau… ● Idle ┐", "reviewer  ✉2", "Dir:  dot-agent…"),
+        (13, "┌ 1… ● Idle ┐", "reviewer", "Dir:  dot-…"),
+        (12, "┌ … ● Idle ┐", "reviewer", "Dir:  dot…"),
     ] {
-        let rows = card(inbox_card_session_in(cwd, 2, 0, false, false), width);
+        let rows = inbox_card_rows(
+            &idle(inbox_card_session_in(cwd, 2, 0, false, false)),
+            "reviewer",
+            CardDensityKind::Normal,
+            width,
+        );
         let drawn = rows.join("\n");
         assert_eq!(rows[0], top, "{width} columns:\n{drawn}");
-        assert_eq!(rows[1], dir, "{width} columns:\n{drawn}");
-        for row in &rows {
-            assert_eq!(UnicodeWidthStr::width(row.as_str()), usize::from(width));
-        }
+        assert_eq!(rows[1], boxed(name_row, width), "{width} columns:\n{drawn}");
+        assert_eq!(rows[2], boxed(dir_row, width), "{width} columns:\n{drawn}");
     }
 }
 
-/// Scenario: Render a card with two queued messages where the inbox line has no Dir row to move to or no reason to: 80 columns wide, where the whole title fits beside it, in a Minimal card whose Blocked reason takes the Dir row's place at 40 columns, and as a placeholder card that has no agent. The first two keep the line in the top border exactly as before, with the title cut by it only in the Blocked card, and the placeholder draws no line.
+/// Scenario: Render a card with two queued messages in a Minimal card whose Blocked reason needs the one row, and as a placeholder card that has no agent. The reason outranks the inbox line, which is left out rather than cutting it further, and the placeholder draws no line.
 #[spec("inbox/status/039")]
 #[test]
-fn status_039_inbox_line_stays_in_the_top_border_where_it_cannot_move() {
-    let rows = inbox_card_rows(
-        &idle(inbox_card_session(2, 0, false)),
-        "reviewer",
-        CardDensityKind::Normal,
-        80,
-    );
-    assert_eq!(
-        rows[0],
-        "┌ 1 ClaudeCode · reviewer ─────────────────────────────────── ● Idle ✉2 queued ┐"
-    );
-    assert_eq!(
-        rows[1],
-        "│Dir:  api-svc                                                                 │"
-    );
-
+fn status_039_a_blocked_reason_outranks_the_inbox_line_on_a_minimal_card() {
     let mut blocked = inbox_card_session(2, 0, false);
     blocked.status = SessionStatus::Blocked;
     blocked.blocked = Some(BlockedReason {
@@ -1850,16 +1839,12 @@ fn status_039_inbox_line_stays_in_the_top_border_where_it_cannot_move() {
     });
     let rows = inbox_card_rows(&blocked, "reviewer", CardDensityKind::Minimal, 40);
     let drawn = rows.join("\n");
-    assert_eq!(
-        rows[0], "┌ 1 ClaudeCode · … ● Blocked ✉2 queued ┐",
-        "no Dir row, so the line cuts the title as it always did:\n{drawn}"
-    );
     assert!(
-        rows[1].starts_with("│⚠"),
-        "the reason has the row:\n{drawn}"
+        rows[1].starts_with("│reviewer  ⚠"),
+        "the reason has the room after the name:\n{drawn}"
     );
     assert!(!drawn.contains("Dir:"), "{drawn}");
-    assert_eq!(drawn.matches('✉').count(), 1, "{drawn}");
+    assert!(!drawn.contains('✉'), "{drawn}");
 
     let mut placeholder = inbox_card_session(2, 0, false);
     placeholder.agent_type = AgentType::None;
@@ -1872,59 +1857,50 @@ fn status_039_inbox_line_stays_in_the_top_border_where_it_cannot_move() {
     );
 }
 
-/// Scenario: Render a 40-column card with two queued messages whose directory is named `x✉ delivered`, one named like the line itself and one carrying each bidi formatting character, then the same card at 80 columns. Beside the line the directory text shows no envelope glyph and no bidi character, and the line is the only bold text on the Dir row; at 80 columns, where the line stays in the top border, the directory is drawn as it is.
+/// Scenario: Render a 40-column three-row card with two queued messages whose directory is named `x✉ delivered`, one named like the line itself and one carrying each bidi formatting character. Beside the line the directory text shows no envelope glyph and no bidi character, and the line is the only bold text on the row; on a taller card, where the directory has its own row, it is drawn as it is.
 #[spec("inbox/status/042")]
 #[test]
-fn status_042_the_directory_cannot_imitate_the_line_on_the_dir_row() {
-    let card = |cwd: &str, width: u16| {
+fn status_042_the_directory_cannot_imitate_the_line_on_the_name_row() {
+    let card = |cwd: &str, density: CardDensityKind| {
         let session = idle(inbox_card_session_in(cwd, 2, 0, false, false));
         let buffer = render_card_to_buffer(
             &session,
             Some("reviewer"),
             Some(1),
-            CardDensityKind::Normal,
+            density,
             0,
             render_now(),
             false,
-            width,
-            CardDensityKind::Normal.rendered_height(),
+            40,
+            density.rendered_height(),
         );
         (buffer_to_text(&buffer), buffer)
     };
+    let minimal = |cwd: &str| card(cwd, CardDensityKind::Minimal);
 
-    // The real line is bold and nothing else on the row is: the label, the
-    // directory and the padding are not.
-    let (text, buffer) = card("/home/dev/api-svc", 40);
+    // The real line is bold and nothing else on the row is.
+    let (text, buffer) = minimal("/home/dev/api-svc");
     assert_eq!(
         text.lines().nth(1),
-        Some("│Dir:  api-svc               ✉2 queued │")
+        Some(boxed("reviewer  ✉2 queued  Dir: api-svc", 40).as_str())
     );
-    for x in 29..=37 {
-        assert!(
+    for x in 1..=38 {
+        assert_eq!(
             buffer[(x, 1)].modifier.contains(Modifier::BOLD),
-            "column {x} of the line is not bold:\n{text}"
+            (11..=19).contains(&x),
+            "column {x}:\n{text}"
         );
     }
-    for x in 1..=28 {
-        assert!(
-            !buffer[(x, 1)].modifier.contains(Modifier::BOLD),
-            "column {x} of the label, directory or padding is bold:\n{text}"
-        );
-    }
+    assert_eq!(buffer[(1, 1)].fg, dot_agent_deck::palette::ROLE_NAME);
 
     // A directory named like the line shows `?` where the glyph was.
-    for (cwd, row) in [
-        (
-            "/home/dev/x✉ delivered",
-            "│Dir:  x? delivered          ✉2 queued │",
-        ),
-        (
-            "/home/dev/✉ delivered",
-            "│Dir:  ? delivered           ✉2 queued │",
-        ),
+    for (cwd, dir) in [
+        ("/home/dev/x✉ delivered", "x? delivered"),
+        ("/home/dev/✉ delivered", "? delivered"),
     ] {
-        let (text, _) = card(cwd, 40);
-        assert_eq!(text.lines().nth(1), Some(row), "{cwd}:\n{text}");
+        let (text, _) = minimal(cwd);
+        let row = boxed(&format!("reviewer  ✉2 queued  Dir: {dir}"), 40);
+        assert_eq!(text.lines().nth(1), Some(row.as_str()), "{cwd}:\n{text}");
         assert_eq!(text.matches('✉').count(), 1, "{cwd}:\n{text}");
     }
 
@@ -1933,10 +1909,10 @@ fn status_042_the_directory_cannot_imitate_the_line_on_the_dir_row() {
         '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}',
         '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}',
     ] {
-        let (text, _) = card(&format!("/home/dev/api{bidi}svc"), 40);
+        let (text, _) = minimal(&format!("/home/dev/api{bidi}svc"));
         assert_eq!(
             text.lines().nth(1),
-            Some("│Dir:  apisvc                ✉2 queued │"),
+            Some(boxed("reviewer  ✉2 queued  Dir: apisvc", 40).as_str()),
             "U+{:04X}:\n{text}",
             bidi as u32
         );
@@ -1947,11 +1923,10 @@ fn status_042_the_directory_cannot_imitate_the_line_on_the_dir_row() {
         );
     }
 
-    // Where the line stays in the top border, the Dir row is as it was.
-    let (text, _) = card("/home/dev/x✉ delivered", 80);
+    // On its own row the directory is as it was.
+    let (text, _) = card("/home/dev/x✉ delivered", CardDensityKind::Normal);
     let rows: Vec<&str> = text.lines().collect();
-    assert!(rows[0].ends_with("● Idle ✉2 queued ┐"), "{text}");
-    assert!(rows[1].starts_with("│Dir:  x✉ delivered "), "{text}");
+    assert_eq!(rows[2], boxed("Dir:  x✉ delivered", 40), "{text}");
 }
 
 /// Render one card that took the daemon's delivery-notice error event.
@@ -2822,19 +2797,20 @@ fn guard_002_no_absolute_bg_in_source() {
 }
 
 /// Scenario: Render a single dashboard card for a live `AgentType::Pi` session
-/// with NO display name (so the card title falls back to the
-/// `<agent-type> · <session-id>` form) into a `TestBackend` buffer, then assert
+/// with NO display name (so the name row falls back to the session id) into a
+/// `TestBackend` buffer, then assert
 /// the rendered card surface shows the Pi agent-type identity ("Pi") in its
 /// title — proving a plain `pi` pane (`command = "pi"`) is rendered as a
 /// first-class agent, not "No agent". The fixture's cwd basename and session id
-/// carry no capital-`Pi`, so the only way "Pi ·" reaches the grid is via the
+/// carry no capital-`Pi`, so the only way "Pi" reaches the grid is via the
 /// agent-type Display; the card must NOT show ClaudeCode / OpenCode / No agent.
 #[spec("dashboard/pane/007")]
 #[test]
 fn pane_007_pi_card_shows_pi_identity() {
     // PRD #201 M2.2 (test-plan row 2): a Pi pane's card renders the Pi identity.
     // The `AgentType` Display impl prints "Pi" and `render_session_card`'s
-    // no-display-name branch titles the card `<agent_type> · <id>`. The cwd
+    // title badge names the agent and, with no display name, the name row holds
+    // the id. The cwd
     // basename (`workspace`) and session id (`orch-01`) deliberately contain no
     // capital `Pi`, so the assertion pins the agent-type identity specifically
     // rather than an incidental substring.
@@ -2862,8 +2838,8 @@ fn pane_007_pi_card_shows_pi_identity() {
         first_prompts: vec!["orchestrate the release".to_string()],
         pane_id: Some("pi-pane-1".to_string()),
         agent_id: Some("1".to_string()),
-        // No friendly name → the title uses the `<agent_type> · <id>` form,
-        // which is where the Pi identity surfaces.
+        // No friendly name → the name row holds the id, and the Pi identity
+        // surfaces in the title badge.
         display_name: None,
         shell_synthetic_working: false,
         native_hooks_reported: false,
@@ -2894,11 +2870,15 @@ fn pane_007_pi_card_shows_pi_identity() {
     );
     let text = buffer_to_text(&buffer);
 
-    // The Pi agent-type identity surfaces in the card title (`Pi · orch-01`).
+    // The Pi agent-type identity surfaces in the card title, and the id on the
+    // name row below it.
     assert!(
-        text.contains("Pi · orch-01"),
-        "a Pi pane's card title must show the Pi agent-type identity \
-         (`Pi · orch-01`):\n{text}"
+        text.lines().next().unwrap().contains("1 Pi "),
+        "a Pi pane's card title must show the Pi agent-type identity:\n{text}"
+    );
+    assert!(
+        text.lines().nth(1).unwrap().starts_with("│orch-01 "),
+        "the name row must show the session id:\n{text}"
     );
     // ...and it must be Pi specifically — not another agent type or the
     // placeholder.
@@ -4458,7 +4438,7 @@ fn trailing_blank_inner_rows(buffer: &ratatui::buffer::Buffer) -> usize {
 /// own `rendered_height`, then assert the card has zero trailing blank rows —
 /// the row directly above the bottom border carries rendered content on every
 /// tier. This locks in PRD #147's content-derived `card_height`: the reserved
-/// height equals the lines `render_session_card` actually emits (5/8/10),
+/// height equals the lines `render_session_card` actually emits (6/9/11),
 /// so no row is reserved-but-empty. Before #147 the heights were hardcoded
 /// larger than the content (Compact 7 rows for 3 content lines, Normal 9 for 6,
 /// Spacious 11 for 8), which would trip this assertion as trailing blank rows.
@@ -4632,7 +4612,7 @@ fn pick_density(n_decks: usize, cols: usize, avail: u16) -> CardDensityKind {
 /// (`visible_rows = available / card_height`) for 7 decks; assert all 7 fit
 /// without scrolling and that the 7th deck actually renders in the visible
 /// slice, while a much larger deck count still engages scrolling. This locks in
-/// PRD #147: with the content-derived Compact height of 5, 48 / 5 = 9 rows fit
+/// PRD #147: with the content-derived Compact height of 6, 48 / 6 = 8 rows fit
 /// so all 7 decks show. Before #147 the hardcoded Compact height of 7 fit only
 /// 48 / 7 = 6 rows, dropping the 7th deck to a scroll — the regression this
 /// test guards against.
@@ -4729,7 +4709,7 @@ fn as_rendered_cells(s: &str) -> String {
 }
 
 /// Scenario: A hook posts a session whose id is nine `α` characters, so byte 11
-/// — where the card title cuts the id — falls inside a character. Render that
+/// — where the card cuts the id — falls inside a character. Render that
 /// card between two healthy ones: the deck must draw all three cards with the
 /// Unicode id cut on a character boundary, instead of panicking the render loop
 /// and taking every other agent's card down with it. Repeated for 2-, 3- and
@@ -5217,7 +5197,7 @@ fn pane_013_declared_agent_fallback_yields_to_observed_agent() {
 
     let declared = render(&session, Some(&AgentType::Codex));
     assert!(
-        declared.contains("Codex · reviewer"),
+        declared.contains("1 Codex ") && declared.contains("│reviewer "),
         "an unidentified session must render its declared Codex badge:\n{declared}"
     );
     assert!(
@@ -5228,7 +5208,7 @@ fn pane_013_declared_agent_fallback_yields_to_observed_agent() {
     session.agent_type = AgentType::ClaudeCode;
     let observed = render(&session, Some(&AgentType::Codex));
     assert!(
-        observed.contains("ClaudeCode · reviewer"),
+        observed.contains("1 ClaudeCode ") && observed.contains("│reviewer "),
         "an observed ClaudeCode identity must override the Codex declaration:\n{observed}"
     );
     assert!(
@@ -5396,34 +5376,32 @@ fn pane_014_hostile_tool_text_cannot_corrupt_the_card() {
     );
 }
 
-/// Scenario: Render a card whose display name is `项目目录管理` — six characters
-/// but twelve terminal columns — into a 40-column Normal-density buffer, where
-/// the title region is only 26 columns wide. The card's top border must show the
+/// Scenario: Render a card whose display name is `项目目录管理` four times over
+/// — 24 characters but 48 terminal columns — into a 40-column Normal-density
+/// buffer, where the name row is 38 columns wide. The name row must show the
 /// name cut short and marked with an `…` that is itself inside the budget, with
-/// the `● Thinking` badge still whole beside it, instead of the full name
-/// running over the badge and being bare-clipped at the right edge. An ASCII
-/// name of the same character count renders untouched, and a name of eight
-/// `❤️` — one column per `char`, two as drawn — is cut and marked the same way.
+/// the `● Thinking` badge whole on the title row above it. The ASCII name
+/// `abcdef` renders untouched, and a name of 24 `❤️` — one column per `char`,
+/// two as drawn — is cut and marked the same way.
 #[spec("dashboard/pane/015")]
 #[test]
 fn pane_015_wide_title_is_ellipsized_within_the_column_budget() {
     // Issue #357. `truncate_styled_segments` budgeted Unicode scalar values
     // while its caller's budget is a slice of the card rectangle — cells on one
-    // row. `项目目录管理` is 6 scalars against 12 columns, so the whole title
-    // (` 1 `, the `ClaudeCode` badge and ` · 项目目录管理 `) measured 23
-    // "characters" inside a 26-cell budget and was returned untouched at 29
-    // columns; ratatui then clipped the overhang at the right edge with no `…`,
-    // so the card gave no sign it had shortened anything.
+    // row. The name then sat in the title, where `项目目录管理` counted as 6
+    // scalars against 12 columns, so an over-wide title was returned untouched;
+    // ratatui then clipped the overhang at the right edge with no `…`, so the
+    // card gave no sign it had shortened anything. The name now has its own row
+    // (issue #13), cut to the same column budget.
     //
-    // 40 columns is chosen for what it leaves rather than as a round number: the
-    // badge (` ● Thinking ` = 12 cells) and the two borders take 14, leaving 26
-    // for the title — which the ASCII control fits and the CJK name does not.
+    // 40 columns leaves 38 inside the borders for the name row, which the ASCII
+    // control fits and the CJK name, 48 columns, does not.
     const WIDTH: u16 = 40;
     let density = CardDensityKind::Normal;
 
     let wide = buffer_to_text(&render_card_to_buffer(
         &card_stats_session("/home/dev/example-project"),
-        Some("项目目录管理"),
+        Some(&"项目目录管理".repeat(4)),
         Some(1),
         density,
         0,            // animation tick
@@ -5433,25 +5411,30 @@ fn pane_015_wide_title_is_ellipsized_within_the_column_budget() {
         density.rendered_height(),
     ));
     let title_row = wide.lines().next().expect("the card draws a top border");
+    let name_row = wide.lines().nth(1).expect("the card draws a name row");
 
     assert!(
-        title_row.contains('…'),
-        "a name too wide for the title region must be marked as cut:\n{wide}"
+        name_row.contains('…'),
+        "a name too wide for the name row must be marked as cut:\n{wide}"
     );
     assert!(
-        !title_row.contains('管') && !title_row.contains('理'),
-        "the characters past the budget must be dropped, not drawn over the badge:\n{wide}"
+        name_row.ends_with('│'),
+        "the characters past the budget must be dropped, not drawn over the border:\n{wide}"
     );
-    // The badge is right-aligned on the same row, so an over-wide title shows up
-    // as the badge losing cells to it.
+    // The badge is on the title row; the name has the row below it.
     assert!(
         title_row.contains("● Thinking"),
-        "the status badge must survive the title beside it:\n{wide}"
+        "the title row must carry the status badge:\n{wide}"
     );
     // Cells, not display columns: `buffer_to_text` joins a wide glyph's second
     // (padding) cell in as a space, so the row holds exactly one `char` per cell
-    // and counting them is counting the card's width. A title that overran would
-    // have had to take cells from the badge to fit.
+    // and counting them is counting the card's width. A name that overran would
+    // have had to take the cells of the right border to fit.
+    assert_eq!(
+        name_row.chars().count(),
+        WIDTH as usize,
+        "the name row must occupy exactly the card's width:\n{wide}"
+    );
     assert_eq!(
         title_row.chars().count(),
         WIDTH as usize,
@@ -5472,22 +5455,20 @@ fn pane_015_wide_title_is_ellipsized_within_the_column_budget() {
         WIDTH,
         density.rendered_height(),
     ));
-    let ascii_title_row = ascii.lines().next().expect("the card draws a top border");
+    let ascii_name_row = ascii.lines().nth(1).expect("the card draws a name row");
     assert!(
-        ascii_title_row.contains("· abcdef") && !ascii_title_row.contains('…'),
+        ascii_name_row.starts_with("│abcdef ") && !ascii_name_row.contains('…'),
         "an ASCII name inside the budget renders untouched:\n{ascii}"
     );
 
     // A name whose glyphs are grapheme CLUSTERS wider than their `char`s:
     // `❤️` is U+2764 + VARIATION SELECTOR-16, one column summed per `char` and
-    // two as ratatui draws it. Eight of them are 16 columns, past what the
-    // title's 26-cell region has left once the 16-cell prefix is paid for, so
-    // the cut must be marked. Budgeting per `char` measured them at 8, passed
-    // the title whole, and the badge was drawn over its tail — no `…`, no
-    // border fill, the CJK symptom again, on input the char count had handled.
+    // two as ratatui draws it. Twenty-four of them are 48 columns, past the
+    // name row's 38, so the cut must be marked. Budgeting per `char` would
+    // measure them at 24 and pass the name whole, to be clipped with no `…`.
     let hearts = buffer_to_text(&render_card_to_buffer(
         &card_stats_session("/home/dev/example-project"),
-        Some(&"❤\u{fe0f}".repeat(8)),
+        Some(&"❤\u{fe0f}".repeat(24)),
         Some(1),
         density,
         0,
@@ -5496,10 +5477,10 @@ fn pane_015_wide_title_is_ellipsized_within_the_column_budget() {
         WIDTH,
         density.rendered_height(),
     ));
-    let hearts_title_row = hearts.lines().next().expect("the card draws a top border");
+    let hearts_name_row = hearts.lines().nth(1).expect("the card draws a name row");
     assert!(
-        hearts_title_row.contains('…') && hearts_title_row.contains("● Thinking"),
-        "a name of VS16 emoji too wide for the title region must be marked as cut:\n{hearts}"
+        hearts_name_row.contains('…') && hearts_name_row.ends_with('│'),
+        "a name of VS16 emoji too wide for the name row must be marked as cut:\n{hearts}"
     );
 
     insta::assert_snapshot!(wide);
@@ -5606,10 +5587,10 @@ fn grid_001_short_deck_still_paints_every_role() {
     let cards = as_cards(&sessions);
 
     // The reported geometry. 27 rows less the title and stats-bar rows leaves
-    // 25 for cards; seven single-column Compact cards need 7*5 = 35, so the old
-    // width-only column choice sliced to the five rows that fit and painted
+    // 25 for cards; seven single-column Compact cards need 7*6 = 42, so the old
+    // width-only column choice sliced to the rows that fit and painted
     // `orchestrator … releaser`, dropping `researcher` and `documenter`. Two
-    // columns need only 7.div_ceil(2) * 5 = 20 rows, and 90 columns is two cards
+    // columns need only 7.div_ceil(2) * 6 = 24 rows, and 90 columns is two cards
     // of 45 — comfortably past MIN_CARD_W.
     let (buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 90, 27);
     let rendered = buffer_to_text(&buffer);
@@ -5704,8 +5685,8 @@ fn grid_002_nav_columns_match_the_drawn_grid() {
 }
 
 /// Scenario: Render seven roles into a 90x12 deck, too small for them at any
-/// column count the width allows, and assert the two cards that do fit are
-/// accompanied by a `(↓5)` marker in the title. A hidden role must never be
+/// column count the width allows, and assert the one card that does fit is
+/// accompanied by a `(↓6)` marker in the title. A hidden role must never be
 /// silently indistinguishable from a role that failed to start.
 #[spec("dashboard/grid/003")]
 #[test]
@@ -5713,20 +5694,21 @@ fn grid_003_unavoidable_overflow_is_signalled() {
     let sessions = reported_role_sessions();
     let cards = as_cards(&sessions);
 
-    // 12 rows less title and stats bar leaves 10: two Compact cards. Two columns
-    // would need 7.div_ceil(2) * 5 = 20, so no layout 90 columns allows fits.
+    // 12 rows less title and stats bar leaves 10: one Compact card. Two columns
+    // of Minimal would need 7.div_ceil(2) * 3 = 12, so no layout 90 columns
+    // allows fits.
     let (buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 90, 12);
     let rendered = buffer_to_text(&buffer);
     let title = rendered.lines().next().expect("a rendered title row");
 
     assert_eq!(
         drawn_cards(&rendered),
-        2,
-        "fixture must genuinely overflow — five of the seven cards unpainted — \
+        1,
+        "fixture must genuinely overflow — six of the seven cards unpainted — \
          or this test proves nothing:\n{rendered}"
     );
     assert!(
-        title.contains("(↓5)"),
+        title.contains("(↓6)"),
         "a sliced grid must count the cards it is not showing in its title:\n{title}"
     );
     assert!(
@@ -5749,8 +5731,8 @@ fn grid_003_unavoidable_overflow_is_signalled() {
         .expect("a rendered title row")
         .to_string();
     assert!(
-        scrolled_title.contains("(↑5)"),
-        "selecting the last card scrolls five cards above the window, and the \
+        scrolled_title.contains("(↑6)"),
+        "selecting the last card scrolls six cards above the window, and the \
          title must say so:\n{scrolled_title}"
     );
 }
@@ -5781,15 +5763,16 @@ fn single_column_card_heights(rendered: &str) -> Vec<usize> {
     heights
 }
 
-/// The rendered card whose top border carries `name`, as its rows — so an
+/// The rendered card whose name row opens with `name`, as its rows — so an
 /// assertion can talk about one card of a grid without depending on where in
 /// the buffer the layout put it.
 fn card_rows<'a>(rendered: &'a str, name: &str) -> Vec<&'a str> {
     let lines: Vec<&str> = rendered.lines().collect();
     let top = lines
         .iter()
-        .position(|line| line.contains(name))
-        .unwrap_or_else(|| panic!("no card titled {name:?}:\n{rendered}"));
+        .position(|line| line.contains(&format!("│{name} ")) || line.contains(&format!("┃{name} ")))
+        .unwrap_or_else(|| panic!("no card named {name:?}:\n{rendered}"))
+        - 1;
     let bottom = lines[top..]
         .iter()
         .position(|line| line.starts_with('└') || line.starts_with('┗'))
@@ -5799,25 +5782,25 @@ fn card_rows<'a>(rendered: &'a str, name: &str) -> Vec<&'a str> {
 
 /// Scenario: Render the seven-role orchestration into a 79-column deck — one
 /// column, since 79 columns cannot hold two cards — that is 25 rows tall, too
-/// short for seven 5-row Compact cards. Every card is drawn at 3 rows with its
-/// name and status on the top border, its `Dir:` row, and `Last:` / `Tools:`
-/// counters on the bottom border, and nothing scrolls. A 37-row control deck,
-/// where Compact fits, still draws every card at Compact's 5 rows.
+/// short for seven 6-row Compact cards. Every card is drawn at 3 rows with its
+/// status on the top border, its name and `Dir:` on the one row, and `Last:` /
+/// `Tools:` counters on the bottom border, and nothing scrolls. A 44-row control
+/// deck, where Compact fits, still draws every card at Compact's 6 rows.
 #[spec("dashboard/density/006")]
 #[test]
 fn density_006_minimal_cards_replace_scrolling_when_compact_cannot_fit() {
     let sessions = reported_role_sessions();
     let cards = as_cards(&sessions);
 
-    // Control first: 37 rows leaves 35 for cards, exactly seven Compact cards.
+    // Control first: 44 rows leaves 42 for cards, exactly seven Compact cards.
     // The snapshot pins that a deck which fits at Compact renders exactly as it
     // did before the Minimal tier existed.
-    let (control_buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 37);
+    let (control_buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 44);
     let control = buffer_to_text(&control_buffer);
     assert_eq!(
         single_column_card_heights(&control),
-        vec![5; REPORTED_ROLES.len()],
-        "control: a deck that fits at Compact keeps its 5-row cards:\n{control}"
+        vec![6; REPORTED_ROLES.len()],
+        "control: a deck that fits at Compact keeps its 6-row cards:\n{control}"
     );
     assert!(
         !control.lines().next().unwrap_or_default().contains('↓'),
@@ -5825,7 +5808,7 @@ fn density_006_minimal_cards_replace_scrolling_when_compact_cannot_fit() {
     );
     insta::assert_snapshot!("density_006_compact_control", control);
 
-    // 25 rows leaves 23: seven Compact cards need 35, seven Minimal cards 21.
+    // 25 rows leaves 23: seven Compact cards need 42, seven Minimal cards 21.
     let (buffer, probe) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 25);
     let rendered = buffer_to_text(&buffer);
     let title = rendered.lines().next().expect("a rendered title row");
@@ -5852,8 +5835,8 @@ fn density_006_minimal_cards_replace_scrolling_when_compact_cannot_fit() {
             "{role}: the top border keeps the status badge:\n{rendered}"
         );
         assert!(
-            card[1].contains("Dir:  dot-agent-deck"),
-            "{role}: the middle row is the Dir row:\n{rendered}"
+            card[1].contains(&format!("{role}  Dir: dot-agent-deck")),
+            "{role}: the middle row is the name and `Dir:`:\n{rendered}"
         );
         assert!(
             card[2].contains("Last:") && card[2].contains("Tools:"),
@@ -5865,9 +5848,9 @@ fn density_006_minimal_cards_replace_scrolling_when_compact_cannot_fit() {
 
 /// Scenario: Render the seven-role deck at the Minimal height with the second
 /// role Blocked on depleted credits and the third orphaned. Each of those two
-/// cards shows its status row where the `Dir:` row would be, because a 3-row
-/// card has no spare row and the status matters more than the directory; the
-/// other five cards keep their `Dir:` row.
+/// cards shows its status where `Dir:` would be, after the name, because a
+/// 3-row card has no spare row and the status matters more than the directory;
+/// the other five cards keep their `Dir:`.
 #[spec("dashboard/density/007")]
 #[test]
 fn density_007_minimal_status_row_takes_the_dir_rows_place() {
@@ -5925,7 +5908,7 @@ fn density_007_minimal_status_row_takes_the_dir_rows_place() {
 
 /// Scenario: Render the seven-role deck into a 79x20 deck, too short for seven
 /// cards even at the 3-row Minimal height. The grid scrolls exactly as it did
-/// before Minimal existed: three 5-row Compact cards are drawn and the title
+/// before Minimal existed: three 6-row Compact cards are drawn and the title
 /// counts the four below the window.
 #[spec("dashboard/density/008")]
 #[test]
@@ -5940,8 +5923,8 @@ fn density_008_a_deck_too_large_for_minimal_scrolls_at_compact() {
 
     assert_eq!(
         single_column_card_heights(&rendered),
-        vec![5; 3],
-        "an overflowing deck keeps Compact's 5-row cards, three of which fit:\n{rendered}"
+        vec![6; 3],
+        "an overflowing deck keeps Compact's 6-row cards, three of which fit:\n{rendered}"
     );
     assert!(
         title.contains("(↓4)"),

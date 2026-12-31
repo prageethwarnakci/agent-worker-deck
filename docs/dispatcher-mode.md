@@ -26,7 +26,7 @@ Before you start: the project directory is a git repository with at least one co
 
 ### How a dispatcher's card reads
 
-A dispatcher's card reads `ClaudeCode · my-project · Dispatcher`. With two or more open they read `Dispatcher(A)`, `Dispatcher(B)` and so on (orchestrators are lettered separately), and each keeps its letter until you close it. Letters survive quitting and reopening the TUI, not a restart of the deck itself.
+A dispatcher's card reads `my-project · Dispatcher` on its name row, under the title. With two or more open they read `Dispatcher(A)`, `Dispatcher(B)` and so on (orchestrators are lettered separately), and each keeps its letter until you close it. Letters survive quitting and reopening the TUI, not a restart of the deck itself.
 
 A dispatcher another client starts shows its label after you [detach and reopen the TUI](session-management.md#resuming-sessions). A resumed dispatcher may get a different letter.
 

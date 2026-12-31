@@ -110,9 +110,7 @@ fn role_agent_exists(deck: &TuiDeck, role: &str) -> bool {
 }
 
 fn has_role_badge(grid: &str, role: &str, badge: &str) -> bool {
-    let role_needle = format!("· {role}");
-    grid.lines()
-        .any(|line| line.contains(&role_needle) && line.contains(badge))
+    common::card_title_has(grid, role, badge)
 }
 
 fn open_orchestration(deck: &TuiDeck) {

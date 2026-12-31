@@ -4,37 +4,44 @@ assertion_line: 3613
 expression: control
 ---
  agent-worker-deck — 7 agent(s)                                                
-┏ ▸ 1 ClaudeCode · orchestrator ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● Idle ┓
+┏ ▸ 1 ClaudeCode ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ● Idle ┓
+┃orchestrator                                                                 ┃
 ┃Dir:  dot-agent-deck                                                         ┃
 ┃                                                                             ┃
 ┃                                                                             ┃
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Last: 0s  Tools: 0 ┛
-┌ 2 ClaudeCode · developer ─────────────────────────────────────────── ● Idle ┐
+┌ 2 ClaudeCode ─────────────────────────────────────────────────────── ● Idle ┐
+│developer                                                                    │
 │Dir:  dot-agent-deck                                                         │
 │                                                                             │
 │                                                                             │
 └───────────────────────────────────────────────────────── Last: 0s  Tools: 0 ┘
-┌ 3 ClaudeCode · tester ────────────────────────────────────────────── ● Idle ┐
+┌ 3 ClaudeCode ─────────────────────────────────────────────────────── ● Idle ┐
+│tester                                                                       │
 │Dir:  dot-agent-deck                                                         │
 │                                                                             │
 │                                                                             │
 └───────────────────────────────────────────────────────── Last: 0s  Tools: 0 ┘
-┌ 4 ClaudeCode · reviewer ──────────────────────────────────────────── ● Idle ┐
+┌ 4 ClaudeCode ─────────────────────────────────────────────────────── ● Idle ┐
+│reviewer                                                                     │
 │Dir:  dot-agent-deck                                                         │
 │                                                                             │
 │                                                                             │
 └───────────────────────────────────────────────────────── Last: 0s  Tools: 0 ┘
-┌ 5 ClaudeCode · releaser ──────────────────────────────────────────── ● Idle ┐
+┌ 5 ClaudeCode ─────────────────────────────────────────────────────── ● Idle ┐
+│releaser                                                                     │
 │Dir:  dot-agent-deck                                                         │
 │                                                                             │
 │                                                                             │
 └───────────────────────────────────────────────────────── Last: 0s  Tools: 0 ┘
-┌ 6 ClaudeCode · researcher ────────────────────────────────────────── ● Idle ┐
+┌ 6 ClaudeCode ─────────────────────────────────────────────────────── ● Idle ┐
+│researcher                                                                   │
 │Dir:  dot-agent-deck                                                         │
 │                                                                             │
 │                                                                             │
 └───────────────────────────────────────────────────────── Last: 0s  Tools: 0 ┘
-┌ 7 ClaudeCode · documenter ────────────────────────────────────────── ● Idle ┐
+┌ 7 ClaudeCode ─────────────────────────────────────────────────────── ● Idle ┐
+│documenter                                                                   │
 │Dir:  dot-agent-deck                                                         │
 │                                                                             │
 │                                                                             │

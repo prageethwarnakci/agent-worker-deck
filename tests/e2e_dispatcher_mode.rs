@@ -1195,26 +1195,29 @@ fn orchestration_dispatch_001_tab_surfaces_with_role_cards() {
     );
 }
 
-fn card_label(role: &str) -> String {
-    // The orchestrator seat's card is titled `Orchestrator`, not by its role.
-    let name = if role == "orchestrator" {
+fn card_name(role: &str) -> &str {
+    // The orchestrator seat's card is named `Orchestrator`, not by its role.
+    if role == "orchestrator" {
         "Orchestrator"
     } else {
         role
-    };
-    format!("ClaudeCode · {name}")
+    }
 }
 
-/// Match a role label only within one same-weight card top-border span.
+/// How a role's card is described in a failure message: the agent badge on the
+/// top border and the name on the row below it.
+fn card_label(role: &str) -> String {
+    format!("ClaudeCode / {}", card_name(role))
+}
+
+/// Match a role only within one card's box: the name on its name row and the
+/// agent badge on its top border.
 ///
-/// Matched on the CARD TITLE ROW, not anywhere on the grid: the tab's right half
-/// renders the focused role's live terminal, so a bare `grid.contains` could be
-/// satisfied by the agent's own output echoing the text back. Cropping to the
-/// span between one weight's matching corners is what makes this specific to a
-/// card title — the predicate itself lives in the harness so the fast tier can
-/// guard it (`tests/grid_box_helpers.rs`; review of #465, S2/S5).
+/// Matched on the CARD, not anywhere on the grid: the tab's right half renders
+/// the focused role's live terminal, so a bare `grid.contains` could be
+/// satisfied by the agent's own output echoing the text back.
 fn card_titled(grid: &str, role: &str) -> bool {
-    common::label_in_box_top_border(grid, &card_label(role))
+    common::card_title_has(grid, card_name(role), "ClaudeCode")
 }
 
 /// Scenario: Launch the deck on the `dispatch-orch-real` fixture, whose `real-team`
@@ -1401,8 +1404,8 @@ fn orchestration_dispatch_002_every_real_agent_role_comes_alive() {
     // Everything above is daemon-side truth. The reported class of failure is a
     // deck that looks fine, so the test has to read what is on the screen: switch
     // to the dispatched orchestration's tab and require that EVERY role named in
-    // the toml is on a card, beside the agent badge for the agent that is running
-    // in it (`<AgentType> · <role>` — the card title shape).
+    // the toml is on a card, under the agent badge for the agent that is running
+    // in it (`<AgentType>` in the title, `<role>` on the name row).
     //
     // Ctrl+PageDown, not `l`/`h`: on an orchestration tab a role pane holds
     // keyboard focus and swallows plain keys as text.
@@ -1869,13 +1872,11 @@ fn dispatch_return_030_real_single_unit_sends_an_update_to_its_report() {
     // card 1) jump to it and focus its pane, as `focus_role_card` does in
     // `e2e_pane_verbs_real_agent.rs`. A mouse click on the name does not: the
     // name also appears in the dispatcher's own pane.
-    let unit_card = card_label(&format!("dispatch-{unit}"));
+    let unit_card = format!("dispatch-{unit}");
     jump_to_card(&deck, b'2');
     assert!(
         common::wait_until(Duration::from_secs(10), || {
-            deck.snapshot_grid()
-                .lines()
-                .any(|line| line.contains(&unit_card) && line.contains('▸'))
+            common::card_title_has(&deck.snapshot_grid(), &unit_card, "▸")
         }),
         "clicking the unit's card did not select it.\nFinal grid:\n{}",
         deck.snapshot_grid()
@@ -2659,9 +2660,8 @@ fn dispatch_close_001_first_confirm_removes_the_dispatched_card() {
 
     let deck = TuiDeck::builder()
         .impersonating_pane_signals()
-        // Roomy: at the default width a card title is ellipsized
-        // (`dispatch-clo…`), so the selection check below could never match the
-        // full name on the title row.
+        // Roomy: a narrow card's name is ellipsized (`dispatch-clo…`), and the
+        // selection check below has to match the full name on the name row.
         .with_pty_size(200, 50)
         .with_env(
             "PATH",
@@ -2758,7 +2758,7 @@ fn dispatch_close_001_first_confirm_removes_the_dispatched_card() {
     assert!(
         common::wait_until(Duration::from_secs(10), || {
             let g = deck.snapshot_grid();
-            g.lines().any(|l| l.contains('▸') && l.contains(CARD))
+            common::card_title_has(&g, CARD, "\u{25b8}")
         }),
         "the dispatched card is not the selected one after the caller closed, so \
          Ctrl+W would not target it.\nGrid:\n{}",
@@ -2904,8 +2904,7 @@ fn dispatch_close_002_a_kept_dirty_worktree_is_announced_before_and_after_the_cl
     assert!(
         common::wait_until(Duration::from_secs(10), || {
             let g = deck.snapshot_grid();
-            g.lines()
-                .any(|l| l.contains('\u{25b8}') && l.contains(CARD))
+            common::card_title_has(&g, CARD, "\u{25b8}")
         }),
         "the dispatched card is not the selected one, so Ctrl+W would not target \
          it.\nGrid:\n{}",
@@ -3038,8 +3037,7 @@ fn dispatch_close_003_a_worktree_cleaned_while_the_dialog_is_open_is_not_reporte
     assert!(
         common::wait_until(Duration::from_secs(10), || {
             let g = deck.snapshot_grid();
-            g.lines()
-                .any(|l| l.contains('\u{25b8}') && l.contains(CARD))
+            common::card_title_has(&g, CARD, "\u{25b8}")
         }),
         "the dispatched card is not the selected one.\nGrid:\n{}",
         deck.snapshot_grid()
@@ -3266,8 +3264,7 @@ fn dispatch_close_004_close_keep_worktree_keeps_a_real_units_clean_worktree() {
     assert!(
         common::wait_until(Duration::from_secs(10), || {
             let g = deck.snapshot_grid();
-            g.lines()
-                .any(|l| l.contains('\u{25b8}') && l.contains(CARD))
+            common::card_title_has(&g, CARD, "\u{25b8}")
         }),
         "the dispatched card is not the selected one, so Ctrl+W would not target \
          it.\nGrid:\n{}",

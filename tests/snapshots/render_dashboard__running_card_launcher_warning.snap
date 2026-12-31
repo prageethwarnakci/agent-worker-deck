@@ -2,7 +2,8 @@
 source: tests/render_dashboard.rs
 expression: "frames.join(\"\\nwith warning:\\n\")"
 ---
-┌ 1 ClaudeCode · api-svc ────────────────────────────────────────────────────────────────────────────────── ● Thinking ┐
+┌ 1 ClaudeCode ──────────────────────────────────────────────────────────────────────────────────────────── ● Thinking ┐
+│api-svc                                                                                                               │
 │Dir:  api-svc                                                                                                         │
 │Prmt: move the stats into the border                                                                                  │
 │                                                                                                                      │
@@ -12,7 +13,8 @@ expression: "frames.join(\"\\nwith warning:\\n\")"
 └───────────────────────────────────────────────────────────────────────────────────────────────── Last: 1h  Tools: 14 ┘
 
 with warning:
-┌ 1 ClaudeCode · api-svc ────────────────────────────────────────────────────────────────────────────────── ● Thinking ┐
+┌ 1 ClaudeCode ──────────────────────────────────────────────────────────────────────────────────────────── ● Thinking ┐
+│api-svc                                                                                                               │
 │Dir:  api-svc                                                                                                         │
 │Won't come back after a restart: it was started outside the deck's launcher.                                          │
 │Prmt: move the stats into the border                                                                                  │

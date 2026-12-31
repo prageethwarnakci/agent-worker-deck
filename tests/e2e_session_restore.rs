@@ -304,8 +304,8 @@ fn restore_001_no_flag_startup_restores_panes_from_snapshot() {
     // After Phase 2, both saved panes auto-restore as dashboard cards, and both
     // names must be readable on the cards themselves.
     //
-    // The names are deliberately SHORT. Cards render `<type> · <name>` and the
-    // dashboard truncates the name to the card width (the same truncation the
+    // The names are deliberately SHORT. Cards render the name on a row of its own
+    // and the dashboard truncates it to the card width (the same truncation the
     // OpenCode-badge assertion further down this file documents at length): with
     // the embedded pane column taking two thirds of the row, a card fits about
     // ten characters of name, so the original `restored-alpha` / `restored-beta`
@@ -759,7 +759,7 @@ fn assert_drifted_snapshot_left_unrestored(deck: &TuiDeck, sentinel: &Path) {
         let grid = deck.snapshot_grid();
         grid.contains("No active agents")
             || grid.contains("orchestrator")
-            || grid.contains("· Orchestrator")
+            || common::card_is_named(&grid, "Orchestrator")
     });
     assert!(
         drawn,
@@ -768,7 +768,7 @@ fn assert_drifted_snapshot_left_unrestored(deck: &TuiDeck, sentinel: &Path) {
     );
     assert!(
         !deck.snapshot_grid().contains("orchestrator")
-            && !deck.snapshot_grid().contains("· Orchestrator"),
+            && !common::card_is_named(&deck.snapshot_grid(), "Orchestrator"),
         "a drifted orchestration snapshot must not restore as a plain `orchestrator` card \
          (its saved command would run unchecked).\nFinal grid:\n{}",
         deck.snapshot_grid()
@@ -1329,21 +1329,15 @@ fn restore_014_recognized_agent_is_idle_before_first_hook() {
         .launch_with_fixture("minimal");
 
     deck.wait_for_string("restored-opencode");
-    // Match the card's `<type> ·` badge, not the display name. Cards render
-    // `<type> · <name>` and the dashboard truncates the name to the card width,
-    // so with the embedded pane taking most of the row this one reads
-    // `OpenCode · restored-open…` — a full-name match on this line cannot
-    // succeed. That is what silently broke here when the type badge landed
-    // (#217, one day after this test): the behaviour stayed correct while the
-    // predicate stopped matching. `src/ui.rs` documents `<type> · …` as the
-    // shape callers match on, so it is the stable thing to assert; the
-    // `wait_for_string` above already proved the restored name is on screen, and
-    // the unrecognized state this guards against renders the badge as
-    // `No agent` (the `AgentType` Display), so the badge alone distinguishes it.
+    // Match the card's `<type>` badge on its top border, not the display name,
+    // which is on the row below. The `wait_for_string` above already proved the
+    // restored name is on screen, and the unrecognized state this guards against
+    // renders the badge as `No agent` (the `AgentType` Display), so the badge
+    // alone distinguishes it.
     let idle = common::wait_until(Duration::from_secs(10), || {
         let grid = deck.snapshot_grid();
         grid.lines().any(|line| {
-            line.contains("OpenCode ·") && line.contains("Idle") && !line.contains("No agent")
+            line.contains("OpenCode ") && line.contains("Idle") && !line.contains("No agent")
         })
     });
     assert!(
@@ -1839,8 +1833,7 @@ fn restore_022_legacy_mode_snapshot_becomes_dashboard_card() {
         .launch_with_fixture("plain-project");
 
     deck.wait_until_grid("legacy pane is shown on a dashboard card", |grid| {
-        grid.lines()
-            .any(|line| line.contains("· old-pane") && line.contains("No agent"))
+        common::card_title_has(grid, "old-pane", "No agent")
             && grid
                 .lines()
                 .next()
@@ -1919,8 +1912,7 @@ fn restore_023_legacy_mode_daemon_agent_becomes_dashboard_card() {
         .launch_with_fixture("minimal");
 
     deck.wait_until_grid("legacy daemon agent is shown on a dashboard card", |grid| {
-        grid.lines()
-            .any(|line| line.contains("· old-agent") && line.contains("No agent"))
+        common::card_title_has(grid, "old-agent", "No agent")
             && grid
                 .lines()
                 .next()
@@ -2037,8 +2029,7 @@ fn restore_024_tokenless_orchestration_agent_becomes_dashboard_card() {
     deck.wait_until_grid(
         "token-less orchestration agent is a dashboard card",
         |grid| {
-            grid.lines()
-                .any(|line| line.contains("· old-orchestrator") && line.contains("No agent"))
+            common::card_title_has(grid, "old-orchestrator", "No agent")
                 && grid
                     .lines()
                     .next()
