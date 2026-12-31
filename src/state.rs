@@ -7917,12 +7917,18 @@ fn live_target_carrier_event(
 /// Issue #12: the most characters of a model name a card keeps.
 const MAX_MODEL_CHARS: usize = 40;
 
-/// Issue #12: a reported model name as a card keeps it: control, bidi and
-/// invisible format characters stripped, and the `·` that separates the parts
-/// of a card's title, trimmed, at most [`MAX_MODEL_CHARS`]. `None` when nothing
-/// is left.
+/// The `·` the deck separates the parts of a card with, and the characters that
+/// look like it.
+const SEPARATOR_LOOKALIKES: [char; 11] = [
+    '\u{00B7}', '\u{0387}', '\u{16EB}', '\u{2022}', '\u{2027}', '\u{2219}', '\u{22C5}', '\u{2E31}',
+    '\u{30FB}', '\u{A78F}', '\u{FF65}',
+];
+
+/// Issue #12: a reported model name as a card keeps it: control, bidi,
+/// invisible format characters and [`SEPARATOR_LOOKALIKES`] stripped, trimmed,
+/// at most [`MAX_MODEL_CHARS`]. `None` when nothing is left.
 pub(crate) fn clean_model(raw: &str) -> Option<String> {
-    let raw = raw.replace('·', "");
+    let raw = raw.replace(SEPARATOR_LOOKALIKES, "");
     let model = crate::untrusted_text::label_line(raw.trim(), MAX_MODEL_CHARS);
     let model = model.trim();
     (!model.is_empty()).then(|| model.to_string())
@@ -18501,6 +18507,18 @@ fn question_call(
 mod tests {
     use super::*;
     use spec::spec;
+
+    #[test]
+    fn a_model_name_keeps_no_separator_look_alike() {
+        for c in SEPARATOR_LOOKALIKES {
+            assert_eq!(
+                clean_model(&format!("opus {c}4")),
+                Some("opus 4".to_string()),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+    }
 
     /// Issue #1395 item 2: an ended orchestration's context file is answered
     /// for deletion only once its last pane is gone, and never while another

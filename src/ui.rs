@@ -2808,11 +2808,11 @@ struct UiState {
     /// latest, so a slow earlier launch never overwrites a later one's
     /// ([`drain_pull_request_launch`]).
     pull_request_launch: u64,
-    /// PRD #1258 M3 — what the host overlay shows: the attached daemon's last
-    /// answer, or that one is on its way.
     /// Issue #12: the person hid the cards' agent badges. Shown at start, and
     /// the choice is not saved.
     agent_badge_hidden: bool,
+    /// PRD #1258 M3 — what the host overlay shows: the attached daemon's last
+    /// answer, or that one is on its way.
     host_metrics: HostMetricsView,
     /// PRD #1258 M3 — when [`Self::host_metrics`] last received an answer, so the
     /// open overlay knows when to ask again (see [`poll_host_metrics`]). `None`
@@ -23751,7 +23751,8 @@ struct TabStripRects {
 /// PRD #333: `orchestration_statuses[i]` carries tab `i`'s pane statuses
 /// (`Some` for an Orchestration tab, `None` for the Dashboard) so the tab's
 /// label renders in `palette::status_color()` of the highest-priority status
-/// among them, Idle included, whether or not the tab is active.
+/// among them, Idle included, whether or not the tab is active. This departs
+/// from upstream on purpose, so a sync keeps it.
 fn render_tab_strip(
     frame: &mut Frame,
     area: Rect,
@@ -23771,9 +23772,9 @@ fn render_tab_strip(
     let fitted_labels = fit_tab_labels(labels, area.width);
 
     // Inactive tab labels start from full contrast (readable text); the active
-    // tab inverts the terminal's own fg/bg in place (Modifier::REVERSED) for a
-    // self-contained, single-frame highlight that needs no absolute color. The
-    // `│` divider between tabs is decoration, so it stays dim.
+    // tab is inverted in place (Modifier::REVERSED) for a self-contained,
+    // single-frame highlight, which takes the tab's status colour where it has
+    // one. The `│` divider between tabs is decoration, so it stays dim.
     let base_style = text_primary();
     let divider_style = text_dim();
     let active_style = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
@@ -24561,8 +24562,9 @@ fn title_attention(ui: &UiState) -> Option<(&str, &str)> {
 /// it. It covers border cells only, so the pane's rect and the PTY size taken
 /// from it are the same with or without something held. The pane's title stays
 /// clear where there is room for it beside the item, and is covered at its end
-/// by the short form where there is not. Draws nothing when the sidebar is
-/// drawn, the tab strip has the item or nothing is held.
+/// by the short form where there is not; the disconnected words and the zoom
+/// marker then move ahead of the item, over the name. Draws nothing when the
+/// sidebar is drawn, the tab strip has the item or nothing is held.
 fn render_border_attention(frame: &mut Frame, ui: &mut UiState, drawn: &DrawnPanes) {
     if ui.sidebar_drawn {
         return;
@@ -24588,7 +24590,17 @@ fn render_border_attention(frame: &mut Frame, ui: &mut UiState, drawn: &DrawnPan
     if long {
         wanted = wanted.min(beside);
     }
-    let text = if wanted <= inner {
+    let markers_width =
+        u16::try_from(Line::from(drawn.title_markers.clone()).width()).unwrap_or(u16::MAX);
+    // The item gives up its padding where that leaves the markers their room.
+    let unpadded = !long
+        && wanted.saturating_add(markers_width) > inner
+        && width(text).saturating_add(markers_width) <= inner;
+    if unpadded {
+        wanted = width(text);
+    }
+    let padded = !unpadded && wanted <= inner;
+    let text = if padded {
         format!(" {text} ")
     } else {
         text.to_string()
@@ -24598,9 +24610,34 @@ fn render_border_attention(frame: &mut Frame, ui: &mut UiState, drawn: &DrawnPan
     // The text stops a column short of the area, keeping the trailing padding
     // when the words are clipped.
     let words = Rect {
-        width: if wanted <= inner { shown - 1 } else { shown },
+        width: if padded { shown - 1 } else { shown },
         ..area
     };
+    let title_start = pane.x + 1;
+    // Where the markers go when the item would cover them.
+    let covers = area.x < title_start.saturating_add(drawn.title_width);
+    let markers = (covers && markers_width > 0 && area.x > title_start).then(|| {
+        let x = area.x.saturating_sub(markers_width).max(title_start);
+        Rect::new(x, pane.y, area.x - x, 1)
+    });
+    // A wide character of the name that straddles what is drawn here would
+    // take the first column of it on a real terminal.
+    let first = markers.map_or(area.x, |markers| markers.x);
+    if first > title_start {
+        use ratatui::buffer::CellWidth;
+        let cell = &mut frame.buffer_mut()[(first - 1, pane.y)];
+        if cell.symbol().cell_width() > 1 {
+            cell.set_symbol(" ");
+        }
+    }
+    if let Some(rect) = markers {
+        let border = frame.buffer_mut()[(pane.x, pane.y)].style();
+        frame.render_widget(Clear, rect);
+        frame.render_widget(
+            Paragraph::new(Line::from(drawn.title_markers.clone())).style(border),
+            rect,
+        );
+    }
     frame.render_widget(Clear, area);
     frame.render_widget(
         Paragraph::new(Span::styled(text, deck_attention_style())),
@@ -24991,6 +25028,18 @@ mod deck_attention_tests {
         strip: bool,
         width: u16,
     ) -> (Vec<String>, [(u16, u16); 2]) {
+        drawn_dashboard_named(ui, ctrl, zoomed, strip, width, "captain-pane")
+    }
+
+    /// [`drawn_dashboard`] with the focused pane named `name`.
+    fn drawn_dashboard_named(
+        ui: &mut UiState,
+        ctrl: &EmbeddedPaneController,
+        zoomed: bool,
+        strip: bool,
+        width: u16,
+        name: &str,
+    ) -> (Vec<String>, [(u16, u16); 2]) {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
@@ -25007,7 +25056,7 @@ mod deck_attention_tests {
             orchestration_statuses: vec![],
         };
         ui.pane_display_names
-            .insert("p1".to_string(), "captain-pane".to_string());
+            .insert("p1".to_string(), name.to_string());
         ui.deck_attention_hits.clear();
         let filtered = filter_sessions(&state, ui);
         let sources = FrameSources {
@@ -25116,6 +25165,38 @@ mod deck_attention_tests {
             assert!(rows[0].contains(shown), "{width}: {rows:#?}");
             assert!(rows[0].contains(name), "{width}: {rows:#?}");
             assert!(rows[0].ends_with(['┐', '┓']), "{width}: {rows:#?}");
+        }
+    }
+
+    /// Scenario: A message is held on a zoomed Dashboard too narrow for the
+    /// item beside the pane's name. The zoom marker stays on the border, ahead
+    /// of the item, and the name is what is covered.
+    #[spec("inbox/status/047")]
+    #[test]
+    fn status_047_the_zoom_marker_stays_visible_beside_the_item() {
+        for (width, shown) in [(24, " [Z] ✉ 1 held "), (14, " [Z]✉ 1 held")] {
+            let ctrl = two_panes();
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            holding(&mut ui);
+            let (rows, _) = drawn_dashboard(&mut ui, &ctrl, true, false, width);
+            assert_eq!(items(&rows), 1, "{rows:#?}");
+            assert!(rows[0].contains(shown), "{width}: {rows:#?}");
+        }
+    }
+
+    /// Scenario: A message is held beside a pane named with wide characters, at
+    /// each of a run of narrow widths. The item is whole at each.
+    #[spec("inbox/status/047")]
+    #[test]
+    fn status_047_a_wide_character_name_does_not_cut_into_the_item() {
+        for width in 20..=30u16 {
+            let ctrl = two_panes();
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            ui.split_stage = SplitStage::Hidden;
+            holding(&mut ui);
+            let (rows, _) =
+                drawn_dashboard_named(&mut ui, &ctrl, false, false, width, &"船".repeat(20));
+            assert!(rows[0].contains(" ✉ 1 held "), "{width}: {rows:#?}");
         }
     }
 
@@ -25861,9 +25942,9 @@ fn render_frame(
         // PRD #80 M3: the Dashboard tab (always index 0) carries no close
         // affordance; Mode and Orchestration tabs do. Pass the per-tab
         // closeable mask to the tab-strip renderer, and record the clickable
-        // header / [×] rects for the mouse hit-test. PRD #13: the strip is
-        // terminal-relative — the active tab is cued with Modifier::REVERSED,
-        // not an absolute background tint.
+        // header / [×] rects for the mouse hit-test. PRD #13: the strip paints
+        // no background of its own — the active tab is cued with
+        // Modifier::REVERSED.
         let closeable: Vec<bool> = (0..tab_bar.labels.len()).map(|i| i != 0).collect();
         let orchestration_statuses: Vec<Option<&[SessionStatus]>> = tab_bar
             .orchestration_statuses
@@ -27139,6 +27220,9 @@ struct DrawnPanes {
     focused: Option<Rect>,
     /// The columns the drawn pane's border title takes, zoom marker included.
     title_width: u16,
+    /// What follows the name in that title: the disconnected words and the zoom
+    /// marker. Drawn again where the attention item would cover them.
+    title_markers: Vec<Span<'static>>,
     /// Every pane drawn, with its outer rect, in drawing order.
     panes: Vec<(String, Rect)>,
     /// PRD #385: the selection can no longer be shown as it was copied (its
@@ -27360,6 +27444,18 @@ fn render_terminal_panes(
             };
             drawn.title_width =
                 u16::try_from(Span::raw(title.as_str()).width() + marker_width).unwrap_or(u16::MAX);
+            if let Some(reason) = ctrl.pane_lost_reason(pane_id) {
+                drawn
+                    .title_markers
+                    .push(Span::raw(format!(" — {}", reason.title_marker())));
+            }
+            if is_zoom_marked(pane_id.as_str()) {
+                drawn.title_markers.push(Span::raw(" "));
+                drawn.title_markers.push(Span::styled(
+                    crate::terminal_widget::ZOOM_TITLE_MARKER,
+                    crate::terminal_widget::zoom_marker_style(),
+                ));
+            }
             let is_focused = focused_id.as_deref() == Some(pane_id.as_str());
             // PRD #84 M5: the expanded pane was sized to `chunks[i]`
             // by `resize_panes_to_layout` this frame — attest it.
@@ -33095,7 +33191,7 @@ fn render_session_card(
     // Issue #12: on a title that does not fit, the model gives way first, and
     // what is left is fitted as a title without one.
     if width_of(&title_segments) > max_title {
-        title_segments[1].0 = plain_badge;
+        title_segments[1].0 = plain_badge.clone();
     }
     // Issue #2075: a question the agent is waiting on, and how long it has
     // waited — the desktop tile's badge, in the same words. It ends the title
@@ -33112,9 +33208,23 @@ fn render_session_card(
     let question_style = Style::default()
         .fg(palette::status_color(&SessionStatus::WaitingForInput))
         .add_modifier(Modifier::BOLD);
+    let fits_with = |segments: &[(String, Style)], badge: &String| {
+        width_of(segments) + drawn_width(badge) < max_title
+    };
+    // The model gives way to the question too, where leaving it out is what
+    // keeps the question in the title.
+    if let Some(badge) = &question_badge
+        && !fits_with(&title_segments, badge)
+    {
+        let mut without_model = title_segments.clone();
+        without_model[1].0 = plain_badge;
+        if fits_with(&without_model, badge) {
+            title_segments = without_model;
+        }
+    }
     let question_in_title = question_badge
         .as_ref()
-        .is_some_and(|badge| width_of(&title_segments) + drawn_width(badge) < max_title);
+        .is_some_and(|badge| fits_with(&title_segments, badge));
     let question_row = question_badge.is_some() && !question_in_title;
     if question_in_title && let Some(badge) = &question_badge {
         title_segments.push((format!("{badge} "), question_style));
@@ -33193,12 +33303,20 @@ fn render_session_card(
 
     let w = inner.width as usize;
 
+    // Cleaned as the name is. The envelope glyph is replaced only where the
+    // directory shares a row with the inbox line, below.
     let cwd_display = session
         .cwd
         .as_deref()
         .and_then(|p| std::path::Path::new(p).file_name())
-        .map(|n| n.to_string_lossy())
-        .unwrap_or_else(|| "—".into());
+        .map(|n| {
+            collapse_blanks(&crate::untrusted_text::strip_control_and_bidi(
+                &n.to_string_lossy(),
+                false,
+            ))
+        })
+        .filter(|n| drawn_width(n) > 0)
+        .unwrap_or_else(|| "—".to_string());
 
     // Issue #1368: the conditional rows below (`Orphaned`, the Blocked reason)
     // are NOT part of `CardDensity::card_height` — every card in a grid row
@@ -33495,10 +33613,7 @@ fn render_session_card(
                 if remaining > FOLD_LABEL.len() {
                     name_spans.push(Span::styled(FOLD_LABEL, text_primary()));
                     name_spans.extend(truncate_styled_segments(
-                        vec![(
-                            text_beside_inbox_line(cwd_display.as_ref()),
-                            Style::default(),
-                        )],
+                        vec![(text_beside_inbox_line(&cwd_display), Style::default())],
                         remaining - FOLD_LABEL.len(),
                     ));
                 }
@@ -33528,7 +33643,7 @@ fn render_session_card(
         lines.push(Line::from(vec![
             Span::styled(CARD_DIR_LABEL, text_primary()),
             Span::raw(truncate_with_ellipsis(
-                cwd_display.as_ref(),
+                &cwd_display,
                 w.saturating_sub(CARD_DIR_LABEL.len()),
             )),
         ]));
@@ -33655,7 +33770,9 @@ fn fit_name_row(
 /// label empty for every other card.
 ///
 /// A lettered orchestrator name too wide for the row is cut inside the word so
-/// that the letter stays (issue #15). A dispatcher's row gives up, in this
+/// that the letter stays (issue #15); a letter mark that is itself wider than
+/// the row is not kept, and the name is cut at its end like any other. A
+/// dispatcher's row gives up, in this
 /// order: the end of the name, down to `name_floor` columns; the end of the
 /// word, which keeps the letter (`Dispatc…(B)`); the word; and the space
 /// between the name and the letter (issue #37). `name_floor` is
@@ -33681,7 +33798,9 @@ fn card_name_text(
     let room = columns.saturating_sub(drawn_width(&whole));
     let floor = cut_to_columns(name, name_floor);
     let floor_width = drawn_width(&floor);
-    if room >= floor_width {
+    // A name that draws nothing has a floor of no columns, so the label is
+    // also checked against the row on its own.
+    if room >= floor_width && drawn_width(&whole) <= columns {
         return (cut_to_columns(name, room), whole);
     }
     let (word, mark) = kind.split_at(kind.find('(').unwrap_or(kind.len()));
@@ -40066,6 +40185,66 @@ mod tests {
                  cols) — a role pane opened while narrow must not start too \
                  wide and only reflow on the first frame"
             );
+        }
+    }
+
+    /// Zoom over a hidden sidebar draws the zoomed frame, and leaving the zoom
+    /// goes back to the hidden one rather than to the default split.
+    #[test]
+    fn zoom_over_a_hidden_sidebar_returns_to_hidden() {
+        for percents in [dashboard_layout_percents, orchestration_layout_percents] {
+            assert_eq!(percents(SplitStage::Hidden, true), (0, 100));
+            assert_eq!(percents(SplitStage::Hidden, false), (0, 100));
+            assert_eq!(percents(SplitStage::Narrow, true), (0, 100));
+            assert_eq!(percents(SplitStage::Narrow, false), (25, 75));
+        }
+    }
+
+    /// A Dashboard pane spawned while the sidebar is narrowed or hidden starts
+    /// at the width that stage draws the pane column.
+    #[test]
+    fn a_dashboard_pane_spawned_while_narrow_or_hidden_starts_at_that_width() {
+        let tmp = tempdir().expect("tempdir");
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let snapshot = AppState::default();
+        // 100 wide: the column less its two border cells.
+        for (presses, stage, expected) in [(1, SplitStage::Narrow, 73), (2, SplitStage::Hidden, 98)]
+        {
+            let pc = Arc::new(CapturingPaneController::new());
+            let mut tm = TabManager::new(pc.clone());
+            let mut ui = default_ui();
+            let dispatch = |action: Action, tm: &mut TabManager, ui: &mut UiState| {
+                let _ = dispatch_action(
+                    action,
+                    ui,
+                    pc.as_ref(),
+                    &state,
+                    tm,
+                    &snapshot,
+                    &[],
+                    None,
+                    Rect::new(0, 0, 100, 40),
+                );
+            };
+            for _ in 0..presses {
+                dispatch(Action::ToggleOrchestrationSplit, &mut tm, &mut ui);
+            }
+            assert!(tm.split_stage() == stage, "{stage:?}");
+            let req = NewPaneRequest {
+                dir: tmp.path().to_path_buf(),
+                name: "plain".to_string(),
+                command: "cat".to_string(),
+                orchestration_config: None,
+                seed_prompt: None,
+                authoring_kind: None,
+            };
+            dispatch(Action::SpawnPane(Box::new(req)), &mut tm, &mut ui);
+            let cols: Vec<u16> = pc
+                .recorded_spawn_dims()
+                .iter()
+                .map(|(_, cols)| *cols)
+                .collect();
+            assert_eq!(cols, [expected], "{stage:?}");
         }
     }
 
@@ -48792,6 +48971,8 @@ mod tests {
         state: SharedState,
         snapshot: AppState,
         zoomed: bool,
+        /// Draw the orchestration tab rather than the Dashboard.
+        orchestration: bool,
     }
 
     impl TwoAgentDeck {
@@ -48820,7 +49001,39 @@ mod tests {
                 state: Arc::new(tokio::sync::RwLock::new(snapshot.clone())),
                 snapshot,
                 zoomed,
+                orchestration: false,
             }
+        }
+
+        /// The same two agents as the roles of an orchestration tab.
+        fn on_an_orchestration_tab(stage: SplitStage, zoomed: bool) -> Self {
+            let mut deck = Self::new(stage, zoomed);
+            let role = |name: &str, start: bool| OrchestrationRoleConfig {
+                agent: None,
+                name: name.to_string(),
+                command: "cat".to_string(),
+                start,
+                description: None,
+                prompt_template: None,
+                clear: false,
+            };
+            let config = OrchestrationConfig {
+                default: false,
+                on_demand: false,
+                name: "team".to_string(),
+                roles: vec![role("lead", true), role("coder", false)],
+            };
+            deck.tab_manager
+                .open_orchestration_tab_with_existing_role_panes(
+                    &config,
+                    "/work",
+                    vec![Some("p0".to_string()), Some("p1".to_string())],
+                    None,
+                    None,
+                )
+                .expect("the tab opens");
+            deck.orchestration = true;
+            deck
         }
 
         /// Select card `card`, draw a frame, then press `code` in command mode.
@@ -48834,9 +49047,17 @@ mod tests {
         fn draw_and_press(&mut self, code: KeyCode, modifiers: KeyModifiers) {
             self.ui.status_message = None;
             let filtered = filter_sessions(&self.snapshot, &self.ui);
-            let tab_view = ActiveTabView::Dashboard {
-                exclude_pane_ids: vec![],
-                zoomed: self.zoomed,
+            let tab_view = if self.orchestration {
+                ActiveTabView::Orchestration {
+                    role_pane_ids: vec!["p0".to_string(), "p1".to_string()],
+                    split_stage: self.ui.split_stage,
+                    zoomed: self.zoomed,
+                }
+            } else {
+                ActiveTabView::Dashboard {
+                    exclude_pane_ids: vec![],
+                    zoomed: self.zoomed,
+                }
             };
             let tab_bar = TabBarInfo {
                 show: false,
@@ -48888,8 +49109,13 @@ mod tests {
         [(SplitStage::Hidden, false), (SplitStage::Default, true)];
 
     fn assert_answer_acts_on_agent_on_screen(key: char, done: &str) {
-        for (stage, zoomed) in NO_SIDEBAR_VIEWS {
-            let mut deck = TwoAgentDeck::new(stage, zoomed);
+        let views = NO_SIDEBAR_VIEWS.into_iter().flat_map(|(stage, zoomed)| {
+            [
+                (TwoAgentDeck::new(stage, zoomed), zoomed),
+                (TwoAgentDeck::on_an_orchestration_tab(stage, zoomed), zoomed),
+            ]
+        });
+        for (mut deck, zoomed) in views {
             deck.press(1, KeyCode::Char(key), KeyModifiers::NONE);
             assert_eq!(
                 deck.sent(),
@@ -49675,6 +49901,36 @@ mod tests {
             assert!(!row.contains('…'), "{repeats}: {row}");
         }
         assert_eq!(title("worker", None, Some(&"ｶﾞ".repeat(12)), 36), without);
+
+        // A question the title holds only without the model: the model is what
+        // gives way, not the question.
+        let now = Utc::now();
+        let unnamed = session_with_question(chrono::Duration::minutes(5), now);
+        let mut asking = unnamed.clone();
+        asking
+            .recent_events
+            .push_back(badge_model_event(Some("claude-opus-4-1")));
+        let rows = |width: u16| card_rows(&asking, "worker", width, CardDensity::Normal);
+        let mut gave_way = false;
+        for width in 40..=90u16 {
+            let with_model = rows(width);
+            let without = card_rows(&unnamed, "worker", width, CardDensity::Normal);
+            // The model never costs the question its place in the title.
+            let in_title = with_model[0].contains("QUESTION 5m");
+            assert_eq!(
+                in_title,
+                without[0].contains("QUESTION 5m"),
+                "{width}: {with_model:?}"
+            );
+            gave_way |= in_title && !with_model[0].contains("opus");
+        }
+        assert!(
+            gave_way,
+            "no width showed the question instead of the model"
+        );
+        let wide = rows(90);
+        assert!(wide[0].contains("opus-4-1"), "{wide:?}");
+        assert!(wide[0].contains("QUESTION 5m"), "{wide:?}");
     }
 
     /// A display name of combining marks alone draws nothing, so the name row
@@ -49911,10 +50167,16 @@ mod tests {
                                 if kind.ends_with("(B)") {
                                     assert!(row.contains("(B)"), "the letter goes last: {at}");
                                 }
+                                // The name stays whole only beside deck text: the
+                                // inbox line, or a three-row card's warning.
+                                let deck_text = row.contains('✉')
+                                    || (density == CardDensity::Minimal
+                                        && (session.orchestration_orphaned
+                                            || *status == SessionStatus::Blocked));
                                 if !row.contains("Dispatcher") {
                                     assert!(
                                         (row.contains("my-…") && !row.contains("my-p"))
-                                            || row.contains("my-project"),
+                                            || (deck_text && row.contains("my-project")),
                                         "the name goes before the word: {at}"
                                     );
                                 }
@@ -50529,7 +50791,8 @@ mod tests {
     /// padded with spaces, the braille blank, a Hangul filler and zero-width
     /// marks, then one named with blanks alone. Each run of blanks draws as one
     /// space with none at either end, the inbox line and `Dir:` stay on the
-    /// card, and a name of blanks alone falls back to the session id.
+    /// card, and a name of blanks alone falls back to the session id. A `Dir:`
+    /// row of its own is cleaned the same way.
     #[test]
     #[spec("inbox/status/041")]
     fn status_041_blank_padding_in_a_name_does_not_push_deck_text_off() {
@@ -50554,6 +50817,14 @@ mod tests {
         );
         assert_eq!(row(&inside), "co der  ✉2 queued  Dir: api-svc");
         assert_eq!(row("\u{2800} \u{3164}"), "sess-1  ✉2 queued  Dir: api-svc");
+        // `Dir:` on its own row is cleaned the same way.
+        session.cwd = Some("/work/\u{3164}api\u{202e}  \u{2800} svc\u{200b}".into());
+        let rows = card_rows(&session, "lead", 40, CardDensity::Normal);
+        assert_eq!(
+            rows[2].trim_matches('│').trim_end(),
+            "Dir:  api svc",
+            "{rows:?}"
+        );
         // A joiner inside a visible cluster is part of what is drawn.
         let joined = "\u{1f468}\u{200d}\u{1f469}";
         assert_eq!(collapse_blanks(joined), joined);
@@ -50724,8 +50995,9 @@ mod tests {
     }
 
     /// Scenario: draw 40-column three-row cards with a 38-column name that are
-    /// Blocked, whose input the deck holds, and whose doorbell is held. Each
-    /// keeps its warning on the name row after the cut name.
+    /// Blocked, whose input the deck holds, whose doorbell is held, that had a
+    /// delivery fail and that will not be restored. Each keeps the words of its
+    /// warning on the name row after the cut name.
     #[test]
     #[spec("inbox/status/046")]
     fn status_046_a_long_name_keeps_each_kind_of_warning_on_the_row() {
@@ -50758,9 +51030,64 @@ mod tests {
                 ..Default::default()
             },
         );
-        for session in [&blocked, &input_held, &doorbell] {
+        let mut undelivered = make_session(SessionStatus::Error);
+        undelivered.recent_events.push_back(
+            serde_json::from_value(serde_json::json!({
+                "session_id": "",
+                "agent_type": "claude_code",
+                "event_type": "error",
+                "timestamp": Utc::now(),
+                "metadata": {
+                    crate::event::DELIVERY_NOTICE_METADATA_KEY:
+                        "A message could not be delivered to this agent",
+                },
+            }))
+            .expect("an AgentEvent"),
+        );
+        let mut unrestorable = make_session(SessionStatus::Idle);
+        let mut stored: AgentEvent = serde_json::from_value(serde_json::json!({
+            "session_id": "",
+            "agent_type": "claude_code",
+            "event_type": "notification",
+            "timestamp": Utc::now(),
+            "metadata": {
+                crate::launch_mark::RESTORE_WARNING_METADATA_KEY:
+                    "this agent was started outside its launcher",
+            },
+        }))
+        .expect("an AgentEvent");
+        // The card's own entry for the warning is of this type.
+        stored.event_type = crate::event::EventType::Unknown;
+        unrestorable.recent_events.push_back(stored);
+        let reason = |session: &SessionState| {
+            crate::launch_mark::restore_warning_text(
+                &session.shown_restore_warning().expect("a restore warning"),
+            )
+        };
+        for (session, words) in [
+            (
+                &blocked,
+                format!(
+                    "⚠ {} — the provider refused the request",
+                    crate::state::BlockedKind::CreditsDepleted.label()
+                ),
+            ),
+            (
+                &input_held,
+                input_held.input_held_notice().expect("held").to_string(),
+            ),
+            (&doorbell, doorbell.inbox_notice().expect("a notice")),
+            (
+                &undelivered,
+                undelivered.delivery_notice().expect("a notice").to_string(),
+            ),
+            (&unrestorable, reason(&unrestorable)),
+        ] {
             let row = inner_name_row(session, LONG_NAME, 40, CardDensity::Minimal);
-            assert!(row.starts_with("release-manager-ass…  "), "{row}");
+            assert_eq!(
+                row,
+                format!("release-manager-ass…  {}", cut_to_columns(&words, 16)).trim_end(),
+            );
             assert_eq!(drawn_width(&row), 38, "{row}");
         }
     }
@@ -50788,6 +51115,34 @@ mod tests {
         event.background_revision = Some(1);
         let row = inner_name_row(&idle, name, 40, CardDensity::Minimal);
         assert!(row.starts_with(&format!("{name}  Backg")), "{row}");
+    }
+
+    /// A name that draws nothing leaves the label alone on the row, shortened
+    /// to what the row holds.
+    #[test]
+    fn a_dispatcher_label_beside_a_name_that_draws_nothing_fits_the_row() {
+        for columns in 0..=30usize {
+            for kind in ["Dispatcher(B)", "Dispatcher"] {
+                let (name, label) = card_name_text("", Some(kind), columns, DISPATCHER_NAME_FLOOR);
+                assert!(
+                    drawn_width(&name) + drawn_width(&label) <= columns,
+                    "{kind} in {columns}: {name:?} {label:?}"
+                );
+            }
+        }
+    }
+
+    /// Scenario: draw a 40-column card with two messages queued whose name is
+    /// three wide characters. The inbox line starts two columns after the six
+    /// the name is drawn in.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_the_inbox_line_follows_a_wide_character_name() {
+        let session = session_with_inbox(SessionStatus::Idle, &two_queued());
+        let rows = card_rows(&session, "船船船", 40, CardDensity::Normal);
+        // One `char` for each cell, the left border included.
+        let column = rows[1].chars().position(|c| c == '✉');
+        assert_eq!(column, Some(1 + 6 + 2), "{rows:?}");
     }
 
     /// Scenario: draw dispatcher cards with a 38-column name, two messages
@@ -66069,6 +66424,42 @@ mod tests {
         assert_eq!(colour_of(buffer, "later"), Some(Color::Yellow), "inactive");
         assert_eq!(colour_of(buffer, "busy"), Some(palette::STATUS_WORKING));
         assert_eq!(colour_of(buffer, "quiet"), Some(palette::STATUS_IDLE));
+    }
+
+    /// An orchestration tab with no pane statuses at all takes the idle colour,
+    /// and each closeable tab's `[×]` is drawn in its label's colour.
+    #[test]
+    fn a_tab_with_no_statuses_reads_idle_and_the_close_glyph_takes_the_tab_colour() {
+        let none: [SessionStatus; 0] = [];
+        let working = [SessionStatus::Working];
+        let labels = ["Dashboard", "empty", "busy"].map(str::to_string);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 1))
+            .expect("a test terminal");
+        let mut closes = Vec::new();
+        terminal
+            .draw(|frame| {
+                closes = render_tab_strip(
+                    frame,
+                    frame.area(),
+                    &labels,
+                    &[false, true, true],
+                    0,
+                    &[None, Some(&none[..]), Some(&working[..])],
+                    &[false, false, false],
+                )
+                .closes;
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(colour_of(buffer, "empty"), Some(palette::STATUS_IDLE));
+        let glyphs: Vec<(usize, Color)> = closes
+            .iter()
+            .map(|(tab, rect)| (*tab, buffer[(rect.x + 1, rect.y)].fg))
+            .collect();
+        assert_eq!(
+            glyphs,
+            [(1, palette::STATUS_IDLE), (2, palette::STATUS_WORKING)]
+        );
     }
 
     /// Scenario: With the idle bell on, an agent that ends its turn while work it handed out is open rings nothing, rings once when the last job closes and it is still idle, and not again.

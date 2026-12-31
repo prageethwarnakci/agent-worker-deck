@@ -1,0 +1,1 @@
+- On a narrow agent card the model name now makes room for the question badge, and on a narrow pane the held-message item no longer hides the zoom and disconnected markers. A dispatcher card with a blank name no longer overruns its row, and blank or look-alike characters are removed from model names, labels and the `Dir:` row.
