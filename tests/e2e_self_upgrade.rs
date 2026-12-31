@@ -562,7 +562,7 @@ fn cli_upgrade_004_a_download_reporting_the_wrong_version_leaves_the_old_binary(
     );
 }
 
-/// Scenario: Run `dot-agent-deck upgrade --check` on Linux amd64 with a desktop `.deb` "installed" inside the test's own re-rooted system folder: a bundled CLI at `<root>/usr/bin/dot-agent-deck` that answers `--version`, and a sandbox `dpkg-query` that reports the package installed and owning it. The plan has no section for the desktop app, because this repository publishes none and one found on a machine is upstream's.
+/// Scenario: Run `dot-agent-deck upgrade --check` on Linux amd64 with a desktop `.deb` "installed" inside the test's own re-rooted system folder: a bundled CLI at `<root>/usr/bin/dot-agent-deck` that answers `--version`, and a sandbox `dpkg-query` that reports the package installed and owning that file. The plan has no section for the desktop app, because this repository publishes none and one found on a machine is upstream's.
 #[spec("upgrade/cli-upgrade/005")]
 #[test]
 fn cli_upgrade_005_an_installed_desktop_app_is_not_offered() {
@@ -586,7 +586,7 @@ fn cli_upgrade_005_an_installed_desktop_app_is_not_offered() {
     let dpkg_query = dir.path().join("sandbox-bin/dpkg-query");
     std::fs::write(
         &dpkg_query,
-        "#!/bin/sh\ncase \"$1\" in\n  -W) printf 'ii ' ;;\n  -S) echo \"agent-deck: $2\" ;;\n  *) exit 1 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  -W) printf 'ii ' ;;\n  -S) case \"$2\" in */system/usr/bin/*) echo \"agent-deck: $2\" ;; *) exit 1 ;; esac ;;\n  *) exit 1 ;;\nesac\n",
     )
     .unwrap();
     std::fs::set_permissions(&dpkg_query, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -610,7 +610,9 @@ fn cli_upgrade_005_an_installed_desktop_app_is_not_offered() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        stdout.contains(&format!("v{version}")),
+        stdout.contains(&format!(
+            "dot-agent-deck CLI: update available: v{version} (current: v{OLD_VERSION})"
+        )),
         "the CLI's own plan is printed: {stdout}"
     );
     assert!(

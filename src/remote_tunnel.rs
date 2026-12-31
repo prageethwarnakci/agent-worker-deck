@@ -1954,7 +1954,7 @@ mod tunnel {
     ///
     /// Everything below the `for` loop is the **fallback**, and the paragraph
     /// above describes it. The snippet's first move is to run the far host's
-    /// own `dot-agent-deck daemon endpoint`, which answers from inside this
+    /// own `agent-worker-deck daemon endpoint`, which answers from inside this
     /// program rather than from a shell restatement of it: it resolves the path
     /// with [`crate::endpoint_resolve::served_attach_endpoint`] itself — the
     /// answer of [`crate::platform::paths::resolve_attach_socket_path`], or, on
@@ -2165,12 +2165,12 @@ mod tunnel {
         // snippet — and every other code falls through to the rungs below,
         // which is the compatibility path for a host whose binary is older than
         // the subcommand or is not installed at all.
-        "for dad_cmd in \"${HOME:-}/.local/bin/dot-agent-deck\" \"$(command -v dot-agent-deck 2>/dev/null)\" ",
+        "for dad_cmd in \"${HOME:-}/.local/bin/agent-worker-deck\" \"$(command -v agent-worker-deck 2>/dev/null)\" ",
         // Homebrew's `bin` at each of `crate::remote::HOMEBREW_PREFIXES`
         // (issue #1372) — `the_probe_names_every_homebrew_prefix` keeps the
         // two lists in step.
-        "/opt/homebrew/bin/dot-agent-deck /usr/local/bin/dot-agent-deck ",
-        "/home/linuxbrew/.linuxbrew/bin/dot-agent-deck; do ",
+        "/opt/homebrew/bin/agent-worker-deck /usr/local/bin/agent-worker-deck ",
+        "/home/linuxbrew/.linuxbrew/bin/agent-worker-deck; do ",
         "[ -n \"$dad_cmd\" ] && [ -x \"$dad_cmd\" ] || continue; ",
         "dad_answer=$(\"$dad_cmd\" daemon endpoint 2>/dev/null); dad_rc=$?; ",
         "if [ \"$dad_rc\" = 0 ] && [ -n \"$dad_answer\" ]; ",
@@ -6190,13 +6190,13 @@ mod tunnel_tests {
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 
-    /// Write an executable stand-in `dot-agent-deck` into `dir` and return the
+    /// Write an executable stand-in `agent-worker-deck` into `dir` and return the
     /// directory, creating it first.
     #[cfg(unix)]
     fn install_standin(dir: &Path, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir).expect("create the stand-in directory");
-        let bin = dir.join("dot-agent-deck");
+        let bin = dir.join("agent-worker-deck");
         crate::test_isolation::write_script(&bin, script).expect("write the stand-in");
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
             .expect("make the stand-in executable");
@@ -6214,8 +6214,8 @@ mod tunnel_tests {
             .iter()
             .fold(snippet.to_string(), |snippet, prefix| {
                 snippet.replace(
-                    &format!("{prefix}/bin/dot-agent-deck"),
-                    "/nonexistent-homebrew-prefix/bin/dot-agent-deck",
+                    &format!("{prefix}/bin/agent-worker-deck"),
+                    "/nonexistent-homebrew-prefix/bin/agent-worker-deck",
                 )
             })
     }
@@ -6227,7 +6227,7 @@ mod tunnel_tests {
     fn the_probe_names_every_homebrew_prefix() {
         for prefix in crate::remote::HOMEBREW_PREFIXES {
             assert!(
-                REMOTE_SOCKET_PROBE.contains(&format!(" {prefix}/bin/dot-agent-deck")),
+                REMOTE_SOCKET_PROBE.contains(&format!(" {prefix}/bin/agent-worker-deck")),
                 "{prefix} is missing from the probe: {REMOTE_SOCKET_PROBE}"
             );
         }
@@ -6247,8 +6247,11 @@ mod tunnel_tests {
             &answering_standin("/run/deck/attach.sock"),
         );
         let snippet = REMOTE_SOCKET_PROBE.replace(
-            &format!("{}/bin/dot-agent-deck", crate::remote::HOMEBREW_PREFIXES[0]),
-            &brew_bin.join("dot-agent-deck").display().to_string(),
+            &format!(
+                "{}/bin/agent-worker-deck",
+                crate::remote::HOMEBREW_PREFIXES[0]
+            ),
+            &brew_bin.join("agent-worker-deck").display().to_string(),
         );
         for shell in probe_shells() {
             assert_eq!(
@@ -6451,7 +6454,7 @@ mod tunnel_tests {
 
     /// A **non-executable** file at the install path does not break discovery:
     /// the PATH candidate still answers. A half-finished download at
-    /// `~/.local/bin/dot-agent-deck` is the ordinary way to get one.
+    /// `~/.local/bin/agent-worker-deck` is the ordinary way to get one.
     ///
     /// **What this does not pin is the `[ -x ]` clause**, and the distinction
     /// was measured rather than assumed. Replacing `[ -x "$dad_cmd" ]` with
@@ -6469,8 +6472,11 @@ mod tunnel_tests {
         let home = temp.path().join("home");
         let install = home.join(".local/bin");
         std::fs::create_dir_all(&install).expect("create the install directory");
-        std::fs::write(install.join("dot-agent-deck"), "a half-finished download\n")
-            .expect("write the non-executable file");
+        std::fs::write(
+            install.join("agent-worker-deck"),
+            "a half-finished download\n",
+        )
+        .expect("write the non-executable file");
         let on_path = install_standin(
             &temp.path().join("usr-bin"),
             &answering_standin("/run/deck/attach.sock"),

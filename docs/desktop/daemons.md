@@ -87,7 +87,7 @@ A value the app refuses (a character ssh would misread, a key path that is not a
 | `ssh reached <daemon> and the login was refused.` | Check **User** and **Key file**, and that a key with a passphrase is loaded in your ssh agent. |
 | `ssh could not reach <daemon>.` | Check **Host**, **Port**, **Jump host** and your network. |
 | `The ssh tunnel to <daemon> could not be established.` | Read the detail. `dot-agent-deck remote doctor <name>` diagnoses the ssh setup of a host registered with the CLI. |
-| `<daemon> has no daemon socket path yet, and this test could not discover one.` | Check that `dot-agent-deck` is installed on the host (in `~/.local/bin`, on its `PATH` or in a Homebrew `bin`) and a daemon runs there, or fill in **Daemon socket** yourself. |
+| `<daemon> has no daemon socket path yet, and this test could not discover one.` | Check that `agent-worker-deck` is installed on the host (in `~/.local/bin`, on its `PATH` or in a Homebrew `bin`) and a daemon runs there, or fill in **Daemon socket** yourself. |
 | `No ssh program was found on this machine, so no remote daemon can be reached.` | Install an OpenSSH client. |
 
 ## What a remote daemon must already have

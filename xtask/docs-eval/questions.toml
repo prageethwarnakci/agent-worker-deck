@@ -67,8 +67,8 @@ regex = []
 [[question]]
 id = "installation-01"
 page = "installation"
-question = "How do I install the pre-release (beta) build of dot-agent-deck with Homebrew?"
-all = ["brew install", "dot-agent-deck-beta"]
+question = "Can I install agent-worker-deck with Homebrew?"
+all = ["No Homebrew formula is published"]
 any = []
 none = []
 regex = []
