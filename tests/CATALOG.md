@@ -16816,7 +16816,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_probe_delivery.rs`); fast units in `src/composer_probe/recovery.rs` (the user's own submits and clears counted over the input tokenizer, the deck's not, newlines, pasted returns and edits outside ground counting nothing, and a user's half sequence completed by the deck's line counting only the user's Enter after it).
 - **Agent:** native synthetic Claude; no real agent or credential.
-- **Asserts:** a real notice interrupted by an unrecognised screen suspends; a user submit or clear recovers it, with the subsequent empty box checked before the next notice.
+- **Asserts:** a real notice interrupted by an unrecognised screen suspends; a re-ring falling due while it is suspended writes nothing (waited for on the daemon's `clock-observed`); a user submit or clear recovers it, with the subsequent empty box checked before the next notice.
 - **Does not assert:** private writer faults, or a real agent.
 - **Platform coverage:** Linux.
 

@@ -45,6 +45,9 @@ tokio = { version = "1", features = ["full"] }
 # PRD #1885: `schedule_project_dirs` reads a schedules TOML to pre-approve
 # its projects; same major as the root package's `toml`.
 toml = "1.0"
+# The width vt100 gives a character, for reading a card row by screen columns;
+# pinned as the root package pins it.
+unicode-width = "=0.2.2"
 vt100 = "0.18"
 # PRD #77 Decision 30 / M4: the recording dump regenerates the paired .md.
 xtask-docs = { path = "../../xtask/docs" }

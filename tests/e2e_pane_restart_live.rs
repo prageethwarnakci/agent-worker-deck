@@ -131,6 +131,15 @@ fn restart_009_restarted_pane_stays_reachable_in_an_already_attached_tui() {
         deck.snapshot_grid()
     );
 
+    // Issues #54 and #63: an agent is listed before the daemon records its
+    // role, and `pane restart` and `delegate` check the caller's record. Coder
+    // is not waited for here: it may already have exited.
+    common::wait_for_routable_roles_on(
+        deck.attach_socket_path(),
+        &["orchestrator"],
+        common::load_scaled(Duration::from_secs(15)),
+    );
+
     // Read back the orchestrator's real (daemon-minted) pane id and cwd --
     // both come from the daemon's own registry, never reconstructed by hand,
     // matching `spawn_005`'s technique exactly.
@@ -179,14 +188,13 @@ fn restart_009_restarted_pane_stays_reachable_in_an_already_attached_tui() {
     );
 
     // The successful restart response orders the delegate below, and coder's
-    // new generation listed by the daemon confirms it — a condition, not a
-    // quiet screen: a live TUI keeps emitting redraw bytes, so terminal silence
-    // is not a readiness signal.
-    assert!(
-        common::wait_until(common::load_scaled(Duration::from_secs(15)), || {
-            role_agent_id(&deck, CODER_ROLE).is_some()
-        }),
-        "the restart must publish coder's new generation"
+    // new generation being routable confirms it — a condition, not a quiet
+    // screen: a live TUI keeps emitting redraw bytes, so terminal silence is
+    // not a readiness signal.
+    common::wait_for_routable_roles_on(
+        deck.attach_socket_path(),
+        &[CODER_ROLE, "orchestrator"],
+        common::load_scaled(Duration::from_secs(15)),
     );
 
     let delegate_output = run_delegate_cli(
@@ -298,6 +306,14 @@ fn restart_014_a_replaced_generations_late_start_cannot_take_the_card_back() {
     deck.wait_for_absence("┌ New Agent");
     deck.wait_for_string("[Command Mode Ctrl+D]");
 
+    // The roles spawn concurrently, so coder may not be recorded yet; and it
+    // stays listed only until it exits, which is why this fixture's coder
+    // waits for the test's go-ahead instead of exiting on a timer.
+    common::wait_for_routable_roles_on(
+        deck.attach_socket_path(),
+        &[CODER_ROLE, "orchestrator"],
+        common::load_scaled(Duration::from_secs(15)),
+    );
     let records = agent_records_on(deck.attach_socket_path());
     let orchestrator = records
         .iter()
@@ -319,15 +335,6 @@ fn restart_014_a_replaced_generations_late_start_cannot_take_the_card_back() {
         .cwd
         .clone()
         .expect("the orchestrator role must carry its cwd");
-    // The roles spawn concurrently, so coder may not be listed yet; and it
-    // stays listed only until it exits, which is why this fixture's coder
-    // waits for the test's go-ahead instead of exiting on a timer.
-    assert!(
-        common::wait_until(common::load_scaled(Duration::from_secs(15)), || {
-            role_agent_id(&deck, CODER_ROLE).is_some()
-        }),
-        "coder must have a daemon record before it exits"
-    );
     let (replaced, coder_pane) =
         role_agent_id(&deck, CODER_ROLE).expect("coder is held alive until the go-ahead below");
     std::fs::write(std::path::Path::new(&cwd).join("coder-may-exit"), b"")

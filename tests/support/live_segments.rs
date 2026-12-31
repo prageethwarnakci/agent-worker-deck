@@ -15,6 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -1122,8 +1123,11 @@ impl Fixture {
             self.input()
         );
         // The redraw is in the terminal ahead of this inert title, so the
-        // daemon has taken it once it has taken the title.
-        self.emit(b"\x1b]2;drawn\x1b\\");
+        // daemon has taken it once it has taken the title. Each call's title
+        // differs, so it cannot be satisfied by an earlier call's.
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
+        self.emit(format!("\x1b]2;drawn-{call}\x1b\\").as_bytes());
     }
     pub fn command(&self, value: Value) -> Value {
         assert!(!self.path("command").exists());
