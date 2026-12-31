@@ -402,13 +402,24 @@ export function replyInterrupted(event: unknown): boolean | undefined {
 /** The `agent-event` flag that names the model the session runs. */
 export const MODEL_FLAG = "--model";
 
+/** The most characters of a model id a report carries. */
+export const MAX_MODEL_CHARS = 120;
+
 /**
  * The id of the model `ctx` runs (`ctx.model.id`), or `undefined` when the
- * context cannot say.
+ * context cannot say. It goes on argv, which cannot carry a NUL or an
+ * unbounded value: a report that fails to start loses its prompt or tool too.
  */
 export function modelIdOf(ctx: unknown): string | undefined {
 	try {
-		return nonBlankString((ctx as { model?: { id?: unknown } } | undefined)?.model?.id);
+		const id = nonBlankString((ctx as { model?: { id?: unknown } } | undefined)?.model?.id);
+		if (id === undefined) {
+			return undefined;
+		}
+		// By code point, so a cut never leaves half a surrogate pair.
+		return nonBlankString(
+			Array.from(id.replace(/\0/g, "")).slice(0, MAX_MODEL_CHARS).join(""),
+		);
 	} catch {
 		return undefined;
 	}

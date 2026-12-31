@@ -550,7 +550,7 @@ mod tests {
     // A source that is gone means another process rotated first; a target that
     // is a directory is still an error.
     #[test]
-    fn hooks_bound_006_a_lost_rename_race_counts_as_rotated() {
+    fn hook_log_a_lost_rename_race_counts_as_rotated() {
         let dir = crate::test_temp::tempdir().expect("create log directory");
         let missing = dir.path().join(HOOK_LOG_FILE);
         let rotated = dir.path().join("hook.log.1");

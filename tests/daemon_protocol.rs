@@ -4219,6 +4219,11 @@ async fn assert_resize_clamps(rows: u16, cols: u16, expected_rows: u16, expected
         "oversized resize {rows}x{cols} must succeed (clamped); got error: {:?}",
         resp.error
     );
+    assert_eq!(
+        (resp.applied_rows, resp.applied_cols),
+        (Some(expected_rows), Some(expected_cols)),
+        "the reply should report the clamped size"
+    );
 
     write_frame(&mut a, KIND_STREAM_IN, b"echo \"DIM=$(stty size)\"\n").await;
     let marker = format!("DIM={expected_rows} {expected_cols}");

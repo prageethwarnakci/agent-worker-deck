@@ -129,12 +129,7 @@ fn config_warning(path: &std::path::Path, project_dir: &std::path::Path) -> Opti
     let shown = |p: &std::path::Path| {
         crate::untrusted_text::escape_control_and_bidi(&p.display().to_string())
     };
-    let foreign = crate::config::features_file_is_foreign(path).then(|| {
-        format!(
-            "{} is owned by another user; experimental flags are read from it",
-            shown(path)
-        )
-    });
+    let foreign = foreign_owner_warning(path, &shown(path));
     // `var`, not `var_os`, to agree with `config::features_config_path`.
     let ignored = match std::env::var(FEATURES_CONFIG_ENV) {
         Ok(_) => return join_warnings(experimental_ignored, foreign),
@@ -161,6 +156,23 @@ fn config_warning(path: &std::path::Path, project_dir: &std::path::Path) -> Opti
         ))
     };
     join_warnings(join_warnings(experimental_ignored, ignored), found)
+}
+
+/// What to say when the file at `path`, written `shown`, belongs to another
+/// user: that the flags are read from it, or that it could not be read. `None`
+/// for a file of our own, and for a target that is not a regular file, such as
+/// `/dev/null`, which holds nothing to read.
+fn foreign_owner_warning(path: &std::path::Path, shown: &str) -> Option<String> {
+    use crate::config::FeaturesFileOutcome as Outcome;
+    if !crate::config::features_file_is_foreign(path) {
+        return None;
+    }
+    let what = match crate::config::describe_features_file(path) {
+        Outcome::Parsed | Outcome::Malformed => "experimental flags are read from it",
+        Outcome::Unreadable | Outcome::Oversized => "it is not read",
+        Outcome::NotFound | Outcome::NotRegular => return None,
+    };
+    Some(format!("{shown} is owned by another user; {what}"))
 }
 
 /// Two optional warning parts as one, in order.
@@ -325,5 +337,25 @@ fn spawn_watcher(path: std::path::PathBuf) {
             "failed to spawn experimental-flag watcher thread: {err}; \
              live config reload is disabled for this process"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::foreign_owner_warning;
+    use std::path::Path;
+
+    /// Only a file that is read is announced as read: `/dev/null` belongs to
+    /// root and is not a regular file, so nothing is said about it.
+    #[test]
+    fn only_a_readable_foreign_file_is_said_to_be_read() {
+        assert_eq!(foreign_owner_warning(Path::new("/dev/null"), "x"), None);
+        // `/etc/passwd` is root's and readable; as root it is our own.
+        if crate::platform::paths::current_uid() != 0 {
+            assert_eq!(
+                foreign_owner_warning(Path::new("/etc/passwd"), "x").as_deref(),
+                Some("x is owned by another user; experimental flags are read from it")
+            );
+        }
     }
 }
