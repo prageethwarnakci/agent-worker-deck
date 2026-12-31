@@ -2571,9 +2571,9 @@ fn start_hold_at(
 
 /// PRD #1631: the `await-answer` verb, for producers that are not a hook
 /// process of their own — the OpenCode plugin and the Pi extension. Builds the
-/// question from what the producer passed (`stdin` for OpenCode, `--question`
-/// for Pi, whose exec helper has no stdin) and holds it with the daemon, so
-/// the card shows it for as long as the agent asks it (PRD #2875). Prints
+/// question from what the producer passed on stdin (or in `--question`, from
+/// Pi extensions that pass it so) and holds it with the daemon, so the card
+/// shows it for as long as the agent asks it (PRD #2875). Prints
 /// nothing — the producer leaves the agent's own prompt alone, and the
 /// question is answered there — and always exits 0.
 ///
