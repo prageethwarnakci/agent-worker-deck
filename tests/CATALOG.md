@@ -5243,6 +5243,38 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Test:** `pane_id_013_a_waiting_pane_restart_leaves_another_owners_pane_alone` in `src/state.rs`.
 - **Platform coverage:** mac+linux.
 
+##### daemon/pane-id/014 — A restart goes only to an agent of its own orchestration (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a `clear = true` delegate sent for a pane with no agent restarts an agent of its own orchestration, or starts one on an empty pane, and posts the task; an agent of another orchestration or of none keeps running, receives nothing, and the orchestrator is told.
+- **Does not assert:** the delegate request on the hook socket.
+- **Test:** `pane_id_014_a_restart_goes_only_to_its_own_orchestrations_agent` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/015 — A post goes only to an agent of its own orchestration (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a dispatch with no restart posts nothing to an agent of another orchestration or of none on a pane that had no agent when the delegate was sent, and tells the orchestrator.
+- **Does not assert:** a dispatch that restarts its worker (`daemon/pane-id/014`).
+- **Test:** `pane_id_015_a_post_goes_only_to_its_own_orchestrations_agent` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/016 — `pane restart` acts only on an agent of its own orchestration (issue #49).
+- **Layer:** in-module, real registry and daemon state.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** `pane restart --force` for a role whose pane had no agent is refused when an agent of another orchestration or of none is there, and that agent keeps running.
+- **Does not assert:** the CLI's rendering of the refusal.
+- **Test:** `pane_id_016_pane_restart_goes_only_to_its_own_orchestrations_agent` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/017 — The registry restarts only an agent that is the work's own (issue #49).
+- **Layer:** in-module, real registry.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a restart for work of one orchestration refuses an agent of another or of none; an agent of no orchestration that the pane held when the work was accepted is restarted, and its successor again.
+- **Does not assert:** dispatch or `pane restart` (`daemon/pane-id/014` to `016`).
+- **Test:** `pane_id_017_the_registry_restarts_only_the_works_own_agent` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
 #### daemon/status
 
 ##### daemon/status/001 — `dot-agent-deck daemon status` names a managed agent and visibly reflects a driven live status, not a placeholder identical to an agent with no session.
