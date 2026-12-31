@@ -3566,8 +3566,8 @@ impl AgentBus {
 
     /// Run `resize`, the master ioctl that SIGWINCHes the child, and when it
     /// succeeds drop the scrollback ring on the floor, leaving live
-    /// subscribers untouched (PRD #104 M3). Called from
-    /// [`AgentPtyRegistry::resize`] so the next attach-replay snapshot only
+    /// subscribers untouched (PRD #104 M3). Called for a resize, and for a size
+    /// applied again ([`AgentPtyRegistry::recheck_resizes`], issue #56), so the next attach-replay snapshot only
     /// covers bytes written at the new (rows, cols) — without this, a single
     /// snapshot could span multiple dimension epochs and the early bytes
     /// would be parsed at the wrong width.
@@ -4693,6 +4693,49 @@ pub const REPAINT_NUDGE_GAP: Duration = Duration::from_millis(300);
 /// Overrides [`REPAINT_NUDGE_GAP`], in milliseconds.
 pub const ENV_REPAINT_NUDGE_GAP_MS: &str = "DOT_AGENT_DECK_REPAINT_NUDGE_GAP_MS";
 
+/// Issue #56: how long after one of its own resizes the deck watches for the
+/// size being overwritten with the one the PTY had before. A shell reads the
+/// terminal size at a prompt and writes it back; a resize between the two is
+/// undone although it succeeded.
+pub const RESIZE_RECHECK_WINDOW: Duration = Duration::from_secs(2);
+
+/// Issue #56: how often [`watch_resizes`] looks.
+const RESIZE_RECHECK_TICK: Duration = Duration::from_millis(100);
+
+/// Issue #56: how long the pane's input must have been quiet before a size is
+/// applied again. Longer than [`crate::pane_input::SUBMIT_DELAY`], the pause a
+/// client typing over the attach stream makes before its Enter. An Enter held
+/// up on the way by more than the difference can find the size applied first.
+const RESIZE_RECHECK_QUIET: Duration = Duration::from_millis(200);
+
+/// Issue #56: the most times one resize is applied again, so a program that
+/// keeps setting the old size wins.
+const RESIZE_REAPPLY_MAX: u8 = 2;
+
+/// Issue #56: one resize still being watched ([`AgentPtyRegistry::recheck_resizes`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ResizeRecheck {
+    /// The size `(rows, cols)` the PTY had before the resize.
+    before: (u16, u16),
+    /// When the watch ends.
+    until: Instant,
+    /// How many more times the resize may be applied again.
+    left: u8,
+    /// The pane's human-input sequence, and since when it has read the same.
+    input: Option<(u64, Instant)>,
+}
+
+/// Issue #56: apply the deck's resizes again when they are overwritten, for as
+/// long as the returned future is polled.
+pub async fn watch_resizes(registry: Arc<AgentPtyRegistry>) {
+    let mut tick = tokio::time::interval(RESIZE_RECHECK_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        registry.recheck_resizes(Instant::now());
+    }
+}
+
 /// PRD #882 / PRD #1105 — one registered viewer of an agent: one attach that
 /// opted into the size policy. Stored in [`RunningAgent::viewers`] under the
 /// viewer token that attach was given.
@@ -4987,16 +5030,22 @@ pub struct RunningAgent {
     /// predates this cannot be sent a frame kind it does not know (see
     /// `KIND_GEOMETRY` in `crate::daemon_protocol`).
     pub geometry_tx: broadcast::Sender<(u16, u16)>,
-    /// PRD #1105 — how many times [`AgentPtyRegistry::apply_dims_locked`] has
-    /// actually moved this PTY. Each count is one resize ioctl (so one SIGWINCH
-    /// to the child), one scrollback-ring clear and one geometry push; the
-    /// no-change guard returns before the count, so a re-apply that settles on
-    /// the size already in force is not one. Read through
+    /// PRD #1105 — how many times the deck has set this PTY's size. Each count
+    /// is one resize ioctl (so one SIGWINCH to the child) and one
+    /// scrollback-ring clear. A resize made by
+    /// [`AgentPtyRegistry::apply_dims_locked`] also pushes the geometry to
+    /// viewers; its no-change guard returns before the count, so a resize that
+    /// settles on the size already in force is not one. A size applied again
+    /// because it was overwritten ([`AgentPtyRegistry::recheck_resizes`],
+    /// issue #56) counts too, with no geometry push. Read through
     /// [`AgentPtyRegistry::geometry_changes_of`], for tests and diagnostics —
     /// it is how the focus-claim coalescing's bound on that work is observed —
     /// and by the doorbell, which asks for one redraw per size change while
     /// something waits (PR #2918).
     pub geometry_changes: u64,
+    /// Issue #56: the last resize, while the deck watches it for being
+    /// overwritten.
+    pub resize_recheck: Option<ResizeRecheck>,
     /// PRD #93 round-2 reviewer REV-3: set to `true` by the reader thread
     /// once the PTY returns EOF (the child died or was killed). The daemon's
     /// idle monitor consults this via [`AgentPtyRegistry::live_count`] so an
@@ -16806,6 +16855,7 @@ impl AgentPtyRegistry {
             viewers: HashMap::new(),
             geometry_tx: broadcast::channel(GEOMETRY_BROADCAST_CAPACITY).0,
             geometry_changes: 0,
+            resize_recheck: None,
             exited,
             // Issue #454: a fresh generation has not been handed over yet. It
             // is the one doing the taking-over, a few lines above.
@@ -17941,6 +17991,8 @@ impl AgentPtyRegistry {
             // that agent's geometry is not a thing any more.
             geometry_tx: _,
             geometry_changes: _,
+            // The replacement's PTY has had no resize of its own.
+            resize_recheck: _,
             exited: _,
             // PRD #1666 part 3, round 5 (plan D7): a respawn copies its
             // predecessor's seat, origin included, so the replacement attests
@@ -19280,7 +19332,7 @@ impl AgentPtyRegistry {
         Ok((agent.pty_rows, agent.pty_cols))
     }
 
-    /// PRD #882 — the one place a PTY's geometry actually moves.
+    /// PRD #882 — the one place a PTY's recorded size moves.
     ///
     /// Extracted from [`AgentPtyRegistry::resize`] unchanged in behaviour so
     /// the policy paths above and the legacy entry point cannot drift on the
@@ -19317,6 +19369,13 @@ impl AgentPtyRegistry {
                 })
             })
             .map_err(|e| AgentPtyError::Resize(e.to_string()))?;
+        // Issue #56: watch this resize for being overwritten.
+        agent.resize_recheck = Some(ResizeRecheck {
+            before: (agent.pty_rows, agent.pty_cols),
+            until: Instant::now() + RESIZE_RECHECK_WINDOW,
+            left: RESIZE_REAPPLY_MAX,
+            input: None,
+        });
         agent.pty_rows = rows;
         agent.pty_cols = cols;
         agent.geometry_changes += 1;
@@ -19406,6 +19465,77 @@ impl AgentPtyRegistry {
             .get(id)
             .ok_or_else(|| AgentPtyError::NotFound(id.to_string()))?;
         Ok((agent.bus.snapshot(), agent.pty_rows, agent.pty_cols))
+    }
+
+    /// Issue #56: apply each recently made resize again if the PTY reads back
+    /// as the size it had before it. Any other size is left as it is, so a
+    /// program or a person that sets a size of its own keeps it, and one
+    /// resize is applied again at most [`RESIZE_REAPPLY_MAX`] times.
+    ///
+    /// It holds off while it can see the pane being typed into: the writer must
+    /// be free (a doorbell ring and a typed press hold it from their line to
+    /// their Enter) and unfenced, and the pane's input quiet for
+    /// [`RESIZE_RECHECK_QUIET`]. A client typing over the attach stream frees
+    /// the writer between its line and its Enter, so there only the quiet time
+    /// stands between them. It also waits for a repaint nudge, whose
+    /// narrower width can equal the old one. A look that has to wait leaves
+    /// the resize watched until its window ends.
+    pub fn recheck_resizes(&self, now: Instant) {
+        let mut guard = self.inner.lock();
+        for (id, agent) in guard.agents.iter_mut() {
+            let Some(mut recheck) = agent.resize_recheck else {
+                continue;
+            };
+            if now >= recheck.until || recheck.left == 0 || agent.exited.load(Ordering::SeqCst) {
+                agent.resize_recheck = None;
+                continue;
+            }
+            let seq = agent.pane_id_env.as_deref().map_or(0, |pane| {
+                self.pane_input.lock().unwrap().human_input_seq(pane)
+            });
+            let quiet = match recheck.input {
+                Some((seen, since)) if seen == seq => {
+                    now.saturating_duration_since(since) >= RESIZE_RECHECK_QUIET
+                }
+                _ => {
+                    recheck.input = Some((seq, now));
+                    false
+                }
+            };
+            agent.resize_recheck = Some(recheck);
+            let overwritten = agent
+                .master
+                .get_size()
+                .is_ok_and(|size| (size.rows, size.cols) == recheck.before);
+            if !quiet || !overwritten || self.repaint_nudge_in_flight(id) {
+                continue;
+            }
+            let writer = Arc::clone(&agent.writer);
+            let Ok(writer) = writer.try_lock() else {
+                continue;
+            };
+            if writer.fenced() {
+                continue;
+            }
+            let (rows, cols) = (agent.pty_rows, agent.pty_cols);
+            let master = &agent.master;
+            // The ring is cleared, as for any resize: it may hold bytes drawn
+            // at the size written back.
+            let applied = agent.bus.resize_and_clear(rows, cols, || {
+                master.resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+            });
+            recheck.left -= 1;
+            agent.resize_recheck = Some(recheck);
+            if applied.is_ok() {
+                agent.geometry_changes += 1;
+                tracing::debug!(target: "pane_layout", agent_id = %id, rows, cols, "overwritten size applied again");
+            }
+        }
     }
 
     /// PRD #1666 S8 (design §7.7): make `agent_id`'s program repaint, by
@@ -21383,6 +21513,7 @@ impl AgentPtyRegistry {
                 viewers: HashMap::new(),
                 geometry_tx: broadcast::channel(GEOMETRY_BROADCAST_CAPACITY).0,
                 geometry_changes: 0,
+                resize_recheck: None,
                 child,
                 // `adopt(None)` is the portable "there is no group to hold"
                 // constructor: a no-op ZST on Unix, and an unassigned (jobless)
@@ -35100,6 +35231,163 @@ mod spawn_tests {
             .get_size()
             .expect("read the PTY size");
         (size.rows, size.cols)
+    }
+
+    /// Set the kernel's size for agent `id`'s PTY behind the registry's back,
+    /// as a program in the pane does.
+    fn overwrite_size(registry: &AgentPtyRegistry, id: &str, (rows, cols): (u16, u16)) {
+        let inner = registry.inner.lock();
+        inner.agents[id]
+            .master
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("set the PTY size");
+    }
+
+    /// Look at the watched resizes twice, far enough apart for quiet input.
+    fn recheck_twice(registry: &AgentPtyRegistry, from: Instant) {
+        registry.recheck_resizes(from);
+        registry.recheck_resizes(from + RESIZE_RECHECK_QUIET);
+    }
+
+    /// A 24x80 `cat` pane resized to 50x200, and the instant just after.
+    fn resized_pane(registry: &Arc<AgentPtyRegistry>, pane: &str) -> (String, Instant) {
+        let (id, _) = ledger_pane(registry, pane);
+        registry.resize(&id, 50, 200).expect("resize");
+        (id, Instant::now())
+    }
+
+    /// Scenario: Resize a `cat` pane, then set its PTY back to the old size behind the registry's back, as a shell does that read the size before the resize, and put output drawn at that size into the scrollback. The next looks with the pane quiet set the new size again, count one more size change, keep the recorded size and, as a resize does, drop that output from the replay while an attached reader still gets it.
+    #[spec("resize/recheck/001")]
+    #[test]
+    fn recheck_001_an_overwritten_resize_is_applied_again() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, now) = resized_pane(&registry, "pane-recheck");
+        let changes = registry.geometry_changes_of(&id).expect("agent");
+        overwrite_size(&registry, &id, (24, 80));
+        let bus = Arc::clone(&registry.inner.lock().agents[&id].bus);
+        let (_, mut live) = bus.subscribe();
+        bus.push(b"old-width".to_vec());
+        let replayed = || String::from_utf8_lossy(&bus.snapshot()).contains("old-width");
+        let epoch = bus.evidence().1;
+        registry.recheck_resizes(now);
+        assert_eq!(
+            kernel_size(&registry, &id),
+            (24, 80),
+            "not on the first look"
+        );
+        assert!(replayed(), "nothing applied, so nothing cleared");
+        registry.recheck_resizes(now + RESIZE_RECHECK_QUIET);
+        assert_eq!(kernel_size(&registry, &id), (50, 200));
+        assert!(!replayed(), "old-width output is not replayed");
+        assert_eq!(
+            live.try_recv().expect("live output").as_slice(),
+            b"old-width"
+        );
+        assert_eq!(bus.evidence().1, epoch + 1, "one layout edge");
+        assert_eq!(registry.pty_size_for_agent(&id), Some((50, 200)));
+        assert_eq!(registry.geometry_changes_of(&id), Some(changes + 1));
+        registry.shutdown_all();
+    }
+
+    /// Scenario: After a resize, the pane is given a size of its own, neither the old nor the new, and it stays; in a second pane the old size is set after the watch window has ended, and it stays too.
+    #[spec("resize/recheck/002")]
+    #[test]
+    fn recheck_002_another_size_or_a_late_one_is_left_alone() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, now) = resized_pane(&registry, "pane-recheck-own");
+        overwrite_size(&registry, &id, (30, 90));
+        recheck_twice(&registry, now);
+        assert_eq!(kernel_size(&registry, &id), (30, 90));
+
+        let (late, now) = resized_pane(&registry, "pane-recheck-late");
+        overwrite_size(&registry, &late, (24, 80));
+        recheck_twice(&registry, now + RESIZE_RECHECK_WINDOW);
+        assert_eq!(kernel_size(&registry, &late), (24, 80));
+        registry.shutdown_all();
+    }
+
+    /// Scenario: A pane sets the old size again after every time the new one is applied. The deck applies it a fixed number of times and then leaves the old size.
+    #[spec("resize/recheck/003")]
+    #[test]
+    fn recheck_003_a_size_set_again_and_again_is_not_fought_for_ever() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, now) = resized_pane(&registry, "pane-recheck-bound");
+        let mut applied = 0;
+        for look in 0..8 {
+            overwrite_size(&registry, &id, (24, 80));
+            recheck_twice(&registry, now + RESIZE_RECHECK_QUIET * (look * 2));
+            applied += u8::from(kernel_size(&registry, &id) == (50, 200));
+        }
+        assert_eq!(applied, RESIZE_REAPPLY_MAX);
+        assert_eq!(kernel_size(&registry, &id), (24, 80));
+        registry.shutdown_all();
+    }
+
+    /// Scenario: A resize is overwritten while the pane's writer is held, as it is between a typed line and its Enter, then while input has just arrived, then while a repaint nudge is in flight. Nothing is applied in any of the three, and the new size is applied once each is over.
+    #[spec("resize/recheck/004")]
+    #[tokio::test]
+    async fn recheck_004_nothing_is_applied_while_the_pane_is_being_typed_into() {
+        assert!(RESIZE_RECHECK_QUIET > crate::pane_input::SUBMIT_DELAY);
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, now) = resized_pane(&registry, "pane-recheck-typing");
+        overwrite_size(&registry, &id, (24, 80));
+        let step = RESIZE_RECHECK_QUIET;
+
+        let writer = registry.agent_writer(&id).expect("the writer");
+        let held = writer.lock().await;
+        recheck_twice(&registry, now);
+        assert_eq!(kernel_size(&registry, &id), (24, 80), "writer held");
+        drop(held);
+
+        registry.note_user_input("pane-recheck-typing");
+        registry.recheck_resizes(now + step * 2);
+        assert_eq!(kernel_size(&registry, &id), (24, 80), "input just arrived");
+
+        assert!(registry.nudge_begin(&id));
+        registry.recheck_resizes(now + step * 3);
+        assert_eq!(kernel_size(&registry, &id), (24, 80), "nudge in flight");
+        assert!(!registry.nudge_finish(&id));
+
+        registry.recheck_resizes(now + step * 3);
+        assert_eq!(kernel_size(&registry, &id), (50, 200));
+        registry.shutdown_all();
+    }
+
+    /// Scenario: With the daemon's resize watcher running, resize a `cat` pane and set its PTY back to the old size; the watcher sets the new size again without being asked.
+    #[spec("resize/recheck/005")]
+    #[tokio::test]
+    async fn recheck_005_the_watcher_applies_an_overwritten_resize() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, _) = ledger_pane(&registry, "pane-recheck-watcher");
+        let watcher = tokio::spawn(watch_resizes(Arc::clone(&registry)));
+        // A starved machine can let one watch window pass unseen, so a new
+        // resize is tried; without the watcher none of them is applied again.
+        let mut applied = false;
+        for attempt in 0..5 {
+            let before = registry.pty_size_for_agent(&id).expect("agent");
+            let new = (50 + attempt, 200 + attempt);
+            registry.resize(&id, new.0, new.1).expect("resize");
+            overwrite_size(&registry, &id, before);
+            let deadline = Instant::now() + RESIZE_RECHECK_WINDOW;
+            loop {
+                applied = kernel_size(&registry, &id) == new;
+                if applied || Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if applied {
+                break;
+            }
+        }
+        assert!(applied, "the size was not applied again");
+        watcher.abort();
+        registry.shutdown_all();
     }
 
     /// PRD #1666 S8 (FT-19): a repaint nudge's two ioctls narrow the PTY one
