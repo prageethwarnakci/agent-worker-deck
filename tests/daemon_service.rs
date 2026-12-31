@@ -363,3 +363,80 @@ fn daemon_service_013_install_from_a_build_is_refused_in_daemon_install_terms() 
          installed deck: {stderr}"
     );
 }
+
+/// Scenario: In an isolated home, leave a unit under the deck's service name that runs another program which exists, then run `dot-agent-deck daemon install`. It fails, naming that program and what to do, the unit is byte for byte as it was, nothing else is written beside it and `systemctl` is never called.
+#[spec("daemon/service/014")]
+#[test]
+fn daemon_service_014_install_leaves_another_programs_service_alone() {
+    let sandbox = Sandbox::new();
+    let other = sandbox.root.join("other/dot-agent-deck");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "#!/bin/sh\n").unwrap();
+    let before = format!(
+        "[Service]\nExecStart=\"{}\" daemon serve\n",
+        other.display()
+    );
+    let units = sandbox.unit().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&units).unwrap();
+    std::fs::write(sandbox.unit(), &before).unwrap();
+
+    let out = sandbox.run("install", false, &[]);
+    let stderr = text(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "install replaced another program's service: {}",
+        text(&out.stdout)
+    );
+    assert!(stderr.contains(&other.display().to_string()), "{stderr}");
+    assert!(
+        stderr.contains("agent-worker-deck daemon install"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(sandbox.unit()).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&units).unwrap().count(), 1);
+    assert!(
+        sandbox.calls().is_empty(),
+        "systemctl was called: {:?}",
+        sandbox.calls()
+    );
+}
+
+/// Scenario: In an isolated home, run `dot-agent-deck daemon install` over a unit that runs a program that no longer exists, then over one that runs the running deck by its build path. Each time the unit is rewritten to run the installed deck.
+#[spec("daemon/service/015")]
+#[test]
+fn daemon_service_015_install_replaces_its_own_or_a_dead_service() {
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.unit().parent().unwrap()).unwrap();
+    for program in [
+        sandbox.root.join("removed/dot-agent-deck"),
+        PathBuf::from(env!("CARGO_BIN_EXE_dot-agent-deck")),
+    ] {
+        std::fs::write(
+            sandbox.unit(),
+            format!(
+                "[Service]\nExecStart=\"{}\" daemon serve\n",
+                program.display()
+            ),
+        )
+        .unwrap();
+        let out = sandbox.run("install", true, &[]);
+        assert!(
+            out.status.success(),
+            "install refused to replace a unit running {}: {}",
+            program.display(),
+            text(&out.stderr)
+        );
+        let unit = std::fs::read_to_string(sandbox.unit()).unwrap();
+        assert_eq!(
+            unit_line(&unit, "ExecStart="),
+            vec![
+                format!(
+                    "ExecStart=\"{}\" daemon serve",
+                    sandbox.installed_binary().display()
+                )
+                .as_str()
+            ],
+            "{unit}"
+        );
+    }
+}

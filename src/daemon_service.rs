@@ -678,6 +678,201 @@ pub fn launchd_job_pid(print_stdout: &str) -> Option<u32> {
     })
 }
 
+/// The program a systemd `ExecStart=` value runs, or `None` where this cannot
+/// read it: a specifier other than `%%`, an escape [`systemd_quoted`] does not
+/// write, or a second command after `;`.
+fn systemd_program(command: &str) -> Option<String> {
+    if command.split_whitespace().any(|word| word == ";") {
+        return None;
+    }
+    let command = command.trim_start_matches(['-', '@', ':', '+', '!', '|']);
+    let mut chars = command.trim_start().chars();
+    let mut word = String::new();
+    match chars.next()? {
+        quote @ ('"' | '\'') => loop {
+            match chars.next()? {
+                c if c == quote => break,
+                '\\' => match chars.next()? {
+                    c @ ('\\' | '"' | '\'') => word.push(c),
+                    _ => return None,
+                },
+                c => word.push(c),
+            }
+        },
+        first => {
+            word.push(first);
+            word.extend(chars.take_while(|c| !c.is_whitespace()));
+            if word.contains(['\\', '"', '\'']) {
+                return None;
+            }
+        }
+    }
+    let mut program = String::with_capacity(word.len());
+    let mut chars = word.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            chars.next_if_eq(&'%')?;
+        } else if c == '$' {
+            chars.next_if_eq(&'$');
+        }
+        program.push(c);
+    }
+    Some(program)
+}
+
+/// The programs a systemd unit's `[Service]` section runs. An empty
+/// `ExecStart=` drops the ones before it, as systemd reads it.
+fn systemd_programs(unit: &str) -> Option<Vec<String>> {
+    let joined = unit.replace("\\\r\n", " ").replace("\\\n", " ");
+    let mut in_service = false;
+    let mut programs = Vec::new();
+    for line in joined.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_service = line == "[Service]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !in_service || key.trim() != "ExecStart" {
+            continue;
+        }
+        match value.trim() {
+            "" => programs.clear(),
+            command => programs.push(systemd_program(command)?),
+        }
+    }
+    Some(programs)
+}
+
+/// The text of the `<string>` element `xml` starts with.
+fn plist_string(xml: &str) -> Option<String> {
+    let (raw, _) = xml
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split_once("</string>")?;
+    if raw.contains('<') {
+        return None;
+    }
+    let mut pieces = raw.split('&');
+    let mut text = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        let (entity, rest) = piece.split_once(';')?;
+        text.push(match entity {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => return None,
+        });
+        text.push_str(rest);
+    }
+    Some(text)
+}
+
+/// The program an XML LaunchAgent plist runs: `Program`, which launchd executes
+/// when present, else the first of `ProgramArguments`. `None` for a plist in
+/// another format (binary, say) or one this cannot read.
+fn launchd_programs(plist: &str) -> Option<Vec<String>> {
+    if plist.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let mut xml = String::with_capacity(plist.len());
+    let mut rest = plist;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        xml.push_str(before);
+        rest = comment.split_once("-->")?.1;
+    }
+    xml.push_str(rest);
+    if !xml.contains("<plist") {
+        return None;
+    }
+    let after = |key: &str| xml.split_once(key).map(|(_, rest)| rest);
+    if let Some(rest) = after("<key>Program</key>") {
+        return plist_string(rest).map(|program| vec![program]);
+    }
+    if let Some(rest) = after("<key>ProgramArguments</key>") {
+        let array = rest.trim_start().strip_prefix("<array>")?;
+        return plist_string(array).map(|program| vec![program]);
+    }
+    if xml.contains("<key>BundleProgram</key>") {
+        return None;
+    }
+    Some(Vec::new())
+}
+
+/// Whether `program`, as a service file names it, is this deck: a file called
+/// [`crate::platform::paths::INSTALLED_BINARY_NAME`] wherever it is, or one of
+/// `ours` under any path that reaches it.
+fn is_this_deck(program: &Path, ours: &[PathBuf]) -> bool {
+    let installed = crate::platform::paths::installed_binary_file_name();
+    if program.file_name() == Some(std::ffi::OsStr::new(&installed)) {
+        return true;
+    }
+    let real = std::fs::canonicalize(program).ok();
+    ours.iter()
+        .any(|own| program == own || (real.is_some() && real == std::fs::canonicalize(own).ok()))
+}
+
+/// Refuse to replace a unit or plist that runs another program which is still
+/// there. The original project's service has the same file name, so writing
+/// over it would silently take its place. `ours` are the paths of this deck:
+/// the one about to be written and the running one.
+///
+/// A file that runs this deck ([`is_this_deck`]), a program that no longer
+/// exists, or no program at all is replaced. One whose program cannot be read
+/// is refused, as it may be another program's. A systemd drop-in is not read.
+/// The Windows logon task has its own check ([`refuse_foreign_task`]).
+pub fn refuse_other_programs_service(
+    manager: ServiceManager,
+    file: &Path,
+    ours: &[PathBuf],
+) -> Result<(), String> {
+    let parse: fn(&str) -> Option<Vec<String>> = match manager {
+        ServiceManager::Systemd => systemd_programs,
+        ServiceManager::Launchd => launchd_programs,
+        ServiceManager::TaskScheduler => return Ok(()),
+    };
+    let left_alone = |found: String| {
+        format!(
+            "{found}, so it was left alone: no file was written and no service was reloaded. \
+             agent-worker-deck and dot-agent-deck use the same service name, so only one of \
+             them can have it. To give it to this agent-worker-deck, stop the daemon that \
+             service runs once no agents need it, delete {}, and run \
+             `agent-worker-deck daemon install` again",
+            file.display()
+        )
+    };
+    let content = match std::fs::read(file) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(left_alone(format!(
+                "could not read {} to see which program it runs ({e})",
+                file.display()
+            )));
+        }
+    };
+    let Some(programs) = std::str::from_utf8(&content).ok().and_then(parse) else {
+        return Err(left_alone(format!(
+            "could not tell which program {} runs",
+            file.display()
+        )));
+    };
+    for program in programs {
+        let path = Path::new(&program);
+        let gone = path.is_absolute() && matches!(path.try_exists(), Ok(false));
+        if !gone && !is_this_deck(path, ours) {
+            return Err(left_alone(format!(
+                "{} already runs {program}, a different program",
+                file.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Write `content` to `path`, creating its directory, through a temporary
 /// file renamed into place so a reader never sees half a unit. The temporary
 /// name carries this process's id, so two installs at once cannot write into
@@ -885,6 +1080,9 @@ pub async fn run_install() -> Result<(), String> {
         env: carried_env(manager, |name| std::env::var(name).ok())?,
     };
     let file = manager.service_file(&home, crate::platform::paths::xdg_config_home().as_deref());
+    let mut ours = vec![PathBuf::from(&spec.binary)];
+    ours.extend(std::env::current_exe());
+    refuse_other_programs_service(manager, &file, &ours)?;
     let content = match manager {
         ServiceManager::Systemd => render_systemd_unit(&spec)?,
         ServiceManager::Launchd => render_launchd_plist(&spec, &home)?,
@@ -1486,6 +1684,90 @@ mod tests {
             "{plist}"
         );
         assert!(plist.contains(&format!("<string>{LAUNCHD_LABEL}</string>")));
+    }
+
+    // Unix only, as the two managers are: their program paths are Unix paths.
+    #[cfg(unix)]
+    #[test]
+    fn a_service_running_another_existing_program_is_not_replaced() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        // Characters each format escapes, so the path is read back as written.
+        let root = dir.path().join("a b&<c> 100% $x \"q\"");
+        std::fs::create_dir_all(&root).unwrap();
+        let other = root.join("dot-agent-deck");
+        let own = root.join("own-build");
+        let elsewhere = root.join("agent-worker-deck");
+        for program in [&other, &own, &elsewhere] {
+            std::fs::write(program, "").unwrap();
+        }
+        let link = root.join("link-to-own-build");
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        let ours = [own.clone()];
+        let file = root.join("service");
+
+        for manager in [ServiceManager::Systemd, ServiceManager::Launchd] {
+            let write = |program: &Path| {
+                let spec = ServiceSpec {
+                    binary: program.to_str().unwrap().into(),
+                    ..spec()
+                };
+                let content = match manager {
+                    ServiceManager::Systemd => render_systemd_unit(&spec).unwrap(),
+                    _ => render_launchd_plist(&spec, Path::new("/h")).unwrap(),
+                };
+                std::fs::write(&file, &content).unwrap();
+                content
+            };
+            let check = || refuse_other_programs_service(manager, &file, &ours);
+
+            let before = write(&other);
+            let refusal = check().unwrap_err();
+            assert!(refusal.contains(other.to_str().unwrap()), "{refusal}");
+            assert!(refusal.contains("daemon install"), "{refusal}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+            for replaceable in [&own, &link, &elsewhere, &root.join("gone")] {
+                write(replaceable);
+                assert_eq!(check(), Ok(()), "{manager:?}: {}", replaceable.display());
+            }
+
+            std::fs::write(&file, "").unwrap();
+            assert_eq!(check(), Ok(()), "{manager:?}: an empty file");
+            std::fs::write(&file, b"bplist00\xff\x00").unwrap();
+            assert!(check().is_err(), "{manager:?}: an unreadable file");
+            std::fs::remove_file(&file).unwrap();
+            assert_eq!(check(), Ok(()), "{manager:?}: no file");
+        }
+    }
+
+    #[test]
+    fn the_program_of_a_hand_written_service_is_read_as_its_manager_reads_it() {
+        let unit = |lines: &str| systemd_programs(&format!("[Service]\n{lines}\n"));
+        let one = |program: &str| Some(vec![program.to_string()]);
+        assert_eq!(unit("ExecStart=/opt/deck daemon serve"), one("/opt/deck"));
+        assert_eq!(unit("ExecStart = -@'/o p/deck' x"), one("/o p/deck"));
+        assert_eq!(unit("ExecStart=\\\n  /opt/deck"), one("/opt/deck"));
+        assert_eq!(unit("ExecStart=/a\nExecStart=\nExecStart=/b"), one("/b"));
+        assert_eq!(unit("#ExecStart=/a"), Some(Vec::new()));
+        assert_eq!(unit("ExecStart=%h/bin/deck"), None);
+        assert_eq!(unit("ExecStart=/a ; /b"), None);
+        assert_eq!(systemd_programs("[Unit]\nExecStart=/a\n"), Some(Vec::new()));
+
+        let plist = |body: &str| launchd_programs(&format!("<plist><dict>{body}</dict></plist>"));
+        let arguments = "<key>ProgramArguments</key><array><string>/a</string></array>";
+        assert_eq!(plist(arguments), one("/a"));
+        assert_eq!(
+            plist(&format!(
+                "{arguments}<key>Program</key>\n<string>/b</string>"
+            )),
+            one("/b")
+        );
+        assert_eq!(
+            plist(&format!("<!-- <key>Program</key> -->{arguments}")),
+            one("/a")
+        );
+        assert_eq!(plist("<key>BundleProgram</key><string>a</string>"), None);
+        assert_eq!(launchd_programs("{ Program = \"/a\"; }"), None);
     }
 
     #[test]

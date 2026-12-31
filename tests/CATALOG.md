@@ -5218,6 +5218,20 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** the Windows logon-task path's refusal of a replaceable binary (the same resolver diagnostic); the rest of the wording.
 - **Platform coverage:** linux.
 
+##### daemon/service/014 — `daemon install` refuses to replace a unit that runs another existing program.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with a unit under the deck's service name running another program that exists, the command fails naming that program and `agent-worker-deck daemon install`, leaves the unit byte for byte as it was with nothing written beside it, and never calls `systemctl`.
+- **Does not assert:** the launchd plist and the unreadable or hand-written forms (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
+##### daemon/service/015 — `daemon install` replaces a unit that runs a program that no longer exists, or this same program.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** over a unit naming a missing program, and over one naming the running deck by its build path, the command succeeds and the unit runs the `~/.local/bin` install.
+- **Does not assert:** another copy named `agent-worker-deck`, or launchd (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
 ##### daemon/service/004 — `dot-agent-deck daemon install` reports success only once the started daemon answers, and a second install beside it starts nothing.
 - **Layer:** L2 headless, lane 1 (deterministic): the REAL CLI as a subprocess, with a stand-in `systemctl` whose `enable --now` starts the `daemon serve` the generated unit describes (its `ExecStart`, `Environment` and `WorkingDirectory`); no PTY, no LLM.
 - **Agent:** none.

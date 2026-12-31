@@ -19,7 +19,7 @@ wrote /home/you/.config/systemd/user/dot-agent-deck.service (runs /home/you/.loc
 the daemon is running as dot-agent-deck.service
 ```
 
-The second line appears once the daemon answers. The service runs the deck at the path in the first line, so if you later install the deck elsewhere (for example moving from Homebrew to the install script), run `daemon install` again.
+The second line appears once the daemon answers. The service runs the deck at the path in the first line, so if you later install the deck elsewhere (for example moving from Homebrew to the install script), run `daemon install` again. If the service runs a different program that is still there, such as `dot-agent-deck`, which uses the same service name, `daemon install` leaves it alone, names that program and tells you what to do.
 
 **Check:** `dot-agent-deck daemon status` lists the daemon's agents; `systemctl --user status dot-agent-deck.service` shows `active (running)`; on macOS, `launchctl print gui/$(id -u)/ai.devopstoolkit.dot-agent-deck` shows the job.
 
