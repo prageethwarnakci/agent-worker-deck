@@ -79,6 +79,7 @@ fn retained_event_bytes(event: &AgentEvent) -> usize {
         event.pane_id.as_ref(),
         event.agent_id.as_ref(),
         event.agent_version.as_ref(),
+        event.model.as_ref(),
     ]
     .into_iter()
     .flatten()
@@ -7913,12 +7914,18 @@ fn live_target_carrier_event(
 /// Issue #12: the most characters of a model name a card keeps.
 const MAX_MODEL_CHARS: usize = 40;
 
-/// Issue #12: a reported model name as a card keeps it: control, bidi and
-/// invisible format characters stripped, and the `·` that separates the parts
-/// of a card's title, trimmed, at most [`MAX_MODEL_CHARS`]. `None` when nothing
-/// is left.
-fn clean_model(raw: &str) -> Option<String> {
-    let raw = raw.replace('·', "");
+/// The `·` the deck separates the parts of a card with, and the characters that
+/// look like it.
+const SEPARATOR_LOOKALIKES: [char; 11] = [
+    '\u{00B7}', '\u{0387}', '\u{16EB}', '\u{2022}', '\u{2027}', '\u{2219}', '\u{22C5}', '\u{2E31}',
+    '\u{30FB}', '\u{A78F}', '\u{FF65}',
+];
+
+/// Issue #12: a reported model name as a card keeps it: control, bidi,
+/// invisible format characters and [`SEPARATOR_LOOKALIKES`] stripped, trimmed,
+/// at most [`MAX_MODEL_CHARS`]. `None` when nothing is left.
+pub(crate) fn clean_model(raw: &str) -> Option<String> {
+    let raw = raw.replace(SEPARATOR_LOOKALIKES, "");
     let model = crate::untrusted_text::label_line(raw.trim(), MAX_MODEL_CHARS);
     let model = model.trim();
     (!model.is_empty()).then(|| model.to_string())
@@ -16978,6 +16985,11 @@ impl AppState {
                     .map(|session| session.agent_type.clone())
             })
             .flatten();
+            // Read for a `/clear` only, which `cleared_agent_type` says.
+            let ended_model = cleared_agent_type
+                .as_ref()
+                .and_then(|_| self.sessions.get(&event.session_id))
+                .and_then(SessionState::model);
             // Issue #1678 (R2): the ending spawn's card's newest background copy,
             // scoped to that spawn, so the placeholder restored below can keep
             // the replay barrier (see the restore).
@@ -17034,6 +17046,16 @@ impl AppState {
                     && let Some(placeholder) = self.sessions.get_mut(&placeholder_id)
                 {
                     placeholder.display_name = Some(name);
+                }
+                // Issue #12: a `/clear` keeps the agent, and so its model.
+                // The next conversation's start need not name it.
+                if let Some(model) = ended_model
+                    && let Some(placeholder) = self.sessions.get_mut(&placeholder_id)
+                    && placeholder.agent_id == agent_id_of_ended
+                {
+                    let mut carrier = live_target_carrier_event(placeholder, None);
+                    carrier.model = Some(model);
+                    push_journal_carrier(placeholder, carrier);
                 }
                 // Issue #2246: the same agent's placeholder keeps the deck's
                 // notice, and its Error, until the agent reports again — its
@@ -18451,6 +18473,18 @@ fn question_call(
 mod tests {
     use super::*;
     use spec::spec;
+
+    #[test]
+    fn a_model_name_keeps_no_separator_look_alike() {
+        for c in SEPARATOR_LOOKALIKES {
+            assert_eq!(
+                clean_model(&format!("opus {c}4")),
+                Some("opus 4".to_string()),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+    }
 
     /// Issue #1395 item 2: an ended orchestration's context file is answered
     /// for deletion only once its last pane is gone, and never while another
@@ -28076,6 +28110,42 @@ mod tests {
                 client.sessions
             );
         }
+    }
+
+    /// A `/clear` keeps the agent, so its card keeps the model until a
+    /// report names another; an agent that ends for good does not leave it.
+    #[test]
+    fn a_clear_keeps_the_model_for_the_next_conversation() {
+        for (cleared, kept) in [(true, Some("opus")), (false, None)] {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            let mut start = quota_event(EventType::SessionStart, 1);
+            start.model = Some("opus".to_string());
+            state.apply_event(start);
+            let mut end = quota_event(EventType::SessionEnd, 2);
+            if cleared {
+                end.metadata.insert(
+                    crate::event::CLEAR_SESSION_END_METADATA_KEY.to_string(),
+                    crate::event::CLEAR_SESSION_START_METADATA_VALUE.to_string(),
+                );
+            }
+            state.apply_event(end);
+            let mut next = quota_event(EventType::SessionStart, 3);
+            next.session_id = "gen-next".to_string();
+            state.apply_event(next);
+            assert_eq!(state.sessions.len(), 1);
+            let card = state.sessions.values().next().expect("a card");
+            assert_eq!(card.model().as_deref(), kept, "cleared: {cleared}");
+        }
+    }
+
+    /// The journal size estimate counts the model's bytes.
+    #[test]
+    fn retained_event_bytes_counts_the_model() {
+        let mut event = quota_event(EventType::Idle, 1);
+        let without = retained_event_bytes(&event);
+        event.model = Some("opus".to_string());
+        assert_eq!(retained_event_bytes(&event), without + 4);
     }
 
     /// Issue #67: the daemon publishes a spawned agent's card start after the

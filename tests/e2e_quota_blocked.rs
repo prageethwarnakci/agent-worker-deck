@@ -220,20 +220,12 @@ fn release_standin(path: &Path, deck: &TuiDeck, role: &str) {
 }
 
 fn wait_for_role(deck: &TuiDeck, role: &str) {
-    assert!(
-        // Issues #54 and #63: the agent is listed before the daemon records
-        // its role, and `delegate` routes on that record.
-        common::wait_until(common::load_scaled(Duration::from_secs(15)), || {
-            common::routable_role_records_on(deck.attach_socket_path())
-                .iter()
-                .any(|agent| {
-                    matches!(
-                        &agent.tab_membership,
-                        Some(TabMembership::Orchestration { role_name, .. }) if role_name == role
-                    )
-                })
-        }),
-        "{role} never registered"
+    // Issues #54 and #63: the agent is listed before the daemon records its
+    // role, and `delegate` routes on that record and on the caller's.
+    common::wait_for_routable_roles_on(
+        deck.attach_socket_path(),
+        &["orchestrator", role],
+        common::load_scaled(Duration::from_secs(15)),
     );
 }
 

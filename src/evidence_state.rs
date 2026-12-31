@@ -156,7 +156,8 @@ fn readings_agree(a: &vt100::Screen, b: &vt100::Screen) -> bool {
 /// What moved the layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EdgeReason {
-    /// A real resize (`AgentPtyRegistry::resize`'s viewer policy).
+    /// A real resize (`AgentPtyRegistry::resize`'s viewer policy), or that
+    /// size applied again because it was overwritten (`recheck_resizes`).
     Resize,
     /// A repaint nudge's one-column shrink.
     NudgeShrink,

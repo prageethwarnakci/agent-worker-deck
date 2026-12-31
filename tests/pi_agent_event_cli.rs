@@ -249,6 +249,26 @@ fn detail_on_stdin_reaches_the_wire() {
     assert_eq!(event.user_prompt.as_deref(), Some("--help me"));
 }
 
+/// Scenario: Report with `--cwd` and `--tool-detail` flags beside a
+/// `--detail-stdin` input whose directory is blank and whose tool detail is
+/// set. The frame keeps the flag's directory and takes the input's detail.
+#[test]
+fn a_blank_field_on_stdin_leaves_its_flag_in_place() {
+    let line = agent_event_line(
+        &[
+            "--type",
+            "tool-start",
+            "--cwd=/flag",
+            "--tool-detail=flag",
+            "--detail-stdin",
+        ],
+        Some(br#"{"cwd":"  ","toolDetail":"input"}"#),
+    );
+    let event: AgentEvent = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(event.cwd.as_deref(), Some("/flag"));
+    assert_eq!(event.tool_detail.as_deref(), Some("input"));
+}
+
 /// Scenario: Run `agent-event --detail-stdin` with input that cannot be used:
 /// empty, not JSON, not an object, a field of the wrong type, not UTF-8, and
 /// over the 1 MiB cap. Each still reports the state and the tool name, with no

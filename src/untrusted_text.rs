@@ -275,14 +275,39 @@ pub fn is_invisible_format_char(c: char) -> bool {
     )
 }
 
+/// Characters outside [`is_invisible_format_char`]'s set that also draw as
+/// nothing: the braille blank, the Hangul and Khmer fillers, the combining
+/// grapheme joiner, the Mongolian, musical and shorthand format marks, the
+/// specials block and the tags. The variation selectors that pick an emoji's
+/// presentation (U+FE00 to U+FE0F) are not in it.
+fn is_blank_filler(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{2065}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
 /// PRD #1666 hardening L1: a producer-supplied NAME for one line of a human
 /// surface — an inbox subject, a pane id, a sender label: controls (newlines
-/// included), bidi and invisible marks stripped, at most `max_chars`
-/// characters. Not clamped with a marker: a label is cut, not quoted.
+/// included), bidi, invisible and blank filler marks stripped, at most
+/// `max_chars` characters. Not clamped with a marker: a label is cut, not quoted.
 pub fn label_line(raw: &str, max_chars: usize) -> String {
     strip_control_and_bidi(raw, false)
         .chars()
-        .filter(|c| !is_invisible_format_char(*c))
+        .filter(|c| !is_invisible_format_char(*c) && !is_blank_filler(*c))
         .take(max_chars)
         .collect()
 }
@@ -315,6 +340,31 @@ mod tests {
             strip_control_and_bidi("café-日本-🎉", false),
             "café-日本-🎉"
         );
+    }
+
+    #[test]
+    fn label_line_drops_characters_that_draw_as_nothing() {
+        for c in [
+            '\u{034F}',
+            '\u{115F}',
+            '\u{17B4}',
+            '\u{180E}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{FFA0}',
+            '\u{FFF9}',
+            '\u{1D173}',
+            '\u{E0041}',
+        ] {
+            assert_eq!(
+                label_line(&format!("a{c}b"), 64),
+                "ab",
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        // The selector that picks an emoji's presentation stays.
+        assert_eq!(label_line("\u{2764}\u{FE0F}", 64), "\u{2764}\u{FE0F}");
     }
 
     #[test]
