@@ -855,10 +855,7 @@ fn run_upgrade(
                     RestartRefusalReason::VersionMismatch
                         if message.contains(UPSTREAM_NAMED_TARGET) =>
                     {
-                        restarting_failed(format!(
-                            "{message}. {}",
-                            upstream_named_target_remedy(deck, &installed.binary)
-                        ))
+                        restarting_failed(upstream_named_target_remedy(deck, &installed.binary))
                     }
                     _ => restarting_failed(message),
                 };
@@ -1081,7 +1078,8 @@ const UPSTREAM_NAMED_TARGET: &str = "/dot-agent-deck reports ";
 
 /// The next step for [`UPSTREAM_NAMED_TARGET`]. A login service starts the old
 /// file again whatever is asked of it, and `daemon install` leaves it alone,
-/// so its file has to go first.
+/// so its file has to go first. The advice is fixed text: the daemon's message
+/// is read to recognise the case and is left out of what is shown.
 fn upstream_named_target_remedy(deck: &str, binary: &str) -> String {
     format!(
         "The daemon on that machine was started from a file called `dot-agent-deck`, which this upgrade does not replace: it installed {binary}. To switch, connect with `agent-worker-deck connect {deck}` and accept its restart prompt. If the daemon runs as a login service, instead run `{binary} daemon stop` on that machine once no agents need it, delete the service file (`~/.config/systemd/user/dot-agent-deck.service`, or on macOS `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`), and run `{binary} daemon install`."
@@ -2449,31 +2447,38 @@ mod tests {
     #[test]
     fn a_daemon_started_from_the_original_file_name_is_told_how_to_switch() {
         let message = "the installed build at /home/u/.local/bin/dot-agent-deck reports 0.1.0, not the expected 0.2.0";
-        let port = FakePort::new(
-            vec![Ok(Some(hello("0.1.0", "old")))],
-            vec![Ok(GatedQuery::Answered(RestartDaemonReply::Refused {
-                reason: RestartRefusalReason::VersionMismatch,
-                message: message.into(),
-            }))],
-        );
-        let (outcome, _) = run(
-            &FakeInstaller::ok("0.2.0", InstallMethod::LocalBin),
-            &port,
-            &NoDecider,
-            &remote_plan(),
-        );
-        let UpgradeOutcome::Failed { reason, .. } = outcome else {
-            panic!("expected a restarting failure, got {outcome:?}");
-        };
-        assert!(reason.starts_with(message), "{reason}");
-        for step in [
-            "it installed ~/.local/bin/agent-worker-deck.",
-            "`agent-worker-deck connect box`",
-            "`~/.local/bin/agent-worker-deck daemon stop`",
-            "delete the service file",
-            "`~/.local/bin/agent-worker-deck daemon install`",
-        ] {
-            assert!(reason.contains(step), "{step}: {reason}");
+        // Longer than the display limit, with lines and unseen characters.
+        let padded = format!("{message}\nanother line{}", "\u{200b}".repeat(2000));
+        for message in [message.to_string(), padded] {
+            let port = FakePort::new(
+                vec![Ok(Some(hello("0.1.0", "old")))],
+                vec![Ok(GatedQuery::Answered(RestartDaemonReply::Refused {
+                    reason: RestartRefusalReason::VersionMismatch,
+                    message,
+                }))],
+            );
+            let (outcome, _) = run(
+                &FakeInstaller::ok("0.2.0", InstallMethod::LocalBin),
+                &port,
+                &NoDecider,
+                &remote_plan(),
+            );
+            let advice = upstream_named_target_remedy("box", "~/.local/bin/agent-worker-deck");
+            for step in [
+                "it installed ~/.local/bin/agent-worker-deck.",
+                "`agent-worker-deck connect box`",
+                "`~/.local/bin/agent-worker-deck daemon stop`",
+                "delete the service file",
+                "`~/.local/bin/agent-worker-deck daemon install`",
+            ] {
+                assert!(advice.contains(step), "{step}: {advice}");
+            }
+            assert_eq!(
+                outcome.summary("box"),
+                format!(
+                    "Upgrade of 'box' failed while restarting the daemon: {advice}\n0.2.0 is installed; the daemon that was running keeps running."
+                )
+            );
         }
     }
 
