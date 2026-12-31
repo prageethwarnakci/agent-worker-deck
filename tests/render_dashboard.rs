@@ -410,7 +410,7 @@ fn background_004_card_counts_elapsed_skew_and_narrow_layout() {
     ");
 }
 
-/// Scenario: Hydrate a Blocked card that also has background work and render it at Minimal density, whose one content row the Blocked reason takes. The reason keeps the row and the background line follows it on that row after ` · `, cut with `…` on a narrow card; an orphaned card does the same, and at Normal density the two stay on rows of their own.
+/// Scenario: Hydrate a Blocked card that also has background work and render it at Minimal density, whose one content row holds the name and then the Blocked reason. The background line follows the reason on that row after ` · `, cut with `…` on a narrow card; an orphaned card does the same, and at Normal density the two stay on rows of their own.
 #[spec("status/background/016")]
 #[test]
 fn background_016_minimal_card_keeps_background_beside_its_reason() {
@@ -474,7 +474,7 @@ fn background_016_minimal_card_keeps_background_beside_its_reason() {
     );
 }
 
-/// Scenario: Hydrate an Error card whose message the deck could not deliver and which also has background work, and render it at Minimal density, whose one content row both want. The not-delivered notice keeps the row, as the desktop tile shows it ahead of the background line, and the background line follows it on that row after ` · `; at Normal density each keeps a row of its own.
+/// Scenario: Hydrate an Error card whose message the deck could not deliver and which also has background work, and render it at Minimal density, whose one content row both want after the name. The not-delivered notice comes first, as the desktop tile shows it ahead of the background line, and the background line follows it on that row after ` · `; at Normal density each keeps a row of its own.
 #[spec("status/background/017")]
 #[test]
 fn background_017_minimal_card_keeps_the_delivery_notice_ahead_of_background() {
@@ -535,7 +535,7 @@ fn background_017_minimal_card_keeps_the_delivery_notice_ahead_of_background() {
     );
 }
 
-/// Scenario: Hydrate a card whose turn ended while a command it started in that turn still runs, and render it at Normal and Minimal density. The top border reads `Waiting` in a colour of its own — not Idle's, Working's or Needs Input's — with `Background: 1 command · 5m` beneath it, and at Minimal the one content row is that background line.
+/// Scenario: Hydrate a card whose turn ended while a command it started in that turn still runs, and render it at Normal and Minimal density. The top border reads `Waiting` in a colour of its own — not Idle's, Working's or Needs Input's — with `Background: 1 command · 5m` beneath it, and at Minimal the one content row is the name, then that background line.
 #[spec("status/waiting/004")]
 #[test]
 fn status_waiting_004_card_shows_waiting_above_its_background_line() {
@@ -2797,19 +2797,20 @@ fn guard_002_no_absolute_bg_in_source() {
 }
 
 /// Scenario: Render a single dashboard card for a live `AgentType::Pi` session
-/// with NO display name (so the card title falls back to the
-/// `<agent-type> · <session-id>` form) into a `TestBackend` buffer, then assert
+/// with NO display name (so the name row falls back to the session id) into a
+/// `TestBackend` buffer, then assert
 /// the rendered card surface shows the Pi agent-type identity ("Pi") in its
 /// title — proving a plain `pi` pane (`command = "pi"`) is rendered as a
 /// first-class agent, not "No agent". The fixture's cwd basename and session id
-/// carry no capital-`Pi`, so the only way "Pi ·" reaches the grid is via the
+/// carry no capital-`Pi`, so the only way "Pi" reaches the grid is via the
 /// agent-type Display; the card must NOT show ClaudeCode / OpenCode / No agent.
 #[spec("dashboard/pane/007")]
 #[test]
 fn pane_007_pi_card_shows_pi_identity() {
     // PRD #201 M2.2 (test-plan row 2): a Pi pane's card renders the Pi identity.
     // The `AgentType` Display impl prints "Pi" and `render_session_card`'s
-    // no-display-name branch titles the card `<agent_type> · <id>`. The cwd
+    // title badge names the agent and, with no display name, the name row holds
+    // the id. The cwd
     // basename (`workspace`) and session id (`orch-01`) deliberately contain no
     // capital `Pi`, so the assertion pins the agent-type identity specifically
     // rather than an incidental substring.
@@ -2837,8 +2838,8 @@ fn pane_007_pi_card_shows_pi_identity() {
         first_prompts: vec!["orchestrate the release".to_string()],
         pane_id: Some("pi-pane-1".to_string()),
         agent_id: Some("1".to_string()),
-        // No friendly name → the title uses the `<agent_type> · <id>` form,
-        // which is where the Pi identity surfaces.
+        // No friendly name → the name row holds the id, and the Pi identity
+        // surfaces in the title badge.
         display_name: None,
         shell_synthetic_working: false,
         native_hooks_reported: false,
@@ -4708,7 +4709,7 @@ fn as_rendered_cells(s: &str) -> String {
 }
 
 /// Scenario: A hook posts a session whose id is nine `α` characters, so byte 11
-/// — where the card title cuts the id — falls inside a character. Render that
+/// — where the card cuts the id — falls inside a character. Render that
 /// card between two healthy ones: the deck must draw all three cards with the
 /// Unicode id cut on a character boundary, instead of panicking the render loop
 /// and taking every other agent's card down with it. Repeated for 2-, 3- and

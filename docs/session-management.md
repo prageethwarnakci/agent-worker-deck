@@ -115,7 +115,7 @@ If Blocked never appears for Claude Code or OpenCode, the hook or plugin may be 
 
 ## Message delivery
 
-The desktop tile and the TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` once the agent has received them. On a TUI card the line sits beside the status, or at the right end of the `Dir:` row; narrow cards shorten it to `✉N` or leave it out. A message that cannot be delivered shows **Error** and a `not delivered: …` notice. The `Prmt:` line shows `✉ <subject>` for a deck message. Delivery means receipt, not that the task is finished.
+The desktop tile and the TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` once the agent has received them. On a TUI card the line follows the agent's name on the name row; narrow cards shorten it to `✉N` or leave it out. A message that cannot be delivered shows **Error** and a `not delivered: …` notice. The `Prmt:` line shows `✉ <subject>` for a deck message. Delivery means receipt, not that the task is finished.
 
 - A task reported as not delivered can still arrive, so check the agent's pane before posting it again.
 - A message Claude Code, OpenCode or Pi has kept for an hour without starting on it shows a one-time reminder with **Retry** and **Cancel**; the agent may still be working on it.
@@ -128,7 +128,8 @@ The desktop tile and the TUI card show `✉N queued` for messages awaiting ackno
 
 *This section is about the TUI. The desktop app's rows are described on [Desktop app → Dashboard](desktop/dashboard.md#rows-and-columns).*
 
-- **Title row**: the card number, the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it; on a card too narrow for the whole title, the model is left out first), the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot, the status and the [inbox line](#message-delivery).
+- **Title row**: the card number, the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it; on a card too narrow for the whole title, the model is left out first), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot and the status.
+- **Name row**: the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card) and the [inbox line](#message-delivery).
 - **`Dir:`**: the working directory's basename.
 - **`Background:`**: [work left running after a turn](#work-left-running-after-a-turn).
 - **`Prmt:`**: the most recent prompt or prompts.
@@ -145,7 +146,7 @@ The model appears once the agent has reported one. Claude Code reports it when a
 | Compact | 1 | 1 |
 | Minimal | none | none |
 
-The deck picks the density that fits every card. A Minimal card is three rows (title, `Dir:`, bottom border), and a Blocked reason, a `Background:` line or `Orphaned — delegation unavailable` takes the `Dir:` row's place. When even Minimal cannot fit, the deck uses Compact cards and scrolls with the selection (`j`/`k`), the title row counting the cards above or below.
+The deck picks the density that fits every card. A Minimal card is three rows (title; the name, inbox line and `Dir:` on one row; bottom border), and a Blocked reason, a `Background:` line or `Orphaned — delegation unavailable` takes the place of `Dir:`. When even Minimal cannot fit, the deck uses Compact cards and scrolls with the selection (`j`/`k`), the title row counting the cards above or below.
 
 ### Pull request badge
 

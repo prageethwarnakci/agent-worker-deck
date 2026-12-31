@@ -87,10 +87,10 @@ const MOD_KEY: &str = "Ctrl";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CardDensity {
-    Minimal,  // 3 rows: Dir only, used only when Compact cannot fit every card (issue #1568)
-    Compact,  // 5 rows: 1 prompt, 1 tool
-    Normal,   // 8 rows: 1 prompt, 3 tools
-    Spacious, // 10 rows: 3 prompts, 3 tools
+    Minimal,  // 3 rows: name and Dir, used only when Compact cannot fit every card (issue #1568)
+    Compact,  // 6 rows: 1 prompt, 1 tool
+    Normal,   // 9 rows: 1 prompt, 3 tools
+    Spacious, // 11 rows: 3 prompts, 3 tools
 }
 
 impl CardDensity {
@@ -194,13 +194,11 @@ fn grid_columns(width: u16) -> usize {
 /// matter how many cards it had to show — a 7-role orchestration could not fit
 /// seven cards at any density and silently painted five.
 ///
-/// 40 is measured against the rendered card, not guessed. A role card's title is
-/// `` ` <n> <AgentType> · <role> ` `` sharing the top border with the
-/// ` ● Thinking ` status badge, inside two border columns. At 40 that leaves ten
-/// columns of role name (`ClaudeCode · documente…`), the full-width `Dir:` row
-/// and the widest `` ` Last: 0s  Tools: 14 ` `` bottom-border rung; by 30 the
-/// role name has vanished entirely (`ClaudeCode ·…`), which would defeat the
-/// point of painting the card at all.
+/// 40 was measured against the rendered card when a role card's name shared the
+/// top border with the status badge. The name now has a row of its own (issue
+/// #13), 38 columns of it at 40, under a title of ` <n> <AgentType> ` and the
+/// ` ● Thinking ` badge; 40 also holds the full-width `Dir:` row and the widest
+/// `` ` Last: 0s  Tools: 14 ` `` bottom-border rung.
 ///
 /// It is a floor that only ever buys completeness: [`choose_grid_layout`] goes
 /// below `grid_columns`'s comfortable widths **only** when the narrower card is
@@ -33206,8 +33204,12 @@ fn render_session_card(
     );
 
     // The name is producer-controlled, and it shares its row with the inbox
-    // line.
-    let name = text_beside_inbox_line(display_name.map_or(id_display.as_str(), String::as_str));
+    // line. A display name with nothing to draw counts as no name.
+    let tidied = |text: &str| collapse_blanks(&text_beside_inbox_line(text));
+    let name = display_name
+        .map(|name| tidied(name))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| tidied(&id_display));
     let (name, label) = card_name_text(&name, kind_label, w);
     let mut used = drawn_width(&name) + drawn_width(&label);
     let inbox_line = if is_placeholder {
@@ -33426,7 +33428,58 @@ fn text_beside_inbox_line(text: &str) -> String {
         .replace(crate::inbox_display::GLYPH, "?")
 }
 
-/// PRD #1666 §2.8, issue #13: the inbox text a card draws after the name on its
+/// Whether `c` draws as nothing: white space, the braille blank, and the
+/// ranges Unicode sets aside as default-ignorable (soft hyphen, Hangul fillers,
+/// zero-width and joining marks, variation selectors, tags).
+fn draws_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
+}
+
+/// `text` with each run of blank clusters as one space, none at either end, and
+/// the zero-width ones dropped. A cluster holding anything visible stays whole,
+/// so a joined emoji keeps its joiner.
+fn collapse_blanks(text: &str) -> String {
+    let span = Span::raw(text);
+    let mut out = String::new();
+    let mut gap = false;
+    for (cluster, width) in drawn_clusters(&span) {
+        if cluster.chars().all(draws_blank) {
+            gap |= width > 0;
+            continue;
+        }
+        if gap && !out.is_empty() {
+            out.push(' ');
+        }
+        gap = false;
+        out.push_str(cluster);
+    }
+    out
+}
+
+/// PRD #1666 section 2.8, issue #13: the inbox text a card draws after the name on its
 /// name row — the full line (`✉2 queued`, `✉ delivered`) where the row holds it
 /// after the name and the gap, the pending count alone (`✉2`) where only that
 /// fits, else nothing. `name_width` and `row_width` are drawn columns.
@@ -50104,8 +50157,42 @@ mod tests {
             40,
             CardDensity::Compact,
         );
-        assert!(rows[1].starts_with("│lead  ?2 queued "), "{rows:?}");
+        assert!(rows[1].starts_with("│lead ?2 queued "), "{rows:?}");
         assert!(!rows.join("\n").contains('✉'), "{rows:?}");
+    }
+
+    /// Scenario: draw 40-column cards with two messages queued whose names are
+    /// padded with spaces, the braille blank, a Hangul filler and zero-width
+    /// marks, then one named with blanks alone. Each run of blanks draws as one
+    /// space with none at either end, the inbox line and `Dir:` stay on the
+    /// card, and a name of blanks alone falls back to the session id.
+    #[test]
+    #[spec("inbox/status/041")]
+    fn status_041_blank_padding_in_a_name_does_not_push_deck_text_off() {
+        let mut session = session_with_inbox(
+            SessionStatus::Working,
+            &crate::inbox_display::CardInbox {
+                pending: 2,
+                ..Default::default()
+            },
+        );
+        session.cwd = Some("/work/api-svc".into());
+        session.session_id = "sess-1".into();
+        let row = |name: &str| {
+            let rows = card_rows(&session, name, 40, CardDensity::Minimal);
+            rows[1].trim_matches(['│', '┃']).trim_end().to_string()
+        };
+        let trailing = format!("coder{}\u{2800}", " ".repeat(32));
+        assert_eq!(row(&trailing), "coder  ✉2 queued  Dir: api-svc");
+        let inside = format!(
+            "\u{3164}co{}\u{200b}\u{2800}\u{3164}\u{ffa0}der\u{115f}",
+            " ".repeat(20)
+        );
+        assert_eq!(row(&inside), "co der  ✉2 queued  Dir: api-svc");
+        assert_eq!(row("\u{2800} \u{3164}"), "sess-1  ✉2 queued  Dir: api-svc");
+        // A joiner inside a visible cluster is part of what is drawn.
+        let joined = "\u{1f468}\u{200d}\u{1f469}";
+        assert_eq!(collapse_blanks(joined), joined);
     }
 
     /// Scenario: draw three-row cards named `lead` in `api-svc`, idle with a

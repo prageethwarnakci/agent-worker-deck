@@ -1404,8 +1404,8 @@ fn orchestration_dispatch_002_every_real_agent_role_comes_alive() {
     // Everything above is daemon-side truth. The reported class of failure is a
     // deck that looks fine, so the test has to read what is on the screen: switch
     // to the dispatched orchestration's tab and require that EVERY role named in
-    // the toml is on a card, beside the agent badge for the agent that is running
-    // in it (`<AgentType> · <role>` — the card title shape).
+    // the toml is on a card, under the agent badge for the agent that is running
+    // in it (`<AgentType>` in the title, `<role>` on the name row).
     //
     // Ctrl+PageDown, not `l`/`h`: on an orchestration tab a role pane holds
     // keyboard focus and swallows plain keys as text.
@@ -2660,9 +2660,8 @@ fn dispatch_close_001_first_confirm_removes_the_dispatched_card() {
 
     let deck = TuiDeck::builder()
         .impersonating_pane_signals()
-        // Roomy: at the default width a card title is ellipsized
-        // (`dispatch-clo…`), so the selection check below could never match the
-        // full name on the title row.
+        // Roomy: a narrow card's name is ellipsized (`dispatch-clo…`), and the
+        // selection check below has to match the full name on the name row.
         .with_pty_size(200, 50)
         .with_env(
             "PATH",

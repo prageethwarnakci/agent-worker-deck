@@ -230,9 +230,9 @@ fn live_002_focusing_scheduled_card_does_not_delete_it() {
 /// deliberately UNRELATED to the schedule name, then fire it via `RunNow`
 /// WITHOUT detaching. After confirming the daemon registered the spawned agent
 /// under its friendly name (precondition) and the card surfaced live (its Dir
-/// line shows `runbox`), assert the card's TITLE shows the friendly schedule
+/// line shows `runbox`), assert the card's name row shows the friendly schedule
 /// name `morning-digest` — matching what a disconnect/reconnect already renders
-/// — and is NOT the truncated pane-id form (`… · sched-morni…`). Pins title
+/// — and is NOT the truncated pane-id form (`sched-morni`). Pins name
 /// parity between the live path and a reconnect: green since `b0bdc4b` threads
 /// the task name onto the synthetic `SessionStart` as `metadata["display_name"]`.
 /// When written this was RED — the live-surfacing path titled the card from the
@@ -322,7 +322,7 @@ fn live_003_scheduled_card_title_shows_friendly_name() {
 /// Scenario: Launch the deck attached to a daemon with one enabled schedule
 /// `morning-digest` (working_dir basename `runbox`, deliberately unrelated),
 /// fire it via `RunNow`, and wait for the synthetic placeholder card to surface
-/// LIVE with the friendly title `morning-digest` (the "name shows briefly"
+/// LIVE with the friendly name `morning-digest` (the "name shows briefly"
 /// state). THEN — mirroring what a real hook-emitting agent (claude/opencode,
 /// the primary scheduler case) does — inject the agent's REAL `SessionStart`
 /// hook for that pane carrying BOTH the daemon-spawned pane id AND its
@@ -331,8 +331,8 @@ fn live_003_scheduled_card_title_shows_friendly_name() {
 /// metadata. That mismatched agent id supersedes the placeholder (it is retired
 /// and a fresh live card replaces it). After the supersession lands (the card
 /// turns from a "No agent" placeholder into a live ClaudeCode agent), assert the
-/// card TITLE STILL shows `morning-digest` and has NOT reverted to the
-/// session-id hash form. Pins the friendly title across supersession: green
+/// card's name row STILL shows `morning-digest` and has NOT reverted to the
+/// session-id hash form. Pins the friendly name across supersession: green
 /// since `ccadbbc` carries the retired placeholder's `display_name` onto the
 /// replacement session, and SHIPPED GREEN in v0.35.0. When written this was RED
 /// — the superseding session was created with display_name=None, so its title

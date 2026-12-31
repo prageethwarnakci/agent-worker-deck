@@ -304,8 +304,8 @@ fn restore_001_no_flag_startup_restores_panes_from_snapshot() {
     // After Phase 2, both saved panes auto-restore as dashboard cards, and both
     // names must be readable on the cards themselves.
     //
-    // The names are deliberately SHORT. Cards render `<type> · <name>` and the
-    // dashboard truncates the name to the card width (the same truncation the
+    // The names are deliberately SHORT. Cards render the name on a row of its own
+    // and the dashboard truncates it to the card width (the same truncation the
     // OpenCode-badge assertion further down this file documents at length): with
     // the embedded pane column taking two thirds of the row, a card fits about
     // ten characters of name, so the original `restored-alpha` / `restored-beta`

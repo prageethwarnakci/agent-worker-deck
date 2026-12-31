@@ -218,8 +218,8 @@ fn label_of(grid: &str, name: &str) -> Option<String> {
     (!label.is_empty()).then_some(label)
 }
 
-/// Wait for the card titled `name` to be on the dashboard, then for it to read
-/// `· <name> · <label>`. The first wait tells a card that is missing from one
+/// Wait for the card named `name` to be on the dashboard, then for its name row
+/// to read `<name> · <label>`. The first wait tells a card that is missing from one
 /// that is there without its label.
 fn assert_label(deck: &TuiDeck, name: &str, label: &str) {
     assert!(
@@ -297,7 +297,7 @@ fn open_dispatcher_from_form(deck: &TuiDeck, name: &str) {
     deck.wait_for_absence("[Submit]");
 }
 
-/// Scenario: With a plain pane already on the dashboard, open the New agent form in the real TUI, choose dispatcher mode, name the pane `my-project` and start it. Its card reads `· my-project · Dispatcher` with no letter, and the plain pane's title has nothing after its name.
+/// Scenario: With a plain pane already on the dashboard, open the New agent form in the real TUI, choose dispatcher mode, name the pane `my-project` and start it. Its name row reads `my-project · Dispatcher` with no letter, and the plain pane's name row has nothing after its name.
 #[spec("dispatch/card-label/001")]
 #[test]
 fn card_label_001_a_dispatcher_opened_from_the_form_reads_dispatcher() {
