@@ -79,6 +79,7 @@ fn retained_event_bytes(event: &AgentEvent) -> usize {
         event.pane_id.as_ref(),
         event.agent_id.as_ref(),
         event.agent_version.as_ref(),
+        event.model.as_ref(),
     ]
     .into_iter()
     .flatten()
@@ -2696,6 +2697,9 @@ pub struct AppState {
     /// ([`SessionState::incarnation`]), and so is every queued orchestration
     /// surface.
     pub stream_incarnation: Incarnation,
+    /// Issue #67: when the event stream last opened, on the monotonic clock.
+    /// `None` on a state no stream was opened on.
+    stream_opened_at: Option<std::time::Instant>,
     /// PRD #1790 PR C: the newest restore-warning decision this client
     /// learned for each `(pane, agent)` from the daemon after startup — a
     /// streamed notice ([`Self::apply_restore_warning`]) or a resync's record
@@ -7917,7 +7921,7 @@ const MAX_MODEL_CHARS: usize = 40;
 /// invisible format characters stripped, and the `·` that separates the parts
 /// of a card's title, trimmed, at most [`MAX_MODEL_CHARS`]. `None` when nothing
 /// is left.
-fn clean_model(raw: &str) -> Option<String> {
+pub(crate) fn clean_model(raw: &str) -> Option<String> {
     let raw = raw.replace('·', "");
     let model = crate::untrusted_text::label_line(raw.trim(), MAX_MODEL_CHARS);
     let model = model.trim();
@@ -10333,6 +10337,7 @@ impl AppState {
             self.last_stream_process = incarnation.clone();
         }
         self.stream_incarnation = incarnation;
+        self.stream_opened_at = Some(std::time::Instant::now());
         let stream = self.stream_incarnation.clone();
         let panes = self.drop_cards_replaced_by(&stream, None, None);
         self.forget_replaced_role_placements(&panes);
@@ -16978,6 +16983,11 @@ impl AppState {
                     .map(|session| session.agent_type.clone())
             })
             .flatten();
+            // Read for a `/clear` only, which `cleared_agent_type` says.
+            let ended_model = cleared_agent_type
+                .as_ref()
+                .and_then(|_| self.sessions.get(&event.session_id))
+                .and_then(SessionState::model);
             // Issue #1678 (R2): the ending spawn's card's newest background copy,
             // scoped to that spawn, so the placeholder restored below can keep
             // the replay barrier (see the restore).
@@ -17034,6 +17044,16 @@ impl AppState {
                     && let Some(placeholder) = self.sessions.get_mut(&placeholder_id)
                 {
                     placeholder.display_name = Some(name);
+                }
+                // Issue #12: a `/clear` keeps the agent, and so its model.
+                // The next conversation's start need not name it.
+                if let Some(model) = ended_model
+                    && let Some(placeholder) = self.sessions.get_mut(&placeholder_id)
+                    && placeholder.agent_id == agent_id_of_ended
+                {
+                    let mut carrier = live_target_carrier_event(placeholder, None);
+                    carrier.model = Some(model);
+                    push_journal_carrier(placeholder, carrier);
                 }
                 // Issue #2246: the same agent's placeholder keeps the deck's
                 // notice, and its Error, until the agent reports again — its
@@ -17527,8 +17547,14 @@ impl AppState {
             compaction.summary_stopped = Some(std::time::Instant::now());
         }
 
-        let asserted_status =
-            Self::apply_status_transition(session, &event, newest_before, shell_status_owned);
+        let asserted_status = {
+            let since = Self::hooks_count_since(
+                self.stream_opened_at,
+                &self.stream_incarnation,
+                &session.incarnation,
+            );
+            Self::apply_status_transition(session, &event, newest_before, shell_status_owned, since)
+        };
 
         // Issue #1678: the post-transition aggregate, computed here under the
         // caller's lock so the daemon broadcasts the event that changed it
@@ -17631,6 +17657,18 @@ impl AppState {
         }
     }
 
+    /// A daemon that does not name itself may have restarted behind a
+    /// reopened stream, and reuse the pane and agent ids: for a card not known
+    /// to be of the stream's process, only hooks heard since the stream opened
+    /// count. `None`, every hook counts.
+    fn hooks_count_since(
+        opened: Option<std::time::Instant>,
+        stream: &Incarnation,
+        card: &Incarnation,
+    ) -> Option<std::time::Instant> {
+        opened.filter(|_| card.is_unnamed() || !card.same_process(stream))
+    }
+
     /// The status a frame writes on `session`, and whether it ASSERTED one
     /// (see the comment at the call in [`Self::apply_event_unsettled`]). Every
     /// event type but `SessionEnd`, which the caller handles first. Shared with
@@ -17643,11 +17681,15 @@ impl AppState {
     /// `shell_status_owned` is issue #1678's D1 gate: the pane's agent reports
     /// its own turn boundaries, so the shell-activity pair leaves the status
     /// alone and only feeds the background-work aggregate.
+    /// `hooks_count_since` is issue #67's bound on a late card start: hooks
+    /// heard before it do not keep the card's status from the start
+    /// ([`Self::hooks_count_since`]).
     fn apply_status_transition(
         session: &mut SessionState,
         event: &AgentEvent,
         newest_before: DateTime<Utc>,
         shell_status_owned: bool,
+        hooks_count_since: Option<std::time::Instant>,
     ) -> bool {
         if !event.is_wrapper_session_start()
             && !event.is_wrapper_output_classified()
@@ -17701,6 +17743,8 @@ impl AppState {
                 .map(String::as_str);
             session.at_startup_question(surfaced)
                 || (session.native_hooks_reported
+                    && hooks_count_since
+                        .is_none_or(|since| session.last_native_hook_at >= Some(since))
                     && surfaced.is_some()
                     && session.agent_id.as_deref() == surfaced)
         };
@@ -18288,8 +18332,14 @@ impl AppState {
             return AppliedEvent::StatusAsserted;
         }
         let carries_aggregate = event.background.is_some() || event.background_revision.is_some();
-        let asserted =
-            Self::apply_status_transition(session, &event, newest_before, carries_aggregate);
+        let asserted = {
+            let since = Self::hooks_count_since(
+                self.stream_opened_at,
+                &self.stream_incarnation,
+                &session.incarnation,
+            );
+            Self::apply_status_transition(session, &event, newest_before, carries_aggregate, since)
+        };
         event.session_id = card_id.to_string();
         // Issue #1678: the card keeps the daemon's background copy; an unproven
         // report cannot supply one of its own.
@@ -28078,6 +28128,79 @@ mod tests {
         }
     }
 
+    /// A `/clear` keeps the agent, so its card keeps the model until a
+    /// report names another; an agent that ends for good does not leave it.
+    #[test]
+    fn a_clear_keeps_the_model_for_the_next_conversation() {
+        for (cleared, kept) in [(true, Some("opus")), (false, None)] {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            let mut start = quota_event(EventType::SessionStart, 1);
+            start.model = Some("opus".to_string());
+            state.apply_event(start);
+            let mut end = quota_event(EventType::SessionEnd, 2);
+            if cleared {
+                end.metadata.insert(
+                    crate::event::CLEAR_SESSION_END_METADATA_KEY.to_string(),
+                    crate::event::CLEAR_SESSION_START_METADATA_VALUE.to_string(),
+                );
+            }
+            state.apply_event(end);
+            let mut next = quota_event(EventType::SessionStart, 3);
+            next.session_id = "gen-next".to_string();
+            state.apply_event(next);
+            assert_eq!(state.sessions.len(), 1);
+            let card = state.sessions.values().next().expect("a card");
+            assert_eq!(card.model().as_deref(), kept, "cleared: {cleared}");
+        }
+    }
+
+    /// The journal size estimate counts the model's bytes.
+    #[test]
+    fn retained_event_bytes_counts_the_model() {
+        let mut event = quota_event(EventType::Idle, 1);
+        let without = retained_event_bytes(&event);
+        event.model = Some("opus".to_string());
+        assert_eq!(retained_event_bytes(&event), without + 4);
+    }
+
+    /// A daemon that does not name itself may restart and reuse the pane and
+    /// agent ids. A card start heard on a reopened stream then resets the card
+    /// unless the agent's hooks were heard on that stream too.
+    #[test]
+    fn a_card_start_after_a_reopened_stream_resets_an_unnamed_daemons_card() {
+        for (reports_again, status) in
+            [(false, SessionStatus::Idle), (true, SessionStatus::Working)]
+        {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            state.apply_event(quota_event(EventType::SessionStart, 1));
+            state.apply_event(quota_event(EventType::ToolStart, 2));
+            state.learn_stream_incarnation(Incarnation::UNNAMED);
+            if reports_again {
+                state.apply_event(quota_event(EventType::ToolStart, 3));
+            }
+            let mut start = quota_event(EventType::SessionStart, 4);
+            start.session_id = placeholder_session_id("pane-q");
+            start.agent_id = None;
+            for (key, value) in [
+                (
+                    crate::event::SESSION_START_ORIGIN_METADATA_KEY,
+                    crate::event::CARD_SURFACE_SESSION_START_ORIGIN,
+                ),
+                (crate::event::SURFACED_AGENT_ID_METADATA_KEY, "agent-q"),
+            ] {
+                start.metadata.insert(key.to_string(), value.to_string());
+            }
+            state.apply_event(start);
+            assert_eq!(state.sessions.len(), 1);
+            assert_eq!(
+                state.sessions["gen-q"].status, status,
+                "reports again: {reports_again}"
+            );
+        }
+    }
+
     /// Issue #67: the daemon publishes a spawned agent's card start after the
     /// spawn returns, so the agent's own hooks can arrive first. That start
     /// leaves the status, tool, pending question and shell-activity marker on
@@ -28272,13 +28395,13 @@ mod tests {
         prompt.agent_id = asked.clone();
         let mut asking = state.sessions["gen-q"].clone();
         let before = asking.last_activity;
-        AppState::apply_status_transition(&mut asking, &prompt, before, false);
+        AppState::apply_status_transition(&mut asking, &prompt, before, false, None);
         assert_eq!(asking.startup_question, None);
 
         let mut next = state.sessions["gen-q"].clone();
         let event = settled(Some("next-generation".to_string()));
         let before = next.last_activity;
-        AppState::apply_status_transition(&mut next, &event, before, false);
+        AppState::apply_status_transition(&mut next, &event, before, false, None);
         assert_eq!(next.status, SessionStatus::Idle);
 
         let antigravity = signal(AgentType::Antigravity, EventType::Idle);

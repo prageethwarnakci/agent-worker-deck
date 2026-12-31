@@ -1,0 +1,1 @@
+After `/clear`, a card keeps showing its agent's model. An agent started again after an older background service restarted no longer keeps the previous agent's status on its card. When several running agents cannot be shown for want of a pane id, the status line says how many.
