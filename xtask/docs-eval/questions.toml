@@ -67,8 +67,8 @@ regex = []
 [[question]]
 id = "installation-01"
 page = "installation"
-question = "Can I install agent-worker-deck with Homebrew?"
-all = ["No Homebrew formula is published"]
+question = "I downloaded the agent-worker-deck binary. Which command checks that this project's release workflow built it?"
+all = ["gh attestation verify", "prageethwarnakci/agent-worker-deck"]
 any = []
 none = []
 regex = []

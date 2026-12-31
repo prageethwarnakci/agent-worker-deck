@@ -218,13 +218,13 @@ fn setting_values_belong_to_the_requested_operation() {
     );
 }
 
-/// Scenario: Naming a formula, proxy address or tmux key without the required operation fails.
+/// Scenario: Naming a repository, proxy address or tmux key without the required operation fails.
 #[test]
 fn command_questions_require_the_operation() {
     rejects(
         "installation-01",
-        "brew uninstall dot-agent-deck-beta",
-        "brew install vfarcic/tap/dot-agent-deck-beta",
+        "gh attestation verify agent-worker-deck --repo vfarcic/dot-agent-deck",
+        "gh attestation verify agent-worker-deck --repo prageethwarnakci/agent-worker-deck",
     );
     rejects(
         "remote-recipes-02",
