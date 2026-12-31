@@ -3600,7 +3600,9 @@ fn dashboard_split_percents(stage: SplitStage) -> (u16, u16) {
 fn right_column_pane_dims(area: Rect, width_percent: u16, show_tab_bar: bool) -> (u16, u16) {
     let chrome_rows: u16 = if show_tab_bar { 1 } else { 0 };
     let main_height = area.height.saturating_sub(chrome_rows + 1); // +1 for hints bar
-    let right_width = area.width * width_percent / 100;
+    // In `u32`: a very wide terminal overflows `u16` before the division.
+    let right_width = u32::from(area.width) * u32::from(width_percent) / 100;
+    let right_width = u16::try_from(right_width).unwrap_or(u16::MAX);
     let rows = main_height.saturating_sub(2);
     let cols = right_width.saturating_sub(2);
     (rows, cols)
@@ -32860,10 +32862,7 @@ fn render_session_card(
     // `truncate_styled_segments` spends it as one.
     let max_title = (area.width as usize).saturating_sub(status_width + 2);
     let width_of = |segments: &[(String, Style)]| -> usize {
-        segments
-            .iter()
-            .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
-            .sum()
+        segments.iter().map(|(text, _)| drawn_width(text)).sum()
     };
     let mut title_segments = title_segments;
     // Issue #12: on a title that does not fit, the model gives way first, and
@@ -32886,13 +32885,9 @@ fn render_session_card(
     let question_style = Style::default()
         .fg(palette::status_color(&SessionStatus::WaitingForInput))
         .add_modifier(Modifier::BOLD);
-    let question_in_title = question_badge.as_ref().is_some_and(|badge| {
-        let used: usize = title_segments
-            .iter()
-            .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
-            .sum();
-        used + unicode_width::UnicodeWidthStr::width(badge.as_str()) < max_title
-    });
+    let question_in_title = question_badge
+        .as_ref()
+        .is_some_and(|badge| width_of(&title_segments) + drawn_width(badge) < max_title);
     let question_row = question_badge.is_some() && !question_in_title;
     if question_in_title && let Some(badge) = &question_badge {
         title_segments.push((format!("{badge} "), question_style));
@@ -33210,7 +33205,7 @@ fn render_session_card(
     let tidied = |text: &str| collapse_blanks(&text_beside_inbox_line(text));
     let name = display_name
         .map(|name| tidied(name))
-        .filter(|name| !name.is_empty())
+        .filter(|name| drawn_width(name) > 0)
         .unwrap_or_else(|| tidied(&id_display));
     // A 3-row card has one inner row: name, inbox line, then `Dir:`, dropped
     // right to left. A status row takes `Dir:`'s place (issue #1568).
@@ -48726,11 +48721,27 @@ mod tests {
 
             deck.press(0, KeyCode::Char('w'), KeyModifiers::CONTROL);
             assert_eq!(deck.ui.mode, UiMode::CloseConfirm, "zoomed={zoomed}");
+            assert!(
+                matches!(
+                    &deck.ui.close_confirm_target,
+                    Some(CloseTarget::Session { session_id, .. }) if session_id == "s0"
+                ),
+                "zoomed={zoomed}: {:?}",
+                deck.ui.close_confirm_target
+            );
         }
         // With the sidebar drawn, the highlighted card is the one closed.
         let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
         deck.press(1, KeyCode::Char('w'), KeyModifiers::CONTROL);
         assert_eq!(deck.ui.mode, UiMode::CloseConfirm);
+        assert!(
+            matches!(
+                &deck.ui.close_confirm_target,
+                Some(CloseTarget::Session { session_id, .. }) if session_id == "s1"
+            ),
+            "{:?}",
+            deck.ui.close_confirm_target
+        );
     }
 
     /// Give `deck` an attached daemon's list that holds a saved task for agent
@@ -49380,8 +49391,9 @@ mod tests {
 
     /// Scenario: draw 36-column cards for a plain name, a lettered
     /// orchestrator title and a dispatcher, each with and without a reported
-    /// model. The title rows are the same, so the model is what gives way; an
-    /// 80-column card shows it, and no title carries the name.
+    /// model. The title rows are the same, so the model is what gives way, also
+    /// for a model drawn wider than it measures; an 80-column card shows it, and
+    /// no title carries the name.
     #[test]
     #[spec("dashboard/agent-badge/011")]
     fn agent_badge_011_the_model_gives_way_on_a_narrow_card() {
@@ -49427,6 +49439,60 @@ mod tests {
         let plain = title("worker", None, Some("claude-opus-4-1"), 36);
         assert!(plain.contains("1 ClaudeCode "), "{plain}");
         assert!(!plain.contains("worker"), "{plain}");
+        // A halfwidth `ｶﾞ` is drawn in two columns but measures one as a
+        // string: the model gives way at the width it is drawn at.
+        let without = title("worker", None, None, 36);
+        for repeats in 1..=12 {
+            let model = "ｶﾞ".repeat(repeats);
+            let row = title("worker", None, Some(&model), 36);
+            assert!(!row.contains('…'), "{repeats}: {row}");
+        }
+        assert_eq!(title("worker", None, Some(&"ｶﾞ".repeat(12)), 36), without);
+    }
+
+    /// A display name of combining marks alone draws nothing, so the name row
+    /// shows the session id as it does for a blank name.
+    #[test]
+    fn a_name_with_nothing_to_draw_falls_back_to_the_session_id() {
+        let mut session = make_session(SessionStatus::Thinking);
+        session.session_id = "sess-4711".to_string();
+        let name = "\u{301}\u{301}".to_string();
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_session_card(
+                    frame,
+                    frame.area(),
+                    &session,
+                    0,
+                    false,
+                    Some(&name),
+                    None,
+                    Some(1),
+                    CardDensity::Normal,
+                    UiMode::Normal,
+                    None,
+                    Utc::now(),
+                    false,
+                    true,
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..60).map(|x| buffer[(x, 1)].symbol()).collect();
+        assert!(row.contains("sess-4711"), "{row}");
+    }
+
+    /// A pane spawned on a very wide terminal gets the pane column's width, at
+    /// each sidebar stage, where `width * percent` does not fit in `u16`.
+    #[test]
+    fn spawn_dims_on_a_very_wide_terminal_do_not_overflow() {
+        let area = Rect::new(0, 0, 1000, 40);
+        for stage in [SplitStage::Default, SplitStage::Narrow, SplitStage::Hidden] {
+            let percent = u32::from(dashboard_split_percents(stage).1);
+            let (_, cols) = dashboard_spawn_dims(area, false, stage);
+            assert_eq!(u32::from(cols), 1000 * percent / 100 - 2, "{stage:?}");
+        }
     }
 
     /// Scenario: word the badge for each agent type with a model that carries

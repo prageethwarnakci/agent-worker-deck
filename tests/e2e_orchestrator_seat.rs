@@ -161,8 +161,10 @@ fn open_orchestration(deck: &TuiDeck) {
     deck.send_bytes(b"\r");
     deck.send_bytes(b"\r");
     assert!(
+        // Issues #54 and #63: an agent is listed before the daemon records its
+        // role, and `delegate` routes on that record.
         common::wait_until(Duration::from_secs(15), || {
-            let roles: Vec<String> = common::agent_records_on(deck.attach_socket_path())
+            let roles: Vec<String> = common::routable_role_records_on(deck.attach_socket_path())
                 .into_iter()
                 .filter_map(|a| match a.tab_membership {
                     Some(TabMembership::Orchestration { role_name, .. }) => Some(role_name),

@@ -4110,7 +4110,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### dashboard/agent-badge/011 — The model is left out first on a narrow card.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** at 36 columns, the title of a plain, a lettered and a dispatcher card is the same with a model as without; at 80 it shows the model.
+- **Asserts:** at 36 columns, the title of a plain, a lettered and a dispatcher card is the same with a model as without; at 80 it shows the model. A model drawn wider than it measures as a string is never cut: it gives way.
 - **Does not assert:** colours.
 - **Platform coverage:** mac+linux.
 

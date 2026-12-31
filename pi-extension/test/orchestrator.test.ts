@@ -38,6 +38,8 @@ import {
 	isAgentState,
 	isUnsupportedFlagFailure,
 	legacyAgentEventArgv,
+	MAX_MODEL_CHARS,
+	modelIdOf,
 	MAX_PROMPT_CHARS,
 	piEventReport,
 	piEventToAgentState,
@@ -849,5 +851,18 @@ describe("hand-over attempt line (PRD #1666)", () => {
 		for (const plain of [text, "[dot-agent-deck hand-over k3x9.12] no newline", "[dot-agent-deck hand-over not an attempt]\nx", "[dot-agent-deck hand-over k3x9]\nx", undefined, 7]) {
 			assert.equal(untagHandOver(plain), undefined, `${String(plain)} names no attempt`);
 		}
+	});
+});
+
+describe("modelIdOf", () => {
+	const of = (id: unknown) => modelIdOf({ model: { id } });
+
+	test("an id argv cannot carry is made safe to send", () => {
+		assert.equal(of("claude-opus-4-1"), "claude-opus-4-1");
+		assert.equal(of("a\0b"), "ab");
+		assert.equal(of("\0"), undefined);
+		assert.equal(of("x".repeat(100_000)), "x".repeat(MAX_MODEL_CHARS));
+		const emoji = "\u{1F600}";
+		assert.equal(of(emoji.repeat(MAX_MODEL_CHARS + 1)), emoji.repeat(MAX_MODEL_CHARS));
 	});
 });
