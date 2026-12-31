@@ -5270,7 +5270,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### daemon/pane-id/017 — The registry restarts only an agent that is the work's own (issue #49).
 - **Layer:** in-module, real registry.
 - **Agent:** none; shell stand-ins.
-- **Asserts:** a restart for work of one orchestration refuses an agent of another or of none; an agent of no orchestration that the pane held when the work was accepted is restarted, and its successor again.
+- **Asserts:** a restart for work of one orchestration refuses an agent of another or of none; the agent the pane held when the work was accepted is restarted, and its successor again.
 - **Does not assert:** dispatch or `pane restart` (`daemon/pane-id/014` to `016`).
 - **Test:** `pane_id_017_the_registry_restarts_only_the_works_own_agent` in `src/state.rs`.
 - **Platform coverage:** mac+linux.

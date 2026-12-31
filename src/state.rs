@@ -4969,7 +4969,7 @@ impl PointerQueueClock {
         worker_pane_id: String,
         delegation_seq: Option<u64>,
     ) -> Self {
-        let pane_holder = registry.pane_agent_outside_orchestrations(&worker_pane_id);
+        let pane_holder = registry.pane_holder(&worker_pane_id);
         Self {
             registry,
             worker_pane_id,
@@ -14788,7 +14788,7 @@ pub async fn handle_restart_role_with_state(
             title: orchestration
                 .as_ref()
                 .and_then(|identity| guard.orchestration_title_record(identity)),
-            pane_holder: registry.pane_agent_outside_orchestrations(&pane_id),
+            pane_holder: registry.pane_holder(&pane_id),
             pane_id,
             orchestration,
             cwd,
@@ -23233,7 +23233,7 @@ mod tests {
         }
     }
 
-    /// Scenario: The registry is asked to restart a pane for work of one orchestration. It refuses an agent of another or of none and leaves it running, and it restarts, repeatedly, an agent of no orchestration that the pane held when the work was accepted.
+    /// Scenario: The registry is asked to restart a pane for work of one orchestration. It refuses an agent of another or of none and leaves it running, and it restarts, repeatedly, the agent the pane held when the work was accepted.
     #[spec("daemon/pane-id/017")]
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
@@ -23282,7 +23282,7 @@ mod tests {
         pane_owner_stand_in(&registry, PANE, &cwd, None);
         let claim = crate::agent_pty::PaneClaim {
             instance: Some("tab-1".to_string()),
-            holder: registry.pane_agent_outside_orchestrations(PANE),
+            holder: registry.pane_holder(PANE),
         };
         for round in 0..2 {
             registry

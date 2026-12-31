@@ -10543,8 +10543,7 @@ pub struct PaneRecreateIdentity {
 pub(crate) struct PaneClaim {
     /// The orchestration instance the work belongs to.
     pub(crate) instance: Option<String>,
-    /// [`AgentPtyRegistry::pane_agent_outside_orchestrations`] as it answered
-    /// then.
+    /// [`AgentPtyRegistry::pane_holder`] as it answered then.
     pub(crate) holder: Option<String>,
 }
 
@@ -10730,8 +10729,8 @@ struct RegistryInner {
     /// which is bounded by the panes a person or a schedule actually opens, and
     /// pruning it is exactly the operation that would re-open the window.
     hook_token_panes: HashSet<String>,
-    /// Issue #49: for a respawn of an agent that belongs to no orchestration,
-    /// the successor's id mapped to the id of the first agent of its line.
+    /// Issue #49: a respawned agent's id mapped to the id of the first agent
+    /// of its line.
     respawn_origins: HashMap<String, String>,
     /// Issue #1396 item 3 — per pane id, the `(dev, ino)` of the project
     /// directory a PREPARED start verified for it (issue #1233).
@@ -18230,7 +18229,6 @@ impl AgentPtyRegistry {
         // that can answer for a launcher command at all, and unlike
         // `spawn_agent_type` it was read in the same pass as `command`, so it
         // cannot contradict it. See `respawn_agent_for_pane_declared`.
-        let outside_orchestrations = orchestration_instance_of(tab_membership.as_ref()).is_none();
         let respawn_agent_type = declared
             .cloned()
             .or_else(|| AgentType::from_command(Some(command)))
@@ -18274,9 +18272,12 @@ impl AgentPtyRegistry {
             )?;
             // Issue #49: the successor is the same agent to work already queued
             // for the pane.
-            if outside_orchestrations {
+            {
                 let mut inner = self.inner.lock();
-                let origin = Self::respawn_origin(&inner, &in_flight.agent_id).to_string();
+                let origin = inner
+                    .respawn_origins
+                    .remove(&in_flight.agent_id)
+                    .unwrap_or_else(|| in_flight.agent_id.clone());
                 inner.respawn_origins.insert(new_agent_id.clone(), origin);
             }
             // Step 4 (PRD #225 M2): re-apply the observed badge so the
@@ -22261,36 +22262,37 @@ impl AgentPtyRegistry {
         Ok((id, reservation))
     }
 
-    /// Issue #49: the agent in `pane` that belongs to no orchestration, as work
-    /// accepted now remembers it: published, unconfirmed or being respawned.
-    pub(crate) fn pane_agent_outside_orchestrations(&self, pane: &str) -> Option<String> {
+    /// Issue #49: the agent `pane` holds, as work accepted now remembers it:
+    /// published, unconfirmed or being respawned, named by the first agent of
+    /// its line.
+    pub(crate) fn pane_holder(&self, pane: &str) -> Option<String> {
         let inner = self.inner.lock();
         let published = inner
             .agents
             .iter()
             .filter(|(_, a)| a.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
-            .map(|(id, a)| (id, a.tab_membership.as_ref()));
+            .map(|(id, _)| id);
         let unconfirmed = inner
             .unconfirmed_agents
             .iter()
             .filter(|(_, a)| a.record.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
-            .map(|(id, a)| (id, a.record.tab_membership.as_ref()));
+            .map(|(id, _)| id);
         let respawning = inner
             .respawning_members
             .iter()
             .filter(|(_, r)| r.pane_id_env.as_deref() == Some(pane))
-            .map(|(id, r)| (id, r.tab_membership.as_ref()));
+            .map(|(id, _)| id);
         published
             .chain(unconfirmed)
             .chain(respawning)
-            .find(|(_, membership)| orchestration_instance_of(*membership).is_none())
-            .map(|(id, _)| id.clone())
+            .next()
+            .map(|id| Self::respawn_origin(&inner, id).to_string())
     }
 
     /// Issue #49: whether `pane` holds an agent that is not `claim`'s. An agent
-    /// is the claim's when it belongs to the claim's orchestration, or belongs
-    /// to none and is the one (or a respawn of the one) the pane held when the
-    /// work was accepted. An empty pane holds no such agent.
+    /// is the claim's when it belongs to the claim's orchestration, or is the
+    /// one (or a respawn of the one) the pane held when the work was accepted.
+    /// An empty pane holds no such agent.
     pub(crate) fn pane_reassigned(&self, pane: &str, claim: &PaneClaim) -> bool {
         Self::pane_reassigned_locked(&self.inner.lock(), pane, claim)
     }
@@ -22307,12 +22309,12 @@ impl AgentPtyRegistry {
             .filter(|(_, a)| a.record.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
             .map(|(id, a)| (id, a.record.tab_membership.as_ref()));
         published.chain(unconfirmed).any(|(id, membership)| {
-            match orchestration_instance_of(membership) {
-                Some(instance) => claim.instance.as_deref() != Some(instance),
-                None => claim.holder.as_deref().is_none_or(|holder| {
-                    Self::respawn_origin(inner, holder) != Self::respawn_origin(inner, id)
-                }),
-            }
+            let in_orchestration = orchestration_instance_of(membership)
+                .is_some_and(|instance| claim.instance.as_deref() == Some(instance));
+            let held_at_acceptance = claim.holder.as_deref().is_some_and(|holder| {
+                Self::respawn_origin(inner, holder) == Self::respawn_origin(inner, id)
+            });
+            !in_orchestration && !held_at_acceptance
         })
     }
 
