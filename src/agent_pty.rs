@@ -918,6 +918,10 @@ pub enum AgentPtyError {
     /// Reject the spawn loudly instead.
     #[error("Duplicate pane id: {0}")]
     DuplicatePaneId(String),
+    /// Issue #49: work queued for a pane does not restart an agent in it, or
+    /// reach one, once the pane belongs to someone else.
+    #[error("Pane {0} no longer belongs to this orchestration")]
+    PaneReassigned(String),
     /// A prepared start's verified project directory could not be entered as
     /// the object that was verified (issue #1233 item 2): the pathname is no
     /// longer a directory, or — where the spawn has to enter it by pathname —
@@ -10533,6 +10537,16 @@ pub struct PaneRecreateIdentity {
     pub env: Vec<(String, String)>,
 }
 
+/// Issue #49: whom work queued for a pane was meant for, taken when the work
+/// was accepted. See [`AgentPtyRegistry::pane_reassigned`].
+#[derive(Debug, Clone)]
+pub(crate) struct PaneClaim {
+    /// The orchestration instance the work belongs to.
+    pub(crate) instance: Option<String>,
+    /// [`AgentPtyRegistry::pane_closes`] as it stood then.
+    pub(crate) closes: u64,
+}
+
 /// What [`AgentPtyRegistry::respawn_or_recreate_agent_for_pane`] did.
 #[derive(Debug, Clone)]
 pub struct PaneRespawn {
@@ -10715,6 +10729,9 @@ struct RegistryInner {
     /// which is bounded by the panes a person or a schedule actually opens, and
     /// pruning it is exactly the operation that would re-open the window.
     hook_token_panes: HashSet<String>,
+    /// Issue #49: how many closes have removed a record from each pane id, kept
+    /// for the life of the daemon.
+    pane_closes: HashMap<String, u64>,
     /// Issue #1396 item 3 — per pane id, the `(dev, ino)` of the project
     /// directory a PREPARED start verified for it (issue #1233).
     ///
@@ -11714,6 +11731,7 @@ impl AgentPtyRegistry {
                 agents: HashMap::new(),
                 unconfirmed_agents: HashMap::new(),
                 hook_token_panes: HashSet::new(),
+                pane_closes: HashMap::new(),
                 #[cfg(unix)]
                 prepared_pane_dirs: HashMap::new(),
                 hook_token_paneless_agents: HashSet::new(),
@@ -17509,6 +17527,9 @@ impl AgentPtyRegistry {
                 .retired_hook_tokens
                 .record(&agent.hook_token, agent.pane_id_env.as_deref(), id);
             agent.removal.closed();
+            if let Some(pane) = agent.pane_id_env.as_ref() {
+                *inner.pane_closes.entry(pane.clone()).or_default() += 1;
+            }
             // Issue #2028 (review): in the removing hold, so a reader that no
             // longer finds the record finds what it knew of its child.
             let report = agent.wrapper_child_exit.clone();
@@ -17676,7 +17697,7 @@ impl AgentPtyRegistry {
         pane_id_env: &str,
         command: &str,
     ) -> Result<String, AgentPtyError> {
-        self.respawn_agent_for_pane_declared(pane_id_env, command, None)
+        self.respawn_agent_for_pane_declared(pane_id_env, command, None, None)
             .await
     }
 
@@ -17712,6 +17733,7 @@ impl AgentPtyRegistry {
         pane_id_env: &str,
         command: &str,
         declared: Option<&AgentType>,
+        claim: Option<&PaneClaim>,
     ) -> Result<String, AgentPtyError> {
         // Step 1: atomically lift the existing entry out of the
         // registry. Holding the sync lock across the find+remove keeps
@@ -17849,6 +17871,12 @@ impl AgentPtyRegistry {
                     continue;
                 }
                 return Err(AgentPtyError::NotFound(pane_id_env.to_string()));
+            }
+            // Issue #49: under the same lock hold as the removal below.
+            if let Some(claim) = claim
+                && Self::pane_reassigned_locked(&inner, pane_id_env, claim)
+            {
+                return Err(AgentPtyError::PaneReassigned(pane_id_env.to_string()));
             }
             // PRD #1589 D4 (auditor B2): a pane of an orchestration instance a
             // `close` is taking down, or has finished, is not respawned. Under
@@ -18570,6 +18598,21 @@ impl AgentPtyRegistry {
         command: &str,
         identity: &PaneRecreateIdentity,
     ) -> Result<PaneRespawn, AgentPtyError> {
+        self.respawn_or_recreate_agent_for_pane_claimed(pane_id_env, command, identity, None)
+            .await
+    }
+
+    /// [`Self::respawn_or_recreate_agent_for_pane`] for work that waited: with a
+    /// `claim`, it is refused as [`AgentPtyError::PaneReassigned`] when the pane
+    /// now belongs to someone else. A closed pane nobody has taken is still
+    /// re-created.
+    pub(crate) async fn respawn_or_recreate_agent_for_pane_claimed(
+        self: &Arc<Self>,
+        pane_id_env: &str,
+        command: &str,
+        identity: &PaneRecreateIdentity,
+        claim: Option<&PaneClaim>,
+    ) -> Result<PaneRespawn, AgentPtyError> {
         // Issue #308: the caller's identity is CURRENT (see the contract on
         // `PaneRecreateIdentity::agent_type`), so hand it to the respawn leg
         // too. Without this the ordinary `clear = true` respawn — which is the
@@ -18578,7 +18621,12 @@ impl AgentPtyRegistry {
         // pane's frozen `spawn_agent_type` and silently ignore an edited
         // `agent = "…"` line for the rest of the session.
         match self
-            .respawn_agent_for_pane_declared(pane_id_env, command, identity.agent_type.as_ref())
+            .respawn_agent_for_pane_declared(
+                pane_id_env,
+                command,
+                identity.agent_type.as_ref(),
+                claim,
+            )
             .await
         {
             Ok(agent_id) => {
@@ -18657,7 +18705,12 @@ impl AgentPtyRegistry {
             // `NotFound` does not distinguish "gone" from "not yours yet", and
             // this retry is what tells them apart once the hold is down.
             match self
-                .respawn_agent_for_pane_declared(pane_id_env, command, identity.agent_type.as_ref())
+                .respawn_agent_for_pane_declared(
+                    pane_id_env,
+                    command,
+                    identity.agent_type.as_ref(),
+                    claim,
+                )
                 .await
             {
                 Ok(agent_id) => {
@@ -18670,6 +18723,9 @@ impl AgentPtyRegistry {
                 Err(other) => return Err(other),
             }
 
+            if claim.is_some_and(|claim| self.pane_reassigned(pane_id_env, claim)) {
+                return Err(AgentPtyError::PaneReassigned(pane_id_env.to_string()));
+            }
             match self.create_agent_for_pane(pane_id_env, command, identity) {
                 Ok(agent_id) => {
                     tracing::info!(
@@ -22085,7 +22141,10 @@ impl AgentPtyRegistry {
                     a.pane_id_env.as_deref() == Some(candidate.as_str())
                         && !a.exited.load(Ordering::SeqCst)
                 })
-                || (client_start && Self::pane_not_closed_locked(&inner, candidate)))
+                || (client_start && Self::pane_not_closed_locked(&inner, candidate))
+                || (client_start
+                    && instance.is_none()
+                    && Self::pane_close_unconfirmed_locked(&inner, candidate)))
         {
             // Issue #454 round 3: `cleanup_holds` is the third exclusion and
             // the one that is not about a live occupant — a `StopAgent` is
@@ -22196,11 +22255,59 @@ impl AgentPtyRegistry {
         Ok((id, reservation))
     }
 
+    /// Issue #49: how many closes have removed a record from `pane`.
+    pub(crate) fn pane_closes(&self, pane: &str) -> u64 {
+        self.inner
+            .lock()
+            .pane_closes
+            .get(pane)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Issue #49: whether `pane` now belongs to someone other than `claim`'s
+    /// owner. An agent holding it in an orchestration belongs to that
+    /// orchestration. One with no orchestration is taken to be someone else's
+    /// once the pane has been closed since the claim was made.
+    pub(crate) fn pane_reassigned(&self, pane: &str, claim: &PaneClaim) -> bool {
+        Self::pane_reassigned_locked(&self.inner.lock(), pane, claim)
+    }
+
+    fn pane_reassigned_locked(inner: &RegistryInner, pane: &str, claim: &PaneClaim) -> bool {
+        let closed_since = inner.pane_closes.get(pane).copied().unwrap_or_default() != claim.closes;
+        let held = inner
+            .agents
+            .values()
+            .filter(|a| a.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
+            .map(|a| a.tab_membership.as_ref());
+        let unconfirmed = inner
+            .unconfirmed_agents
+            .values()
+            .filter(|a| a.record.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
+            .map(|a| a.record.tab_membership.as_ref());
+        held.chain(unconfirmed)
+            .any(|membership| match orchestration_instance_of(membership) {
+                Some(instance) => claim.instance.as_deref() != Some(instance),
+                None => closed_since,
+            })
+    }
+
+    /// Issue #49: whether a close of `pane` has not confirmed that its agent
+    /// ended.
+    fn pane_close_unconfirmed_locked(inner: &RegistryInner, pane: &str) -> bool {
+        inner
+            .unconfirmed_agents
+            .values()
+            .any(|a| a.record.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
+    }
+
     /// Issue #49: whether `pane` is still some agent's, running or not: a
     /// record that no close has removed, or a respawn between its old record
     /// and its new one. A client's start is refused such a pane. A child whose
     /// termination a close could not confirm does not count here: its record
-    /// was removed by that close (issue #1677). A role still registered for the
+    /// was removed by that close (issue #1677), and only a start with no
+    /// orchestration is refused for it
+    /// ([`Self::pane_close_unconfirmed_locked`]). A role still registered for the
     /// pane keeps it all the same, see
     /// [`crate::state::AppState::pane_role_kept_from`].
     fn pane_not_closed_locked(inner: &RegistryInner, pane: &str) -> bool {

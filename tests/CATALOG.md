@@ -5187,6 +5187,62 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Test:** `pane_id_006_a_role_pane_keeps_its_id_after_an_unconfirmed_close` in `src/daemon_protocol.rs`.
 - **Platform coverage:** mac+linux.
 
+##### daemon/pane-id/007 — A start registers only its own role on its pane (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a role registered on a pane between a client start's agent and its registration does not stay: a start with no membership leaves the pane with no role, a start of another orchestration leaves only its own, and the new agent keeps running.
+- **Does not assert:** how such a registration would arise.
+- **Test:** `pane_id_007_a_start_registers_only_its_own_role_on_its_pane` in `src/daemon_protocol.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/008 — A plain pane keeps its id after a close that could not confirm the agent ended (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; a child whose exit the test controls.
+- **Asserts:** after such a close, a client's start with no membership is refused as `Duplicate pane id`; once a later close confirms the exit, the id is accepted.
+- **Does not assert:** a start of an orchestration role (`daemon/pane-id/006`).
+- **Test:** `pane_id_008_a_plain_pane_keeps_its_id_after_an_unconfirmed_close` in `src/daemon_protocol.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/009 — A waiting restart acts only on its own orchestration's pane (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a `clear = true` delegate held before its restart neither restarts nor posts to an agent that took its pane meanwhile, and tells the orchestrator; a closed pane nobody took is re-created and gets the task.
+- **Does not assert:** the delegate request on the hook socket.
+- **Test:** `pane_id_009_a_waiting_restart_leaves_another_owners_pane_alone` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/010 — A restart starts nothing on a pane kept for another orchestration (issue #49).
+- **Layer:** in-module, real registry, daemon state and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** with no agent on the pane and a role registered to another orchestration, a `clear = true` delegate starts nothing and tells the orchestrator.
+- **Does not assert:** the client start refusal (`daemon/pane-id/005`).
+- **Test:** `pane_id_010_a_restart_leaves_a_pane_kept_for_another_role` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/011 — A waiting delegate leaves the new owner's task queued (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a delegate waiting for the pane's lock, whose pane another orchestration has taken, retires none of that orchestration's tasks, restarts nothing and posts nothing there.
+- **Does not assert:** tasks of the delegate's own orchestration.
+- **Test:** `pane_id_011_a_waiting_delegate_leaves_the_new_owners_task_queued` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/012 — A task is posted only to its own orchestration's pane (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a dispatch with no restart, whose pane is closed and taken by a new agent just before the post, posts nothing to it and tells the orchestrator.
+- **Does not assert:** a dispatch that restarts its worker (`daemon/pane-id/009`).
+- **Test:** `pane_id_012_a_task_is_not_posted_to_a_panes_new_owner` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/013 — A waiting `pane restart` acts only on its own orchestration's pane (issue #49).
+- **Layer:** in-module, real registry and daemon state.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** `pane restart --force` waiting for the pane's lock is refused when the pane has since been taken, and the new agent keeps running.
+- **Does not assert:** the CLI's rendering of the refusal.
+- **Test:** `pane_id_013_a_waiting_pane_restart_leaves_another_owners_pane_alone` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
 #### daemon/status
 
 ##### daemon/status/001 — `dot-agent-deck daemon status` names a managed agent and visibly reflects a driven live status, not a placeholder identical to an agent with no session.

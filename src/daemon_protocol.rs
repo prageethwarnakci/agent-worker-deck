@@ -14142,6 +14142,109 @@ mod tests {
         server.abort();
     }
 
+    /// Scenario: A role is registered on a pane while a client's start on it is between its agent and its own registration. A start with no membership leaves the pane with no role, and a start of another orchestration leaves only its own.
+    #[spec("daemon/pane-id/007")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pane_id_007_a_start_registers_only_its_own_role_on_its_pane() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (registry, state, client, server) = pane_id_deck(dir.path()).await;
+        for (pane, instance) in [("pane-late-plain", None), ("pane-late-tab", Some("tab-b"))] {
+            let (reached, release) = registry.pause_next_role_registration_for_test();
+            let start = client.start_agent(pane_id_start(dir.path(), pane, instance));
+            let register = async {
+                reached.await.expect("the start reaches its registration");
+                state.write().await.register_orchestration_role(
+                    pane,
+                    "coder",
+                    false,
+                    crate::state::OrchestrationIdentity {
+                        id: "tab-a".to_string(),
+                        name: "team".to_string(),
+                    },
+                    None,
+                );
+                release.send(()).expect("release the start");
+            };
+            let (agent, ()) = tokio::join!(start, register);
+            let agent = agent.expect("the start succeeds");
+
+            let state = state.read().await;
+            assert_eq!(
+                state
+                    .pane_orchestration_map
+                    .get(pane)
+                    .map(|identity| identity.id.as_str()),
+                instance,
+                "{pane}"
+            );
+            assert_eq!(
+                state.pane_role_map.contains_key(pane),
+                instance.is_some(),
+                "{pane}"
+            );
+            assert!(registry.agent_is_live(&agent), "{pane}");
+        }
+
+        registry.shutdown_all();
+        server.abort();
+    }
+
+    /// Scenario: A plain pane is closed but the daemon cannot confirm that its agent ended. A plain start on that pane id is refused as a duplicate until a later close confirms the exit.
+    #[spec("daemon/pane-id/008")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pane_id_008_a_plain_pane_keeps_its_id_after_an_unconfirmed_close() {
+        use crate::platform::proc::test_child::{WedgeGate, WedgedChild};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (registry, _state, client, server) = pane_id_deck(dir.path()).await;
+        let pane = "pane-plain-unconfirmed";
+        let gate = Arc::new(WedgeGate::default());
+        let agent = registry
+            .insert_test_agent_for_pane(Box::new(WedgedChild::new(None, gate.clone())), Some(pane));
+        let released = || async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while registry.pane_close_in_flight(pane) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the stop never released the pane"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+
+        client
+            .stop_agent(&agent)
+            .await
+            .expect_err("the child never reports an exit");
+        released().await;
+        let error = client
+            .start_agent(pane_id_start(dir.path(), pane, None))
+            .await
+            .expect_err("an unconfirmed close keeps the pane's id");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("Duplicate pane id: {pane}")),
+            "{error}"
+        );
+
+        gate.release();
+        client
+            .stop_agent(&agent)
+            .await
+            .expect("the retry confirms the exit");
+        released().await;
+        client
+            .start_agent(pane_id_start(dir.path(), pane, None))
+            .await
+            .expect("a closed pane's id is free");
+
+        registry.shutdown_all();
+        server.abort();
+    }
+
     /// Round-2 audit, blocker C — and a regression the round-1 fix INTRODUCED,
     /// which is why it is worth a test of its own rather than a clause in the
     /// one above.
