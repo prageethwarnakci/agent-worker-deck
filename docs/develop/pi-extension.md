@@ -21,18 +21,18 @@ A self-contained TypeScript subdirectory with its own JS toolchain: installing i
 
 ### Native tools
 
-Registered via `pi.registerTool({ name, parameters: Type.Object(...), execute })` (parameters use TypeBox; a tool signals failure by **throwing** from `execute`). Each shells the existing CLI via `pi.exec(cmd, args, { signal })`:
+Registered via `pi.registerTool({ name, parameters: Type.Object(...), execute })` (parameters use TypeBox; a tool signals failure by **throwing** from `execute`). Each shells the existing CLI and writes its text to the CLI's standard input, which `pi.exec` cannot do, so the extension spawns the CLI itself (`execWithInput` in `index.ts`):
 
 | Tool | Shells |
 |---|---|
-| `delegate(role, task)` | `dot-agent-deck delegate --to <role> --task <task>` (`--to` repeatable) |
-| `work_done(summary, done?)` | `dot-agent-deck work-done --task <summary> [--done]` |
+| `delegate(role, task)` | `dot-agent-deck delegate --to <role> --task-file -` with the task on standard input (`--to` repeatable) |
+| `work_done(summary, done?)` | `dot-agent-deck work-done [--task-id <id>] --task-file - [--done]` with the summary on standard input |
 
 TypeBox and the Pi type definitions resolve from Pi's own runtime (jiti) at load, so they are **not** dependencies of the `pi-extension` package (the only devDependency is `tsx`).
 
 ### Event → status mapping
 
-The extension subscribes with `pi.on(name, handler)` (note: `pi.events` is the *inter-extension* bus, not lifecycle) and reports by shelling the CLI seam below. Every report carries `--cwd` from the handler's `ExtensionContext.cwd`, so the card has a directory however it was created (`piEventReport` in `orchestrator.ts`). Lifecycle mapping:
+The extension subscribes with `pi.on(name, handler)` (note: `pi.events` is the *inter-extension* bus, not lifecycle) and reports by shelling the CLI seam below. Every report sends `cwd`, on standard input, from the handler's `ExtensionContext.cwd`, so the card has a directory however it was created (`piEventReport` in `orchestrator.ts`). Lifecycle mapping:
 
 | Pi event | Reported state |
 |---|---|
@@ -47,9 +47,9 @@ Card-detail mapping (issue #622). Before it the extension reported lifecycle onl
 
 | Pi event | Reported `--type` | Detail |
 |---|---|---|
-| `before_agent_start` | `prompt` (→ `Thinking` with `user_prompt`) | `--prompt` from the event's `prompt`, cut to `MAX_PROMPT_CHARS` (4000); nothing is reported for a blank prompt. Fires only for a prompt submitted while Pi is idle |
-| `input` with `streamingBehavior` set (issue #1567) | `prompt` | `--prompt` from the event's `text`, cut the same way. Pi sets `streamingBehavior` (`steer` / `followUp`) exactly when it is busy and is queueing the prompt instead of starting a run, which is the case `before_agent_start` never sees. An `input` without it is ignored, so an idle submission is reported once, by `before_agent_start` |
-| `tool_execution_start` | `tool-start` (→ `ToolStart`, card `Working`) | `--tool-name`, and `--tool-detail` from `piToolDetail`: `bash` → first command line (120), `read`/`write`/`edit`/`ls` → `path`, `grep`/`find` → `pattern`, anything else → first string argument (80) |
+| `before_agent_start` | `prompt` (→ `Thinking` with `user_prompt`) | `prompt` on standard input, from the event's `prompt`, cut to `MAX_PROMPT_CHARS` (4000); nothing is reported for a blank prompt. Fires only for a prompt submitted while Pi is idle |
+| `input` with `streamingBehavior` set (issue #1567) | `prompt` | `prompt` on standard input, from the event's `text`, cut the same way. Pi sets `streamingBehavior` (`steer` / `followUp`) exactly when it is busy and is queueing the prompt instead of starting a run, which is the case `before_agent_start` never sees. An `input` without it is ignored, so an idle submission is reported once, by `before_agent_start` |
+| `tool_execution_start` | `tool-start` (→ `ToolStart`, card `Working`) | `--tool-name`, and `toolDetail` on standard input from `piToolDetail`: `bash` → first command line (120), `read`/`write`/`edit`/`ls` → `path`, `grep`/`find` → `pattern`, anything else → first string argument (80) |
 | `tool_execution_end` | `tool-end` (→ `ToolEnd`, completed-tool count +1) | `--tool-name`; a failed call (`isError`) counts too, as a Claude `PostToolUse` does |
 | `tool_execution_update` | *(not subscribed)* | |
 
