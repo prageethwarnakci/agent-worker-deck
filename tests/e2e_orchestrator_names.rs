@@ -233,7 +233,7 @@ fn assert_label(deck: &TuiDeck, name: &str, label: &str) {
     let grid = deck.snapshot_grid();
     assert!(
         shown,
-        "{name}'s card must read `· {name} · {label}`, but what follows its name is {:?}; \
+        "{name}'s card must read `{name} · {label}` on its name row, but what follows its name is {:?}; \
          grid:\n{grid}",
         label_of(&grid, name)
     );

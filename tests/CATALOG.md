@@ -17815,7 +17815,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/status/046 — A long name is cut so that the inbox line and a warning stay visible.
 - **Layer:** Fast (`src/ui.rs`), the card renderer.
 - **Agent:** none.
-- **Asserts:** a 38-column name is cut with `…` to keep the full inbox line, then the count, down to 12 columns; a name of 12 columns is not cut; a three-row card's name is cut to leave 16 columns of an orphaned warning, or all of a question badge, and Blocked, held-doorbell and held-input cards keep their warning on the row; `Dir:` and `Background:` do not cut the name; a dispatcher's label stays whole beside the line where both fit and otherwise is shortened with its letter kept.
+- **Asserts:** a 38-column name is cut with `…` to keep the full inbox line, then the count, down to 12 columns; a name of 12 columns is not cut; a three-row card's name is cut to leave 16 columns of an orphaned warning, or all of a question badge, and Blocked, held-doorbell and held-input cards keep their warning on the row; `Dir:` and `Background:` do not cut the name; a dispatcher's label stays whole beside the line where both fit and otherwise is shortened with its letter kept; a lettered orchestrator name with 114 capitals is cut like any other, keeping the inbox line or the warning beside it.
 - **Does not assert:** wide-character names at exact widths, a delivery failure or a restore warning, which share the path asserted.
 - **Platform coverage:** all.
 
@@ -18889,7 +18889,7 @@ The desktop's question age and its notification. These tests live in the webview
 ##### question/escalate/001 — A waiting question shows its age on the TUI card (issue #2075).
 - **Layer:** L1/fast unit (`src/ui.rs`, `render_session_card` on a `TestBackend`).
 - **Agent:** none (a Needs Input session carrying a Claude Code Bash permission built by the real producer).
-- **Asserts:** a question raised 12 minutes before the card's clock reads `QUESTION 12m` at the end of the title beside the card's name and Needs Input; a card with no pending question shows no badge; a 40-column card with a long name shows the badge whole on a row of its own and not in the title.
+- **Asserts:** a question raised 12 minutes before the card's clock reads `QUESTION 12m` on the title after the agent badge, beside Needs Input; a card with no pending question shows no badge; a 40-column card shows the badge whole on a row of its own and not in the title.
 - **Does not assert:** the desktop tile's badge (the desktop's own tests), or the clock advancing in a live deck (`question/live/007`).
 - **Platform coverage:** mac+linux.
 

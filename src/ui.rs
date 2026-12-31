@@ -33139,7 +33139,8 @@ fn render_session_card(
     };
     // Whether the first status row says something is wrong or waits for the
     // user, which on a 3-row card the name is cut for and which outranks the
-    // inbox line (issue #13). Background work does not.
+    // inbox line (issue #13). Background work alone does not; appended to a
+    // warning, it counts toward the width the line must leave.
     let folded_is_warning = !attention.is_empty() || (question_row && background.is_none());
     let first_reason_width = attention.first().map(|(text, _)| drawn_width(text));
     let shares_row = density == CardDensity::Minimal && !attention.is_empty();
@@ -33220,7 +33221,8 @@ fn render_session_card(
         None
     };
     // A folded status row that is a warning: the name is cut to leave it room,
-    // and it outranks the inbox line. Background work is not one.
+    // and it outranks the inbox line. Background work alone is not one;
+    // appended to a reason, it is part of the row the line must fit beside.
     let warning = folded_status
         .as_ref()
         .filter(|_| folded_is_warning)
@@ -33377,7 +33379,8 @@ struct FoldedWarning {
 /// pending count alone (`✉2`). A dispatcher's label stays whole beside the line
 /// where both fit; otherwise it gives way as [`card_name_text`] says, keeping
 /// its letter. A `warning` outranks the line, which is then drawn where the
-/// warning still fits whole after it, and the name is cut to leave the warning
+/// whole status row, with any background text appended to the warning, still
+/// fits after it, and the name is cut to leave the warning
 /// its readable part. With no deck text to make room for, or too narrow a row
 /// for any beside a name at the floor, the name row is [`card_name_text`]'s
 /// over the whole width.
@@ -33445,7 +33448,7 @@ fn card_name_text(
     use crate::orchestrator_names::{fit_lettered, fit_word, letter_mark};
     let Some(kind) = kind else {
         let fitted = match letter_mark(name) {
-            Some(letter) if drawn_width(name) > columns => {
+            Some(letter) if drawn_width(name) > columns && letter.len() <= columns => {
                 fit_lettered(name, columns).unwrap_or_else(|| letter.to_string())
             }
             _ => cut_to_columns(name, columns),
@@ -49885,7 +49888,7 @@ mod tests {
     /// Scenario: A card whose agent waits on a question it raised 12 minutes
     /// ago shows `QUESTION 12m` at the end of its title, as the desktop tile
     /// does; a card with no question shows no badge; and a card too narrow for
-    /// the badge beside its name shows it, whole, on a row of its own
+    /// the badge on its title shows it, whole, on a row of its own
     /// (issue #2075).
     #[spec("question/escalate/001")]
     #[test]
@@ -50342,6 +50345,27 @@ mod tests {
                 "{width} columns"
             );
         }
+    }
+
+    /// Scenario: draw a 40-column card named `Orchestrator(` and 114 capitals,
+    /// once with two messages queued and once orphaned on a three-row card. The
+    /// name is cut with `…` like any other, and the inbox line or the warning
+    /// stays beside it.
+    #[test]
+    #[spec("inbox/status/046")]
+    fn status_046_a_long_lettered_orchestrator_name_is_cut_like_any_other() {
+        let name = format!("Orchestrator({})", "A".repeat(114));
+        let queued = session_with_inbox(SessionStatus::Idle, &two_queued());
+        assert_eq!(
+            inner_name_row(&queued, &name, 40, CardDensity::Normal),
+            "Orchestrator(AAAAAAAAAAAAA…  ✉2 queued"
+        );
+        let mut orphaned = make_session(SessionStatus::Idle);
+        orphaned.orchestration_orphaned = true;
+        assert_eq!(
+            inner_name_row(&orphaned, &name, 40, CardDensity::Minimal),
+            "Orchestrator(AAAAAA…  Orphaned — dele…"
+        );
     }
 
     /// Scenario: draw cards named `orchestrator`, 12 columns, with two messages

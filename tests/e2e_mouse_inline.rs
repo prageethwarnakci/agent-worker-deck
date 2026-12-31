@@ -108,8 +108,8 @@ fn inline_001_filter_cancel_abandons() {
 
 /// Scenario: With a selected card backed by a real pane, press `r` to enter
 /// rename mode, type a new name, then click `[Save]`. The rename commits
-/// exactly as Enter does — the new name replaces the pane id in the card's
-/// own title. RED until M6 renders the inline `[Save]` button.
+/// exactly as Enter does — the new name replaces the pane id on the card's
+/// own name row. RED until M6 renders the inline `[Save]` button.
 #[spec("mouse/inline/001")]
 #[test]
 fn inline_001_rename_save_commits() {

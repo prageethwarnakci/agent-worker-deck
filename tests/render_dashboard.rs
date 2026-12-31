@@ -5376,28 +5376,26 @@ fn pane_014_hostile_tool_text_cannot_corrupt_the_card() {
     );
 }
 
-/// Scenario: Render a card whose display name is `项目目录管理` — six characters
-/// but twelve terminal columns — into a 40-column Normal-density buffer, where
-/// the title region is only 26 columns wide. The card's top border must show the
+/// Scenario: Render a card whose display name is `项目目录管理` four times over
+/// — 24 characters but 48 terminal columns — into a 40-column Normal-density
+/// buffer, where the name row is 38 columns wide. The name row must show the
 /// name cut short and marked with an `…` that is itself inside the budget, with
-/// the `● Thinking` badge still whole beside it, instead of the full name
-/// running over the badge and being bare-clipped at the right edge. An ASCII
-/// name of the same character count renders untouched, and a name of eight
-/// `❤️` — one column per `char`, two as drawn — is cut and marked the same way.
+/// the `● Thinking` badge whole on the title row above it. The ASCII name
+/// `abcdef` renders untouched, and a name of 24 `❤️` — one column per `char`,
+/// two as drawn — is cut and marked the same way.
 #[spec("dashboard/pane/015")]
 #[test]
 fn pane_015_wide_title_is_ellipsized_within_the_column_budget() {
     // Issue #357. `truncate_styled_segments` budgeted Unicode scalar values
     // while its caller's budget is a slice of the card rectangle — cells on one
-    // row. `项目目录管理` is 6 scalars against 12 columns, so the whole title
-    // (` 1 `, the `ClaudeCode` badge and ` · 项目目录管理 `) measured 23
-    // "characters" inside a 26-cell budget and was returned untouched at 29
-    // columns; ratatui then clipped the overhang at the right edge with no `…`,
-    // so the card gave no sign it had shortened anything.
+    // row. The name then sat in the title, where `项目目录管理` counted as 6
+    // scalars against 12 columns, so an over-wide title was returned untouched;
+    // ratatui then clipped the overhang at the right edge with no `…`, so the
+    // card gave no sign it had shortened anything. The name now has its own row
+    // (issue #13), cut to the same column budget.
     //
-    // 40 columns is chosen for what it leaves rather than as a round number: the
-    // badge (` ● Thinking ` = 12 cells) and the two borders take 14, leaving 26
-    // for the title — which the ASCII control fits and the CJK name does not.
+    // 40 columns leaves 38 inside the borders for the name row, which the ASCII
+    // control fits and the CJK name, 48 columns, does not.
     const WIDTH: u16 = 40;
     let density = CardDensityKind::Normal;
 
@@ -5423,16 +5421,15 @@ fn pane_015_wide_title_is_ellipsized_within_the_column_budget() {
         name_row.ends_with('│'),
         "the characters past the budget must be dropped, not drawn over the border:\n{wide}"
     );
-    // The badge is right-aligned on the same row, so an over-wide title shows up
-    // as the badge losing cells to it.
+    // The badge is on the title row; the name has the row below it.
     assert!(
         title_row.contains("● Thinking"),
-        "the status badge must survive the title beside it:\n{wide}"
+        "the title row must carry the status badge:\n{wide}"
     );
     // Cells, not display columns: `buffer_to_text` joins a wide glyph's second
     // (padding) cell in as a space, so the row holds exactly one `char` per cell
-    // and counting them is counting the card's width. A title that overran would
-    // have had to take cells from the badge to fit.
+    // and counting them is counting the card's width. A name that overran would
+    // have had to take the cells of the right border to fit.
     assert_eq!(
         name_row.chars().count(),
         WIDTH as usize,
@@ -5466,11 +5463,9 @@ fn pane_015_wide_title_is_ellipsized_within_the_column_budget() {
 
     // A name whose glyphs are grapheme CLUSTERS wider than their `char`s:
     // `❤️` is U+2764 + VARIATION SELECTOR-16, one column summed per `char` and
-    // two as ratatui draws it. Eight of them are 16 columns, past what the
-    // title's 26-cell region has left once the 16-cell prefix is paid for, so
-    // the cut must be marked. Budgeting per `char` measured them at 8, passed
-    // the title whole, and the badge was drawn over its tail — no `…`, no
-    // border fill, the CJK symptom again, on input the char count had handled.
+    // two as ratatui draws it. Twenty-four of them are 48 columns, past the
+    // name row's 38, so the cut must be marked. Budgeting per `char` would
+    // measure them at 24 and pass the name whole, to be clipped with no `…`.
     let hearts = buffer_to_text(&render_card_to_buffer(
         &card_stats_session("/home/dev/example-project"),
         Some(&"❤\u{fe0f}".repeat(24)),
