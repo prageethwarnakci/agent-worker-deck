@@ -36,7 +36,13 @@ GIT_TERMINAL_PROMPT=0 git ls-remote --symref origin HEAD
 
 The name is what follows `ref: refs/heads/`. If there is none, or it or the checked-out branch's name holds any character other than letters, digits, `.`, `_`, `/` and `-`, skip the rest of this section and report it. Never add a remote.
 
-3. Count your own commits and the commits you are behind, and list the incoming files. Keep the quotes:
+3. First check that the clone has `origin`'s default branch. Keep the quotes:
+
+```bash
+git show-ref --verify 'refs/remotes/origin/<default-branch>'
+```
+
+If it fails, skip the rest of this section and report it. Otherwise count your own commits and the commits you are behind, and list the incoming files:
 
 ```bash
 git rev-list --left-right --count 'HEAD...refs/remotes/origin/<default-branch>'

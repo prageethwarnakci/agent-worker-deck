@@ -102,7 +102,13 @@ GIT_TERMINAL_PROMPT=0 git ls-remote --symref origin HEAD
 
 The name is what follows `ref: refs/heads/`. If there is none, or it or the checked-out branch's name holds any character other than letters, digits, `.`, `_`, `/` and `-`, skip the rest of this section and report it. Never add a remote.
 
-3. Count your own commits and the commits you are behind, and list the incoming files. Keep the quotes:
+3. First check that the clone has `origin`'s default branch. Keep the quotes:
+
+```bash
+git show-ref --verify 'refs/remotes/origin/<default-branch>'
+```
+
+If it fails, skip the rest of this section and report it. Otherwise count your own commits and the commits you are behind, and list the incoming files:
 
 ```bash
 git rev-list --left-right --count 'HEAD...refs/remotes/origin/<default-branch>'
@@ -4816,6 +4822,8 @@ mod tests {
             "git ls-remote --symref origin HEAD",
             "any character other than letters, digits, `.`, `_`, `/` and `-`",
             "Never add a remote",
+            "git show-ref --verify 'refs/remotes/origin/<default-branch>'",
+            "If it fails, skip the rest of this section",
             "or it or the checked-out branch's name holds",
             "git rev-list --left-right --count 'HEAD...refs/remotes/origin/<default-branch>'",
             "git diff --no-renames --name-only 'HEAD...refs/remotes/origin/<default-branch>'",
@@ -4829,6 +4837,10 @@ mod tests {
             assert!(section.contains(told), "missing {told:?}; got: {section}");
         }
         assert!(!section.contains("{bin}"), "got: {section}");
+        assert!(
+            section.find("git show-ref --verify") < section.find("git rev-list"),
+            "got: {section}"
+        );
         assert_eq!(section.matches(" merge --").count(), 1, "got: {section}");
     }
 
@@ -4880,7 +4892,7 @@ mod tests {
     /// throwaway repositories. A branch that is only behind is updated to the
     /// remote's default branch; one with an ignored file or folder in the way,
     /// or commits of its own, is left as it was; and an incoming hook does not
-    /// run.
+    /// run. The check before the count fails without the default branch.
     #[cfg(unix)]
     #[spec("orchestration/sync/004")]
     #[test]
@@ -5013,6 +5025,32 @@ mod tests {
         commit(&upstream, "theirs");
         git(&clone, &["fetch", "origin"]);
         assert!(read(&clone, "for-each-ref").ends_with("refs/remotes/origin/feat"));
+
+        // The check before the count: it passes with the remote branch here, and
+        // fails without it, even with a tag of the same full name.
+        let verified = |clone: &Path| {
+            crate::git_env::fixture_git(clone, &root)
+                .args(sync_args("show-ref"))
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let clone = behind("no-remote-branch", "new");
+        let upstream = root.join("no-remote-branch-upstream");
+        assert!(verified(&clone));
+        git(&upstream, &["tag", "refs/remotes/origin/main"]);
+        git(&clone, &["fetch", "--tags", "origin"]);
+        git(&clone, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        git(
+            &clone,
+            &[
+                "rev-parse",
+                "--verify",
+                "refs/tags/refs/remotes/origin/main",
+            ],
+        );
+        assert!(!verified(&clone));
     }
 
     /// The context a daemon-spawned orchestration was missing entirely: the
