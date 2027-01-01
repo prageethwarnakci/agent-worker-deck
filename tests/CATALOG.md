@@ -3902,20 +3902,18 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the status-message wording.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/selection/022 — With no sidebar drawn (hidden stage or zoom), `y` in command mode acts only when the selected agent is the one on screen (issue #10).
+##### dashboard/selection/022 — `y` on a **Needs Input** card sends nothing to any pane, with or without a sidebar.
 - **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
-- **Asserts:** with the sidebar hidden, then zoomed, `y` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `y` and Enter to that agent and reports `Permission approved.`. With the sidebar drawn, `y` acts on the highlighted card.
-- **Also asserts:** the same refusal and answer on an orchestration tab with no sidebar.
-- **Does not assert:** the live binary.
+- **Asserts:** on the Dashboard and on an orchestration tab, with the sidebar drawn, hidden, and zoomed away, `y` on either card writes nothing to either pane, leaves command mode as it was and reports `Nothing was sent. Press Enter to answer in the agent's pane.`
+- **Does not assert:** that `Enter` then focuses the pane; the live binary.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/selection/023 — With no sidebar drawn (hidden stage or zoom), `n` in command mode acts only when the selected agent is the one on screen (issue #10).
+##### dashboard/selection/023 — `n` on a **Needs Input** card sends nothing to any pane, with or without a sidebar.
 - **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
-- **Asserts:** with the sidebar hidden, then zoomed, `n` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `n` and Enter to that agent and reports `Permission denied.`. With the sidebar drawn, `n` acts on the highlighted card.
-- **Also asserts:** the same refusal and answer on an orchestration tab with no sidebar.
-- **Does not assert:** the live binary.
+- **Asserts:** on the Dashboard and on an orchestration tab, with the sidebar drawn, hidden, and zoomed away, `n` on either card writes nothing to either pane, leaves command mode as it was and reports `Nothing was sent. Press Enter to answer in the agent's pane.`
+- **Does not assert:** that `Enter` then focuses the pane; the live binary.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/selection/024 — With no sidebar drawn (hidden stage or zoom), `Ctrl+W` in command mode acts only when the selected agent is the one on screen (issue #10).
@@ -6073,18 +6071,18 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 #### prompt/permission
 
-##### prompt/permission/001 — `y` approves the pending permission request and clears the WaitingForInput status.
+##### prompt/permission/001 — `y` on a pending permission request sends nothing to the agent.
 - **Layer:** L2.
 - **Agent:** none.
-- **Asserts:** badge transitions away from WaitingForInput; the daemon receives the approval over its protocol channel.
-- **Does not assert:** how the daemon routes the approval to the agent process (out-of-scope at the TUI layer).
+- **Asserts:** the pane receives no bytes, the card stays WaitingForInput and the status line says to answer in the pane.
+- **Does not assert:** the answer given in the pane afterwards.
 - **Platform coverage:** mac+linux.
 
-##### prompt/permission/002 — `n` denies the pending permission request.
+##### prompt/permission/002 — `n` on a pending permission request sends nothing to the agent.
 - **Layer:** L2.
 - **Agent:** none.
-- **Asserts:** badge transitions away from WaitingForInput; daemon receives a denial.
-- **Does not assert:** retry behavior.
+- **Asserts:** the pane receives no bytes, the card stays WaitingForInput, no new agent is started and the status line says to answer in the pane.
+- **Does not assert:** the answer given in the pane afterwards.
 - **Platform coverage:** mac+linux.
 
 ##### prompt/permission/003 — `y`/`n` are no-ops when no session is waiting for input.
@@ -8552,10 +8550,10 @@ without depending on the config struct API.
 - **Does not assert:** the tab scoping applied at the live call site (the same scoping as the chords, covered by `orchestration/layout/005`, `/007`); `n` (covered by `keybindings/letters/003`).
 - **Platform coverage:** mac+linux+windows.
 
-##### keybindings/letters/003 — `n` denies a pending permission, and starts a new agent otherwise.
+##### keybindings/letters/003 — `n` on a **Needs Input** card sends nothing, and starts a new agent otherwise.
 - **Layer:** unit (`handle_normal_key` in `src/ui.rs`).
 - **Agent:** none.
-- **Asserts:** with the selected card in `WaitingForInput`, `n` sends a deny; with it working, idle or unknown, or with no card, `n` returns `NewPane`; with `deny_permission` moved to another key, `n` is a new agent even on a waiting card; with `new_pane` remapped, `n` does nothing on an idle card.
+- **Asserts:** with the selected card in `WaitingForInput`, `n` only says to answer in the pane; with it working, idle or unknown, or with no card, `n` returns `NewPane`; with `deny_permission` moved to another key, `n` is a new agent even on a waiting card; with `new_pane` remapped, `n` does nothing on an idle card.
 - **Does not assert:** the new-agent flow that follows (covered by its own tests).
 - **Platform coverage:** mac+linux+windows.
 

@@ -7442,16 +7442,11 @@ pub enum Action {
         pane: crate::pane::BoundPane,
     },
     RequestConfigGen,
-    /// PRD #92 F2 (PRD #18 follow-through): the user pressed `y` or `n` on a
-    /// dashboard card whose status is `WaitingForInput`. The bool is the
-    /// approve/deny choice (true = approve). The dispatcher forwards a single
-    /// `y` or `n` character to the selected pane's PTY via `write_to_pane`,
-    /// which handles the submit-key parity dance (encode → wait `SUBMIT_DELAY`
-    /// → CR), so the agent sees the same input it would have seen if the user
-    /// had switched into the pane and typed it directly. The status-gating
-    /// happens in `handle_normal_key` so this variant is only emitted when
-    /// the response is actually warranted.
-    SendPermissionResponse(bool),
+    /// The approve or deny permission key on a card that shows Needs Input
+    /// (defaults `y` / `n`). Nothing is written to any pane: a letter and Enter
+    /// confirms whatever the agent's menu highlights, so deny could approve.
+    /// The dispatcher only says to answer in the agent's pane.
+    AnswerInPane,
     /// PRD #92 F1: the user picked **Stop** in the QuitConfirm dialog AND
     /// at least one managed agent is alive. The dispatcher must not
     /// terminate yet — it transitions the TUI into the secondary y/n
@@ -11798,24 +11793,19 @@ fn handle_normal_key(
     if pressed(KbAction::GenerateConfig) && total > 0 {
         return Action::RequestConfigGen;
     }
-    // PRD #92 F2 (PRD #18 follow-through): approve / deny permission. Only
-    // fires when the selected card is in `WaitingForInput` — any other status,
-    // or no card selected, no-ops silently. The bindings (defaults y / n)
-    // carry their own modifier requirement via `matches`, so Ctrl+n (new
-    // pane, handled in the outer dispatch loop) still wins.
-    if kb.matches(KbAction::ApprovePermission, &key)
+    // The approve / deny permission keys (defaults y / n), only while the
+    // selected card is in `WaitingForInput`. They answer nothing: the
+    // dispatcher says to answer in the pane. They stay bound so that `n` on a
+    // waiting card does not open a new agent. The bindings carry their own
+    // modifier requirement via `matches`, so Ctrl+n (new pane, handled in the
+    // outer dispatch loop) still wins.
+    if (kb.matches(KbAction::ApprovePermission, &key) || kb.matches(KbAction::DenyPermission, &key))
         && total > 0
         && selected_status == Some(SessionStatus::WaitingForInput)
     {
-        return Action::SendPermissionResponse(true);
+        return Action::AnswerInPane;
     }
-    if kb.matches(KbAction::DenyPermission, &key)
-        && total > 0
-        && selected_status == Some(SessionStatus::WaitingForInput)
-    {
-        return Action::SendPermissionResponse(false);
-    }
-    // PRD #1258: `n` is a new agent whenever it did not just deny a permission
+    // PRD #1258: `n` is a new agent whenever it was not the deny key above
     // — the plain-letter alias of `Ctrl+n`, resolved here rather than with the
     // other letters because only this handler knows the selected card's status.
     if kb.matches_plain_alias(KbAction::NewPane, &key) {
@@ -14984,36 +14974,11 @@ fn dispatch_action(
                 }
             }
         }
-        Action::SendPermissionResponse(approve) => {
-            // The handler already gated on `WaitingForInput` plus a
-            // non-empty selection; re-resolve the pane here so the
-            // PTY write goes to the right place. If `pane_id` is
-            // missing (placeholder session with no agent yet), this
-            // silently no-ops — same shape as RequestConfigGen.
-            if let Some(sid) = selected_id
-                && let Some(session) = snapshot.sessions.get(sid)
-                && let Some(ref pane_id) = session.pane_id
-                && !refuse_off_screen_agent(ui, pane_id)
-            {
-                let key_char = if approve { "y" } else { "n" };
-                match pane.write_to_pane(pane_id, key_char) {
-                    Ok(()) => {
-                        ui.status_message = Some((
-                            format!(
-                                "Permission {}.",
-                                if approve { "approved" } else { "denied" }
-                            ),
-                            std::time::Instant::now(),
-                        ));
-                    }
-                    Err(e) => {
-                        ui.status_message = Some((
-                            format!("Permission response failed: {e}"),
-                            std::time::Instant::now(),
-                        ));
-                    }
-                }
-            }
+        Action::AnswerInPane => {
+            ui.status_message = Some((
+                answer_in_pane_message(&ui.keybindings),
+                std::time::Instant::now(),
+            ));
         }
         Action::SpawnPane(mut req) => {
             // Issue #555: whatever this spawn does, the form it came from is
@@ -27589,7 +27554,7 @@ struct DrawnPanes {
     hidden_cursor: Option<Position>,
 }
 
-/// Issue #10: with no sidebar drawn, approve, deny, close, send saved task and
+/// Issue #10: with no sidebar drawn, close, send saved task and
 /// generate config act only when the selected agent is the one on screen.
 /// Returns `true`, and says so on the status line, when `pane_id` is not on
 /// screen.
@@ -30466,6 +30431,17 @@ fn help_key_line(keys: &str, desc: &str) -> Line<'static> {
     Line::from(format!("  {keys:<18} {desc}"))
 }
 
+/// What the approve and deny permission keys say, naming the key that opens
+/// the selected card's pane while one is bound.
+fn answer_in_pane_message(keybindings: &KeybindingConfig) -> String {
+    let focus = keybindings.notation(KbAction::FocusPane);
+    if focus.is_empty() {
+        "Nothing was sent. Answer in the agent's pane.".to_string()
+    } else {
+        format!("Nothing was sent. Press {focus} to answer in the agent's pane.")
+    }
+}
+
 /// PRD #40: an action's active key notation for *display* in the help overlay
 /// and hints bar, with `(unbound)` substituted for the empty string so an
 /// unbound action never renders as a bare key column (`: new`). Shared by both
@@ -30740,7 +30716,7 @@ fn render_help_overlay(
                 n(KbAction::ApprovePermission),
                 n(KbAction::DenyPermission)
             ),
-            "Approve / deny permission",
+            "Needs Input: sends nothing",
         ),
         help_key_line(&lettered(KbAction::OpenScheduledTasks), "Schedules manager"),
         help_key_line(&lettered(KbAction::HostMetrics), "Host of this deck"),
@@ -47181,44 +47157,28 @@ mod tests {
     // -----------------------------------------------------------------------
     // PRD #92 F2 — y / n permission key tests
     //
-    // Behavior: pressing `y` on a dashboard card whose selected session is in
-    // `WaitingForInput` returns `Action::SendPermissionResponse(true)` so
-    // the dispatcher forwards `y` to the agent's PTY. Pressing `n` returns
-    // `SendPermissionResponse(false)`. Any other status, or `total == 0`,
-    // falls through to `Action::Continue`. PRD #18 documented these keys
-    // on the help overlay since baseline but no handler existed until now.
+    // Behavior: `y` or `n` on a dashboard card whose selected session is in
+    // `WaitingForInput` returns `Action::AnswerInPane`, which writes to no
+    // pane. With any other status, or `total == 0`, `y` is `Action::Continue`
+    // and `n` starts a new agent.
     // -----------------------------------------------------------------------
 
     #[test]
-    fn permission_y_on_waiting_for_input_returns_approve() {
-        let mut ui = default_ui();
-        let result = handle_normal_key(
-            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
-            &mut ui,
-            1,
-            Some(SessionStatus::WaitingForInput),
-            &KeybindingConfig::default(),
-        );
-        assert!(
-            matches!(result, Action::SendPermissionResponse(true)),
-            "y on a WaitingForInput card must approve, got {result:?}"
-        );
-    }
-
-    #[test]
-    fn permission_n_on_waiting_for_input_returns_deny() {
-        let mut ui = default_ui();
-        let result = handle_normal_key(
-            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
-            &mut ui,
-            1,
-            Some(SessionStatus::WaitingForInput),
-            &KeybindingConfig::default(),
-        );
-        assert!(
-            matches!(result, Action::SendPermissionResponse(false)),
-            "n on a WaitingForInput card must deny, got {result:?}"
-        );
+    fn permission_y_and_n_on_waiting_for_input_send_nothing() {
+        for letter in ['y', 'n'] {
+            let mut ui = default_ui();
+            let result = handle_normal_key(
+                KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE),
+                &mut ui,
+                1,
+                Some(SessionStatus::WaitingForInput),
+                &KeybindingConfig::default(),
+            );
+            assert!(
+                matches!(result, Action::AnswerInPane),
+                "{letter} on a WaitingForInput card answers in the pane, got {result:?}"
+            );
+        }
     }
 
     #[test]
@@ -47263,14 +47223,15 @@ mod tests {
     }
 
     /// Scenario: In command mode, press plain `n` with the selected card
-    /// waiting for a permission answer and it denies the permission; press it
+    /// waiting for a permission answer and it says to answer in the pane; press
+    /// it
     /// with the card in any other state, or with no card, and it opens the
     /// new-agent flow as `Ctrl+n` does. With deny moved to another key, `n`
     /// is a new agent even on a waiting card; with `new_pane` remapped, `n`
     /// no longer starts one.
     #[spec("keybindings/letters/003")]
     #[test]
-    fn letters_003_n_denies_a_pending_permission_and_is_a_new_agent_otherwise() {
+    fn letters_003_n_sends_nothing_on_a_waiting_card_and_is_a_new_agent_otherwise() {
         let n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE);
         let press = |total: usize, status: Option<SessionStatus>, kb: &KeybindingConfig| {
             handle_normal_key(n, &mut default_ui(), total, status, kb)
@@ -47278,7 +47239,7 @@ mod tests {
         let defaults = KeybindingConfig::default();
         assert!(matches!(
             press(1, Some(SessionStatus::WaitingForInput), &defaults),
-            Action::SendPermissionResponse(false)
+            Action::AnswerInPane
         ));
         for status in [
             Some(SessionStatus::Working),
@@ -49812,55 +49773,50 @@ mod tests {
     const NO_SIDEBAR_VIEWS: [(SplitStage, bool); 2] =
         [(SplitStage::Hidden, false), (SplitStage::Default, true)];
 
-    fn assert_answer_acts_on_agent_on_screen(key: char, done: &str) {
-        let views = NO_SIDEBAR_VIEWS.into_iter().flat_map(|(stage, zoomed)| {
+    /// Press `key` on either card, with no sidebar and with one: no pane is
+    /// sent anything and the status line says to answer in the pane.
+    fn assert_answer_key_sends_nothing(key: char) {
+        let said = "Nothing was sent. Press Enter to answer in the agent's pane.";
+        let views = NO_SIDEBAR_VIEWS
+            .into_iter()
+            .chain([(SplitStage::Default, false)]);
+        let decks = views.flat_map(|(stage, zoomed)| {
             [
-                (TwoAgentDeck::new(stage, zoomed), zoomed),
-                (TwoAgentDeck::on_an_orchestration_tab(stage, zoomed), zoomed),
+                TwoAgentDeck::new(stage, zoomed),
+                TwoAgentDeck::on_an_orchestration_tab(stage, zoomed),
             ]
         });
-        for (mut deck, zoomed) in views {
-            deck.press(1, KeyCode::Char(key), KeyModifiers::NONE);
-            assert_eq!(
-                deck.sent(),
-                [Vec::<u8>::new(), Vec::new()],
-                "{key} with the other card selected (zoomed={zoomed})"
-            );
-            assert_eq!(deck.status(), Some("The selected agent is not on screen."));
-            assert_eq!(deck.ui.mode, UiMode::Normal);
-
-            deck.press(0, KeyCode::Char(key), KeyModifiers::NONE);
-            assert_eq!(
-                deck.sent(),
-                [format!("{key}\r").into_bytes(), Vec::new()],
-                "{key} with the card on screen selected (zoomed={zoomed})"
-            );
-            assert_eq!(deck.status(), Some(done));
+        for mut deck in decks {
+            for card in [1, 0] {
+                deck.press(card, KeyCode::Char(key), KeyModifiers::NONE);
+                assert_eq!(
+                    deck.sent(),
+                    [Vec::<u8>::new(), Vec::new()],
+                    "{key} on card {card} (zoomed={})",
+                    deck.zoomed
+                );
+                assert_eq!(deck.status(), Some(said));
+                assert_eq!(deck.ui.mode, UiMode::Normal);
+            }
         }
-        // With the sidebar drawn, the highlighted card is the one answered.
-        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
-        deck.press(1, KeyCode::Char(key), KeyModifiers::NONE);
-        assert_eq!(deck.sent(), [Vec::new(), format!("{key}\r").into_bytes()]);
     }
 
-    /// Scenario: With the sidebar hidden, then with the pane zoomed, press `y`
-    /// with the other agent's card selected and see the status line say the
-    /// selected agent is not on screen; press it with the card on screen
-    /// selected and that agent is approved.
+    /// Scenario: With two agents waiting for a permission answer, press `y` on
+    /// each card, with the sidebar drawn, hidden and zoomed away. Neither agent
+    /// is sent anything and the status line says to answer in the pane.
     #[spec("dashboard/selection/022")]
     #[test]
-    fn selection_022_approve_without_a_sidebar_acts_on_the_agent_on_screen() {
-        assert_answer_acts_on_agent_on_screen('y', "Permission approved.");
+    fn selection_022_approve_key_sends_nothing_to_any_pane() {
+        assert_answer_key_sends_nothing('y');
     }
 
-    /// Scenario: With the sidebar hidden, then with the pane zoomed, press `n`
-    /// with the other agent's card selected and see the status line say the
-    /// selected agent is not on screen; press it with the card on screen
-    /// selected and that agent is denied.
+    /// Scenario: With two agents waiting for a permission answer, press `n` on
+    /// each card, with the sidebar drawn, hidden and zoomed away. Neither agent
+    /// is sent anything and the status line says to answer in the pane.
     #[spec("dashboard/selection/023")]
     #[test]
-    fn selection_023_deny_without_a_sidebar_acts_on_the_agent_on_screen() {
-        assert_answer_acts_on_agent_on_screen('n', "Permission denied.");
+    fn selection_023_deny_key_sends_nothing_to_any_pane() {
+        assert_answer_key_sends_nothing('n');
     }
 
     /// Scenario: With the sidebar hidden, then with the pane zoomed, press

@@ -1,0 +1,1 @@
+Pressing `y` or `n` on a card that shows **Needs Input** no longer types anything into the agent's pane. Before, the letter was followed by Enter, which could approve a request you meant to deny. To answer, press Enter on the card and reply in the agent's pane.
