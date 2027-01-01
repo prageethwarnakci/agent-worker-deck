@@ -9715,17 +9715,17 @@ fn mode_after_quit_flow(ui: &UiState) -> UiMode {
 }
 
 /// How many agents Stop would terminate: the pane-backed sessions, less the
-/// dead-slot placeholders of roles that are not running and the roles the
-/// daemon reported exited.
-fn stop_agent_count(ui: &UiState, state: &AppState) -> usize {
+/// dead-slot placeholders of roles that have no agent. A role reported exited
+/// is still counted: the report can outlive the exit while a successor already
+/// runs in the pane, and the confirmation must not count fewer than it ends.
+fn stop_agent_count(state: &AppState) -> usize {
     state
         .sessions
         .values()
         .filter(|s| {
-            s.pane_id.as_deref().is_some_and(|pane| {
-                !is_dead_slot_pane_id(pane)
-                    && ended_role_for(ui, pane, s.agent_id.as_deref(), &s.incarnation).is_none()
-            })
+            s.pane_id
+                .as_deref()
+                .is_some_and(|pane| !is_dead_slot_pane_id(pane))
         })
         .count()
 }
@@ -15568,7 +15568,7 @@ fn dispatch_action(
         // quit-confirm [Stop]: resolve like Enter-on-Stop — straight to
         // shutdown with no managed agents, else the secondary Stop dialog.
         Action::RequestStop => {
-            let count = stop_agent_count(ui, snapshot);
+            let count = stop_agent_count(snapshot);
             if count == 0 {
                 return perform_stop_and_quit(ui, pane);
             }
@@ -21001,7 +21001,7 @@ fn handle_key_event(
                 // is irrelevant here — the user is about to
                 // terminate every agent on the daemon, not just
                 // the visible ones.
-                let managed_agents_count = stop_agent_count(ui, snapshot);
+                let managed_agents_count = stop_agent_count(snapshot);
                 handle_quit_confirm_key(key, ui, managed_agents_count)
             }
             UiMode::StopConfirm => handle_stop_confirm_key(key, ui),
@@ -29967,7 +29967,20 @@ fn render_stop_confirm(
         .max(68)
         .min(area.width.saturating_sub(4));
     let text_width = usize::from(popup_width.saturating_sub(4)).max(1);
-    let header = wrap_words(&header, text_width);
+    let mut header = wrap_words(&header, text_width);
+    // The choices matter more than the end of the sentence: on a terminal too
+    // short for both, keep "Continue?" and the two choices and cut the
+    // sentence. 6 is the popup's margin and borders, 3 those three rows.
+    let header_room = usize::from(area.height.saturating_sub(9)).max(1);
+    if header.len() > header_room {
+        header.truncate(header_room);
+        if let Some(last) = header.last_mut() {
+            if last.chars().count() >= text_width {
+                last.pop();
+            }
+            last.push('\u{2026}');
+        }
+    }
     let one_row_hint = hint.join("  \u{b7}  ");
     let hint = if one_row_hint.chars().count() <= text_width {
         vec![one_row_hint]
@@ -63039,14 +63052,17 @@ mod tests {
         );
     }
 
-    /// Scenario: Choose Stop, by the key and by the button, on a deck holding
-    /// one running agent, one placeholder for a role that was never started and
-    /// one role the daemon reported exited. The confirmation counts one agent.
+    /// Scenario: A deck holds one placeholder for a role that was never started
+    /// and one role the daemon reported exited, whose pane has a successor that
+    /// has sent no event yet. Choosing `[Stop]` opens the confirmation counting
+    /// one agent, and a second running agent makes it two.
     #[spec("prompt/quit/010")]
     #[test]
     fn quit_010_stop_counts_only_agents_it_will_terminate() {
         use tokio::sync::RwLock;
-        let mut snapshot = dashboard_snapshot(1);
+        let mut snapshot = AppState::default();
+        // The card still names the exited agent: nothing from the successor
+        // has reached it.
         let mut exited = make_session(SessionStatus::Idle);
         exited.session_id = "exited".into();
         exited.pane_id = Some("7".into());
@@ -63065,8 +63081,7 @@ mod tests {
             ended_reviewer(),
             crate::daemon_client::Incarnation::UNNAMED,
         );
-        assert_eq!(snapshot.sessions.len(), 3, "precondition");
-        assert_eq!(stop_agent_count(&ui, &snapshot), 1);
+        assert_eq!(snapshot.sessions.len(), 2, "precondition");
 
         let pc = Arc::new(OpenTabPC::new());
         let mut tab_manager = TabManager::new(pc.clone());
@@ -63084,11 +63099,18 @@ mod tests {
         );
         assert_eq!(ui.mode, UiMode::StopConfirm);
         assert_eq!(ui.stop_confirm_agent_count, 1);
+
+        let mut running = make_session(SessionStatus::Working);
+        running.session_id = "running".into();
+        running.pane_id = Some("8".into());
+        snapshot.sessions.insert("running".into(), running);
+        assert_eq!(stop_agent_count(&snapshot), 2);
     }
 
     /// Scenario: Draw the Stop confirmation for one, three and a very large
-    /// number of agents on wide, ordinary, narrow and short terminals. The
-    /// whole sentence and both choices are on screen every time.
+    /// number of agents on wide, ordinary, narrow and short terminals: the
+    /// whole sentence and both choices are on screen every time. On two very
+    /// small terminals the sentence is cut and both choices are still shown.
     #[spec("prompt/quit/011")]
     #[test]
     fn quit_011_the_stop_sentence_reads_in_full_at_any_size() {
@@ -63114,6 +63136,19 @@ mod tests {
                 assert!(words.contains("> No"), "{width}x{height}:\n{screen}");
                 assert!(words.contains("Yes —"), "{width}x{height}:\n{screen}");
             }
+        }
+        // Too small for the whole sentence: it is cut, and both choices stay.
+        for (width, height) in [(24, 12), (20, 12)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_stop_confirm(frame, frame.area(), 0, 3);
+                })
+                .unwrap();
+            let screen = buffer_to_string(terminal.backend().buffer());
+            assert!(screen.contains("> No"), "{width}x{height}:\n{screen}");
+            assert!(screen.contains("    Yes"), "{width}x{height}:\n{screen}");
+            assert!(screen.contains('\u{2026}'), "{width}x{height}:\n{screen}");
         }
     }
 
@@ -65838,7 +65873,7 @@ mod tests {
     #[test]
     fn handshake_013_a_confirmation_choice_the_screen_does_not_show_is_never_taken() {
         use tokio::sync::RwLock;
-        for (height, shown) in [(10u16, false), (14, true)] {
+        for (height, shown) in [(9u16, false), (14, true)] {
             let mut ui = default_ui();
             ui.mode = UiMode::StopConfirm;
             ui.stop_confirm_agent_count = 2;
@@ -66192,7 +66227,7 @@ mod tests {
             // Too short for Yes's row; Stop has no button row.
             Case {
                 mode: UiMode::StopConfirm,
-                small: (80, 11),
+                small: (80, 9),
                 labels: &["No", "Yes"],
                 hidden: 1,
                 later: None,
