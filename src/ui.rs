@@ -68265,7 +68265,10 @@ mod tests {
         state.observing_agents.clear();
         state.delegated_panes.insert("p1".to_string());
         let ui = default_ui();
-        let config = BellConfig::default();
+        let config = BellConfig {
+            on_idle: true,
+            ..BellConfig::default()
+        };
         let last = HashMap::from([(session.session_id.clone(), SessionStatus::Working)]);
         let mut settling = HashMap::new();
         let start = std::time::Instant::now();
