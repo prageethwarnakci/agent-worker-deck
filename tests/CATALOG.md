@@ -2927,6 +2927,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a startup file that replaces the shell with another program; keys the deck itself writes into a shell.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/318 — A shell used while a restore runs refuses it before the spawn.
+
+- **Layer:** L2 sandbox daemon, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude pane and one plain `/bin/bash` pane; no credentials.
+- **Asserts:** with the restore held just before its spawn (`DOT_AGENT_DECK_TEST_RESTORE_SPAWN_BARRIER`), after the checks passed beside an untouched shell, a client typing into the shell, and in a second run the shell's startup file leaving a background job, get the released restore refused `directory-in-use` with nothing started.
+- **Does not assert:** Start over, which takes the same path; input that arrives after the second look.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).

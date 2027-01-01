@@ -302,7 +302,10 @@ fn seed_post_refused_for_test(reason: &str) -> bool {
 /// meanwhile, to show a request prepared before another acted reads
 /// everything again (audit F1). With `DOT_AGENT_DECK_TEST_RESTORE_LOCK_BARRIER`
 /// instead, a restore or start over that acts waits the same way just after
-/// it took the restore lock (round 5, `journal/restore/033`).
+/// it took the restore lock (round 5, `journal/restore/033`). With
+/// `DOT_AGENT_DECK_TEST_RESTORE_SPAWN_BARRIER`, a start waits the same way
+/// after its folder and Git reads, before it looks at the excused shells
+/// again (`journal/restore/318`).
 #[cfg(feature = "e2e")]
 async fn test_barrier(var: &str) {
     let Some(path) = std::env::var_os(var) else {
@@ -897,6 +900,10 @@ struct Target {
     /// request's read found it: it has no task to do again beside an open
     /// pull request.
     between_tasks: bool,
+    /// The shells in the agent's folder not counted as newer work
+    /// ([`Sessions::excused_shells`]), checked again just before the spawn
+    /// ([`still_untouched`]).
+    excused_shells: HashSet<AttemptId>,
 }
 
 /// What the journal checks found for a request.
@@ -1203,42 +1210,72 @@ impl<'a> Sessions<'a> {
                     || (first_run() && same_team() && same_string())
             })
         };
-        let untouched_shell = |other: &LaunchRecord| {
-            self.untouched_shells.contains(&other.attempt)
-                && other.command.is_none()
-                && other
-                    .agent_type
-                    .as_ref()
-                    .is_none_or(|kind| *kind == AgentType::None)
-                && other.role.is_none()
-                && other.orchestration.is_none()
-                && !self.latest.contains_key(&other.attempt)
-        };
         launches.iter().any(|other| {
             if other.attempt == *attempt
                 || self.ended.contains(&other.attempt)
                 || !live(other.attempt.run())
                 || sibling(other)
-                || untouched_shell(other)
+                || self.is_untouched_shell(other)
             {
                 return false;
             }
-            // Round-4 S1: nothing says it is somewhere else.
-            let in_folder = match other.cwd.as_deref() {
-                None => true,
-                Some(other_cwd) if other_cwd == cwd => true,
-                Some(other_cwd) => match (&target, DirKey::of(Path::new(other_cwd))) {
-                    (Some(target), Some(other)) => target.same(&other),
-                    // The agent's own folder that cannot be read is refused
-                    // later (`folder-missing`, `folder-unsafe`); another's is
-                    // taken to be this one.
-                    (None, _) => false,
-                    (Some(_), None) => true,
-                },
-            };
             // Issue #2880: and still running, unless that cannot be told.
-            in_folder && launch_gone(other, self.wait).is_err()
+            launch_in_folder(target.as_ref(), cwd, other) && launch_gone(other, self.wait).is_err()
         })
+    }
+
+    /// Whether `other` is a shell [`Self::folder_in_use`] does not count.
+    fn is_untouched_shell(&self, other: &LaunchRecord) -> bool {
+        self.untouched_shells.contains(&other.attempt)
+            && other.command.is_none()
+            && other
+                .agent_type
+                .as_ref()
+                .is_none_or(|kind| *kind == AgentType::None)
+            && other.role.is_none()
+            && other.orchestration.is_none()
+            && !self.latest.contains_key(&other.attempt)
+    }
+
+    /// The shells in `cwd` that [`Self::folder_in_use`] did not count for
+    /// `attempt` because they are untouched.
+    fn excused_shells(
+        &self,
+        attempt: &AttemptId,
+        cwd: &str,
+        launches: &[LaunchRecord],
+        live: &dyn Fn(&str) -> bool,
+    ) -> HashSet<AttemptId> {
+        let target = DirKey::of(Path::new(cwd));
+        launches
+            .iter()
+            .filter(|other| {
+                other.attempt != *attempt
+                    && !self.ended.contains(&other.attempt)
+                    && live(other.attempt.run())
+                    && self.is_untouched_shell(other)
+                    && launch_in_folder(target.as_ref(), cwd, other)
+            })
+            .map(|other| other.attempt.clone())
+            .collect()
+    }
+}
+
+/// Whether the launch `other` may have started in the folder `cwd`, which is
+/// `target` when it can be read.
+fn launch_in_folder(target: Option<&DirKey>, cwd: &str, other: &LaunchRecord) -> bool {
+    // Round-4 S1: nothing says it is somewhere else.
+    match other.cwd.as_deref() {
+        None => true,
+        Some(other_cwd) if other_cwd == cwd => true,
+        Some(other_cwd) => match (target, DirKey::of(Path::new(other_cwd))) {
+            (Some(target), Some(other)) => target.same(&other),
+            // The agent's own folder that cannot be read is refused later
+            // (`folder-missing`, `folder-unsafe`); another's is taken to be
+            // this one.
+            (None, _) => false,
+            (Some(_), None) => true,
+        },
     }
 }
 
@@ -1380,10 +1417,11 @@ fn check_selection(id: &str, attempts: &[String], most: usize) -> Result<(), Res
 }
 
 /// The attempts of `shells` ([`AgentPtyRegistry::unwritten_replayed_shells`])
-/// in whose session nothing runs but the shell itself: no child, job or
-/// program the shell's startup files started, and not another program those
-/// files replaced the shell with. One that cannot be checked is left out, and
-/// so counts as newer work. Blocking.
+/// whose process runs the default shell's program and is, when looked at, the
+/// one process of the session it leads. One that cannot be checked is left
+/// out, and so counts as newer work. Not seen: a process its startup files
+/// detached into a session of its own, and that it is still running those
+/// files, when it is between two commands of them. Blocking.
 fn untouched_shells(journal: &WorkJournal, shells: Vec<(String, u32)>) -> HashSet<AttemptId> {
     let shell = crate::platform::shell::default_shell(None);
     shells
@@ -1391,6 +1429,33 @@ fn untouched_shells(journal: &WorkJournal, shells: Vec<(String, u32)>) -> HashSe
         .filter(|(_, pid)| runs_only_the_shell(*pid, &shell))
         .filter_map(|(agent, _)| journal.attempt_id(agent.parse().ok()?))
         .collect()
+}
+
+/// Whether each of the `excused` shells ([`Sessions::excused_shells`]) is
+/// still unwritten and untouched ([`untouched_shells`]).
+async fn still_untouched(
+    registry: &AgentPtyRegistry,
+    journal: &WorkJournal,
+    excused: &HashSet<AttemptId>,
+) -> bool {
+    if excused.is_empty() {
+        return true;
+    }
+    let shells = registry.unwritten_replayed_shells();
+    let reader = journal.clone();
+    let Ok(alone) = tokio::task::spawn_blocking(move || untouched_shells(&reader, shells)).await
+    else {
+        return false;
+    };
+    // Read again after the scan, so what was written during it counts.
+    let unwritten: HashSet<AttemptId> = registry
+        .unwritten_replayed_shells()
+        .into_iter()
+        .filter_map(|(agent, _)| journal.attempt_id(agent.parse().ok()?))
+        .collect();
+    excused
+        .iter()
+        .all(|shell| alone.contains(shell) && unwritten.contains(shell))
 }
 
 /// Whether process `pid` runs the program `shell` names and is the one process
@@ -1729,6 +1794,7 @@ fn check_agent(
     if sessions.folder_in_use(&agent.attempt, &cwd, launches, live) {
         return Err(RestoreRefusal::DirectoryInUse);
     }
+    let excused_shells = sessions.excused_shells(&agent.attempt, &cwd, launches, live);
     match launch_gone(&record, ENDING_FOR) {
         Ok(()) => {}
         Err(ProcessNotGone::StillRunning) => return Err(RestoreRefusal::StillRunning),
@@ -1777,6 +1843,7 @@ fn check_agent(
         wants_task,
         unit: None,
         between_tasks: false,
+        excused_shells,
     })
 }
 
@@ -3340,6 +3407,14 @@ async fn start(
     }
     if daemon.registry.is_shutting_down() || daemon.registry.is_admission_frozen() {
         return refuse(RestoreRefusal::ShuttingDown);
+    }
+
+    // A shell not counted as newer work may have been used since the checks
+    // read it, so look again with nothing slow left before the spawn.
+    #[cfg(feature = "e2e")]
+    test_barrier("DOT_AGENT_DECK_TEST_RESTORE_SPAWN_BARRIER").await;
+    if !still_untouched(daemon.registry, journal, &target.excused_shells).await {
+        return refuse(RestoreRefusal::DirectoryInUse);
     }
 
     let record = &target.record;

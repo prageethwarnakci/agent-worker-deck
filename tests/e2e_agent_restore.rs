@@ -12254,3 +12254,63 @@ fn journal_restore_317_a_used_or_hand_opened_shell_still_refuses() {
         assert_eq!(decks.starts().len(), 1, "{case}: nothing more started");
     }
 }
+
+/// Scenario: Restart a scripted Claude and start a plain shell in its folder as a saved workspace brings it back, its startup file waiting to be let on. While a restore is held just before it starts the agent, a person types into the shell, or the startup file goes on and leaves a job running. Released, the restore is refused directory-in-use and nothing more starts.
+#[spec("journal/restore/318")]
+#[test]
+fn journal_restore_318_a_shell_used_while_a_restore_runs_refuses_it() {
+    for case in ["typed", "job"] {
+        let mut decks = Decks::start();
+        let original = decks.start_pane("restore-shells-318");
+        let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+        let barrier = decks.root.join("spawn-barrier");
+        let reached = barrier.with_extension("reached");
+        decks.restart_with(&[
+            REPLAYED_SHELL,
+            (
+                "DOT_AGENT_DECK_TEST_RESTORE_SPAWN_BARRIER",
+                barrier.to_str().unwrap(),
+            ),
+        ]);
+        let id = string(&decks.item_for(&attempt), "id");
+        // The startup file waits on a pipe, the shell alone in its session.
+        let go = decks.live.home.join("rc-go");
+        assert!(Command::new("mkfifo").arg(&go).status().unwrap().success());
+        let rc_waiting = decks.live.home.join("rc-waiting");
+        let rc_done = decks.live.home.join("rc-done");
+        std::fs::write(
+            decks.live.home.join(".bashrc"),
+            "touch \"$HOME/rc-waiting\"\nread -r _ < \"$HOME/rc-go\"\nsleep 60 &\ntouch \"$HOME/rc-done\"\n",
+        )
+        .unwrap();
+        let shell = decks.start_shell("restore-shell-318", true);
+        assert!(
+            common::wait_until(common::child_boot_budget(), || rc_waiting.exists()),
+            "the startup file must have started"
+        );
+        decks.wait_folder_free(&id, &attempt);
+        std::fs::write(&barrier, "").unwrap();
+        let held = send_held(
+            decks.live.attach_socket.clone(),
+            restore_request(&id, &attempt),
+        );
+        assert!(
+            common::wait_until(common::load_scaled(Duration::from_secs(20)), || reached
+                .is_file()),
+            "{case}: the restore must reach its barrier before the spawn"
+        );
+        if case == "typed" {
+            decks.type_into(&shell, "# used-318\r");
+        } else {
+            std::fs::write(&go, "go\n").unwrap();
+            assert!(
+                common::wait_until(common::child_boot_budget(), || rc_done.exists()),
+                "the startup file must have left its job"
+            );
+        }
+        std::fs::remove_file(&barrier).unwrap();
+        let reply = held.join().unwrap();
+        assert_refused(&reply, &attempt, "directory-in-use");
+        assert_eq!(decks.starts().len(), 1, "{case}: nothing more started");
+    }
+}
