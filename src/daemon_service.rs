@@ -678,15 +678,18 @@ pub fn launchd_job_pid(print_stdout: &str) -> Option<u32> {
     })
 }
 
+/// What systemd counts as whitespace in a unit file.
+const SYSTEMD_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
 /// The program a systemd `ExecStart=` value runs, or `None` where this cannot
 /// read it: a specifier other than `%%`, an escape [`systemd_quoted`] does not
 /// write, or a second command after `;`.
 fn systemd_program(command: &str) -> Option<String> {
-    if command.split_whitespace().any(|word| word == ";") {
+    if command.split(SYSTEMD_SPACE).any(|word| word == ";") {
         return None;
     }
     let command = command.trim_start_matches(['-', '@', ':', '+', '!', '|']);
-    let mut chars = command.trim_start().chars();
+    let mut chars = command.trim_start_matches(SYSTEMD_SPACE).chars();
     let mut word = String::new();
     match chars.next()? {
         quote @ ('"' | '\'') => loop {
@@ -701,7 +704,7 @@ fn systemd_program(command: &str) -> Option<String> {
         },
         first => {
             word.push(first);
-            word.extend(chars.take_while(|c| !c.is_whitespace()));
+            word.extend(chars.take_while(|c| !SYSTEMD_SPACE.contains(c)));
             if word.contains(['\\', '"', '\'']) {
                 return None;
             }
@@ -720,13 +723,49 @@ fn systemd_program(command: &str) -> Option<String> {
     Some(program)
 }
 
+/// A systemd unit's lines as systemd reads them (systemd.syntax(7)): comment
+/// lines are dropped, even inside a continued line or ending in a backslash, a
+/// line ending in an odd number of backslashes goes on in the next one, and one
+/// byte-order mark at the start of a line is skipped. `None` for a NUL or a
+/// lone carriage return, which systemd also takes as a line break.
+fn systemd_lines(unit: &str) -> Option<Vec<String>> {
+    let unit = unit.replace("\r\n", "\n");
+    if unit.contains(['\r', '\0']) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    let mut continued = String::new();
+    let mut mark_seen = false;
+    for mut line in unit.split('\n') {
+        if !mark_seen && let Some(rest) = line.strip_prefix('\u{feff}') {
+            line = rest;
+            mark_seen = true;
+        }
+        if line
+            .trim_start_matches(SYSTEMD_SPACE)
+            .starts_with(['#', ';'])
+        {
+            continue;
+        }
+        continued.push_str(line);
+        if (line.len() - line.trim_end_matches('\\').len()) % 2 == 1 {
+            continued.pop();
+            continued.push(' ');
+            continue;
+        }
+        lines.push(std::mem::take(&mut continued));
+    }
+    lines.push(continued);
+    Some(lines)
+}
+
 /// The programs a systemd unit's `[Service]` section runs. An empty
 /// `ExecStart=` drops the ones before it, as systemd reads it.
 fn systemd_programs(unit: &str) -> Option<Vec<String>> {
-    let joined = unit.replace("\\\r\n", " ").replace("\\\n", " ");
+    let lines = systemd_lines(unit)?;
     let mut in_service = false;
     let mut programs = Vec::new();
-    for line in joined.lines().map(str::trim) {
+    for line in lines.iter().map(|line| line.trim_matches(SYSTEMD_SPACE)) {
         if line.starts_with('[') {
             in_service = line == "[Service]";
             continue;
@@ -734,10 +773,10 @@ fn systemd_programs(unit: &str) -> Option<Vec<String>> {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if !in_service || key.trim() != "ExecStart" {
+        if !in_service || key.trim_matches(SYSTEMD_SPACE) != "ExecStart" {
             continue;
         }
-        match value.trim() {
+        match value.trim_matches(SYSTEMD_SPACE) {
             "" => programs.clear(),
             command => programs.push(systemd_program(command)?),
         }
@@ -785,7 +824,8 @@ fn launchd_programs(plist: &str) -> Option<Vec<String>> {
         rest = comment.split_once("-->")?.1;
     }
     xml.push_str(rest);
-    if !xml.contains("<plist") {
+    // A CDATA section can hold text that reads here as a key or a comment.
+    if !xml.contains("<plist") || plist.contains("<![CDATA[") {
         return None;
     }
     let after = |key: &str| xml.split_once(key).map(|(_, rest)| rest);
@@ -820,10 +860,10 @@ fn is_this_deck(program: &Path, ours: &[PathBuf]) -> bool {
 /// the paths of this deck. The `Err` says what was found; the caller adds what
 /// it left undone.
 ///
-/// A file that runs this deck ([`is_this_deck`]), a program that no longer
-/// exists, no program at all or no file is this deck's to change. One whose
-/// program cannot be read is not, as it may be another program's. A systemd
-/// drop-in is not read. The Windows logon task has its own check
+/// A file that runs this deck ([`is_this_deck`]) or a program that no longer
+/// exists, a blank file and no file are this deck's to change. A file with
+/// text in it where no program is found, or one cannot be read, is not, as it
+/// may be another program's. A systemd drop-in is not read. The Windows logon task has its own check
 /// ([`refuse_foreign_task`]).
 fn other_programs_service(
     manager: ServiceManager,
@@ -851,6 +891,12 @@ fn other_programs_service(
             file.display()
         ));
     };
+    if programs.is_empty() && !content.iter().all(u8::is_ascii_whitespace) {
+        return Err(format!(
+            "could not find which program {} runs",
+            file.display()
+        ));
+    }
     for program in programs {
         let path = Path::new(&program);
         let gone = path.is_absolute() && matches!(path.try_exists(), Ok(false));
@@ -1823,6 +1869,24 @@ mod tests {
         assert_eq!(unit("#ExecStart=/a"), Some(Vec::new()));
         assert_eq!(unit("ExecStart=%h/bin/deck"), None);
         assert_eq!(unit("ExecStart=/a ; /b"), None);
+        // As systemd 259 reads each of these.
+        assert_eq!(unit("# note \\\nExecStart=/a"), one("/a"));
+        assert_eq!(unit("; note \\\nExecStart=/a"), one("/a"));
+        assert_eq!(unit("ExecStart=\\\n# note \\\n ; more\n/a"), one("/a"));
+        assert_eq!(unit("Description=x\\\\\nExecStart=/a"), one("/a"));
+        assert_eq!(unit("Environment=A=1 \\ \nExecStart=/a"), one("/a"));
+        assert_eq!(unit("Environment=A=1 \\\n\nExecStart=/a"), one("/a"));
+        assert_eq!(unit("ExecStart=/a\n\u{a0}ExecStart="), one("/a"));
+        assert_eq!(unit("ExecStart=/a\u{a0}b"), one("/a\u{a0}b"));
+        for marked in [
+            "\u{feff}[Service]\nExecStart=/a\n",
+            "[Unit]\n\u{feff}[Service]\nExecStart=/a\n",
+        ] {
+            assert_eq!(systemd_programs(marked), one("/a"), "{marked:?}");
+        }
+        assert_eq!(unit("ExecStart=/a\r"), one("/a"));
+        assert_eq!(unit("Type=simple\rExecStart=/a"), None);
+        assert_eq!(unit("Type=simple\0ExecStart=/a"), None);
         assert_eq!(systemd_programs("[Unit]\nExecStart=/a\n"), Some(Vec::new()));
 
         let plist = |body: &str| launchd_programs(&format!("<plist><dict>{body}</dict></plist>"));
@@ -1840,6 +1904,51 @@ mod tests {
         );
         assert_eq!(plist("<key>BundleProgram</key><string>a</string>"), None);
         assert_eq!(launchd_programs("{ Program = \"/a\"; }"), None);
+        assert_eq!(plist(&format!("<![CDATA[<!--]]>{arguments}")), None);
+    }
+
+    // Unix only: the other program is named by a Unix path.
+    #[cfg(unix)]
+    #[test]
+    fn a_service_file_with_no_program_found_is_left_alone() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let other = dir.path().join("dot-agent-deck");
+        std::fs::write(&other, "").unwrap();
+        let other = other.to_str().unwrap();
+        let file = dir.path().join("service");
+        let hidden_from_a_plain_reading = [
+            format!("[Service]\n# note \\\nExecStart={other}\n"),
+            format!("\u{feff}[Service]\nExecStart={other}\n"),
+        ];
+        for (manager, content, named) in [
+            (
+                ServiceManager::Systemd,
+                hidden_from_a_plain_reading[0].as_str(),
+                true,
+            ),
+            (
+                ServiceManager::Systemd,
+                hidden_from_a_plain_reading[1].as_str(),
+                true,
+            ),
+            (ServiceManager::Systemd, "[Service]\nType=simple\n", false),
+            (ServiceManager::Systemd, "# only a comment\n", false),
+            (ServiceManager::Launchd, "<plist><dict/></plist>", false),
+        ] {
+            std::fs::write(&file, content).unwrap();
+            for refusal in [
+                refuse_other_programs_service(manager, &file, &[]),
+                refuse_removing_other_programs_service(manager, &file, &[]),
+            ] {
+                let refusal = refusal.expect_err(content);
+                let expected = if named { other } else { "could not find" };
+                assert!(refusal.contains(expected), "{content:?}: {refusal}");
+            }
+        }
+        for manager in [ServiceManager::Systemd, ServiceManager::Launchd] {
+            std::fs::write(&file, " \n\n").unwrap();
+            assert_eq!(refuse_other_programs_service(manager, &file, &[]), Ok(()));
+        }
     }
 
     #[test]
