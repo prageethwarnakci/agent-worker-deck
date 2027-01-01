@@ -9056,6 +9056,29 @@ without depending on the config struct API.
 - **Does not assert:** a FAT disk or a network folder, which need Windows; the desktop app, whose prepared start already refused.
 - **Platform coverage:** mac+linux (the L2 harness is unix-only).
 
+#### orchestration/sync
+
+##### orchestration/sync/001 — A starting orchestrator is told to run the workspace sync check first, with or without a task.
+- **Layer:** pure-data (in-crate `#[cfg(test)]` unit test on `orchestrator_context::prepare_orchestrator_prompt`; no TUI harness, no daemon).
+- **Agent:** none.
+- **Asserts:** the startup line says to run the workspace sync check first, and the context file it names has one `## Workspace sync` section, ahead of `## Available agents`, with a non-interactive fetch and a merge of the default branch.
+- **Does not assert:** that a real agent follows the text; the git commands' effect on a repository.
+- **Platform coverage:** mac+linux+windows.
+
+##### orchestration/sync/002 — The workspace sync section carries its safety conditions.
+- **Layer:** pure-data (in-crate unit test on `orchestrator_context::build_orchestrator_context`).
+- **Agent:** none.
+- **Asserts:** no fetch or merge on uncommitted, staged or untracked files, a detached HEAD or an operation in progress; no move of a branch with unpushed commits, checked before the merge; an ignored file in the way stops the merge; destructive commands are forbidden; a conflicting merge is aborted and not resolved.
+- **Does not assert:** that a real agent follows the text.
+- **Platform coverage:** mac+linux+windows.
+
+##### orchestration/sync/003 — A re-armed orchestrator is told to skip the workspace sync.
+- **Layer:** pure-data (in-crate unit test on the context and `rearm_prompt_line`).
+- **Agent:** none.
+- **Asserts:** the section says to skip it when the context was just compacted or cleared, in the words both re-arm lines use.
+- **Does not assert:** an orchestrator restarted by `pane restart`, which receives the startup line.
+- **Platform coverage:** mac+linux+windows.
+
 #### orchestration/delegate
 
 ##### orchestration/delegate/001 — An attested orchestrator delegates a multiline task to a synthetic worker. One bound inbox message and a task file without an ack-first header must result; the worker fetches the framed task after the token-led doorbell, without receiving task bytes on stdin.

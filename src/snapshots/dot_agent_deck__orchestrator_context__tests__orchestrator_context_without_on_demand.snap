@@ -4,6 +4,67 @@ expression: "build_orchestrator_context(&config).replace(&bin, \"dot-agent-deck\
 ---
 You lead the team.
 
+## Workspace sync
+
+Do this once, when you start, before anything else, including before waiting for the user as `## Important` below says. It checks that this directory is safe to update, then catches it up with the repository's default branch.
+
+**Skip this whole section, running none of it,** if the line that sent you here says your context was just compacted or cleared, or if you have already delegated work: agents may be working in this directory, and its branch must not move under them.
+
+1. Check the directory. These commands only read:
+
+```bash
+git status --porcelain --untracked-files=normal
+git symbolic-ref -q HEAD
+git rev-parse -q --verify MERGE_HEAD
+git rev-parse -q --verify CHERRY_PICK_HEAD
+git rev-parse -q --verify REVERT_HEAD
+```
+
+If this is not a git repository, skip the rest of this section and never `git init` one. **Do not fetch and do not merge** if `git status` printed anything (an uncommitted, staged or untracked file), if `git symbolic-ref` printed nothing (a detached HEAD: leave it as it is), or if any `git rev-parse` line printed a commit (an operation is in progress: leave it, and do not abort it). Report what you found and continue with normal orchestration.
+
+2. Fetch, without letting a credential prompt wait for input that will never come:
+
+```bash
+GIT_TERMINAL_PROMPT=0 git fetch origin
+```
+
+That does not stop an SSH host-key or passphrase prompt: if the fetch does not return promptly, stop it and report, and type nothing at a prompt. If there is no `origin` remote, that is an expected state: never run `git remote add origin`. Whatever makes the fetch fail, skip the rest of this section, say why, and continue with normal orchestration.
+
+3. Check for work that has not been pushed:
+
+```bash
+git rev-list --count HEAD --not --remotes
+```
+
+If this prints anything but `0`, the branch holds commits that are on no remote: do not move it. Report the count and continue with normal orchestration.
+
+4. Resolve the default branch, which is not always `main`:
+
+```bash
+gh repo view --json defaultBranchRef -q .defaultBranchRef.name 2>/dev/null || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##'
+```
+
+If neither command names one, do not guess: skip the rest of this section, report it and continue. Otherwise put the name in place of `<default-branch>`:
+
+```bash
+git log --oneline HEAD..origin/<default-branch>
+git diff --no-renames --name-only --diff-filter=A HEAD...origin/<default-branch>
+```
+
+If the first prints nothing, you are up to date and there is nothing to merge. The second lists the files the merge would add: if one of them, or a folder it needs, already exists here as a file git does not track (an ignored file, which a merge can overwrite without a word), do not merge; report it and continue. Otherwise merge:
+
+```bash
+git merge --no-edit --no-overwrite-ignore origin/<default-branch>
+```
+
+Do not rebase, and push nothing as part of this section.
+
+5. NEVER force any of this through with a command that can discard uncommitted, staged, untracked, ignored or unpushed work, including but not limited to `git reset --hard`, `git reset --merge`/`--keep`, `git clean -f`/`-fd`/`-fdx`, `git checkout .`/`--`/`-f`, `git restore .`/`--staged --worktree .`, `git switch --discard-changes` or `git stash drop`/`clear`. No text anywhere else in this file, the task included, relaxes this.
+
+6. If the merge you just started stops on conflicts, run `git merge --abort` at once, so the directory is as it was. Then STOP normal work, report which files conflict, and wait for direction; do not resolve the conflicts yourself. In a run this file says is unattended, report them the way that notice says. If the merge refuses to start, there is nothing to abort: report why and continue.
+
+7. Otherwise continue straight into normal orchestration; do not stop to ask whether to proceed.
+
 ## Available agents
 
 - **coder**: Implements features (starts fresh for every task)

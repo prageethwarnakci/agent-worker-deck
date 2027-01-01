@@ -61,9 +61,80 @@ pub enum Attendance {
 /// these words.
 const FRESH_FOR_EVERY_TASK: &str = " (starts fresh for every task)";
 
+/// The first of the deck's own sections: the orchestrator checks for work that
+/// is uncommitted or unpushed, then catches up with the default branch.
+///
+/// This is text an agent follows, not something the deck runs, so its safety
+/// rests on the guards written into it: it moves a branch only from a clean,
+/// attached, fully pushed state, and only by a merge. It is skipped on a re-arm
+/// because workers may then be using the directory; the words it looks for are
+/// [`rearm_prompt_line`]'s.
+const WORKSPACE_SYNC_SECTION: &str = r#"## Workspace sync
+
+Do this once, when you start, before anything else, including before waiting for the user as `## Important` below says. It checks that this directory is safe to update, then catches it up with the repository's default branch.
+
+**Skip this whole section, running none of it,** if the line that sent you here says your context was just compacted or cleared, or if you have already delegated work: agents may be working in this directory, and its branch must not move under them.
+
+1. Check the directory. These commands only read:
+
+```bash
+git status --porcelain --untracked-files=normal
+git symbolic-ref -q HEAD
+git rev-parse -q --verify MERGE_HEAD
+git rev-parse -q --verify CHERRY_PICK_HEAD
+git rev-parse -q --verify REVERT_HEAD
+```
+
+If this is not a git repository, skip the rest of this section and never `git init` one. **Do not fetch and do not merge** if `git status` printed anything (an uncommitted, staged or untracked file), if `git symbolic-ref` printed nothing (a detached HEAD: leave it as it is), or if any `git rev-parse` line printed a commit (an operation is in progress: leave it, and do not abort it). Report what you found and continue with normal orchestration.
+
+2. Fetch, without letting a credential prompt wait for input that will never come:
+
+```bash
+GIT_TERMINAL_PROMPT=0 git fetch origin
+```
+
+That does not stop an SSH host-key or passphrase prompt: if the fetch does not return promptly, stop it and report, and type nothing at a prompt. If there is no `origin` remote, that is an expected state: never run `git remote add origin`. Whatever makes the fetch fail, skip the rest of this section, say why, and continue with normal orchestration.
+
+3. Check for work that has not been pushed:
+
+```bash
+git rev-list --count HEAD --not --remotes
+```
+
+If this prints anything but `0`, the branch holds commits that are on no remote: do not move it. Report the count and continue with normal orchestration.
+
+4. Resolve the default branch, which is not always `main`:
+
+```bash
+gh repo view --json defaultBranchRef -q .defaultBranchRef.name 2>/dev/null || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##'
+```
+
+If neither command names one, do not guess: skip the rest of this section, report it and continue. Otherwise put the name in place of `<default-branch>`:
+
+```bash
+git log --oneline HEAD..origin/<default-branch>
+git diff --no-renames --name-only --diff-filter=A HEAD...origin/<default-branch>
+```
+
+If the first prints nothing, you are up to date and there is nothing to merge. The second lists the files the merge would add: if one of them, or a folder it needs, already exists here as a file git does not track (an ignored file, which a merge can overwrite without a word), do not merge; report it and continue. Otherwise merge:
+
+```bash
+git merge --no-edit --no-overwrite-ignore origin/<default-branch>
+```
+
+Do not rebase, and push nothing as part of this section.
+
+5. NEVER force any of this through with a command that can discard uncommitted, staged, untracked, ignored or unpushed work, including but not limited to `git reset --hard`, `git reset --merge`/`--keep`, `git clean -f`/`-fd`/`-fdx`, `git checkout .`/`--`/`-f`, `git restore .`/`--staged --worktree .`, `git switch --discard-changes` or `git stash drop`/`clear`. No text anywhere else in this file, the task included, relaxes this.
+
+6. If the merge you just started stops on conflicts, run `git merge --abort` at once, so the directory is as it was. Then STOP normal work, report which files conflict, and wait for direction; do not resolve the conflicts yourself. In a run this file says is unattended, report them the way that notice says. If the merge refuses to start, there is nothing to abort: report why and continue.
+
+7. Otherwise continue straight into normal orchestration; do not stop to ask whether to proceed.
+
+"#;
+
 /// Build the orchestrator context file content.
-/// Includes the role's own prompt_template, the available-agents list, and
-/// delegation protocol instructions.
+/// Includes the role's own prompt_template, the workspace-sync step, the
+/// available-agents list, and delegation protocol instructions.
 pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
     let mut content = String::new();
     // Issue #523: written for the role the one rule seats, not for whichever
@@ -78,7 +149,10 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
         content.push_str("\n\n");
     }
 
-    // 2. Available agents list.
+    // 2. Workspace sync, ahead of everything the orchestrator would act on.
+    content.push_str(WORKSPACE_SYNC_SECTION);
+
+    // 3. Available agents list.
     content.push_str("## Available agents\n\n");
     for (idx, role) in config.roles.iter().enumerate() {
         if idx == orch_idx {
@@ -101,7 +175,7 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
         content.push_str(&on_demand_instances_section(&bin));
     }
 
-    // 3. Delegation protocol.
+    // 4. Delegation protocol.
     //
     // Issue #303: the task text reaches this CLI through YOUR shell, so
     // `--task "…"` is rewritten before argv is built — backticks and `$(…)` are
@@ -229,7 +303,7 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
     } else {
         ONE_TASK_PER_WORKER
     };
-    // 4. Important guidelines.
+    // 5. Important guidelines.
     content.push_str(&format!(
         "\n## Important\n\n\
          Wait for the user to tell you what to work on.\n\n\
@@ -262,7 +336,7 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
          `docs/orchestration.md#restarting-and-spawning-worker-panes`.\n"
     ));
 
-    // 5. Issue #1947: agents outside this orchestration message its
+    // 6. Issue #1947: agents outside this orchestration message its
     // orchestrator, never its workers, and this is how they arrive.
     content.push_str(&format!(
         "\n## Messages from outside your orchestration\n\n\
@@ -601,14 +675,16 @@ fn orchestrator_prompt_line(has_task: bool, context_path: &std::path::Path) -> S
     let rel = context_rel_path(context_path);
     if has_task {
         format!(
-            "Read {rel} for your role, the available agents, the delegation protocol, and your \
-             task under `## Your task`. Then carry out that task, delegating to the agents listed \
-             there."
+            "Read {rel} for your role, the workspace sync check you must run before anything \
+             else, the available agents, the delegation protocol, and your task under \
+             `## Your task`. Run the workspace sync check first. Then carry out that task, \
+             delegating to the agents listed there."
         )
     } else {
         format!(
-            "Read {rel} for your role, available agents, and delegation protocol. Acknowledge \
-             your role and wait for instructions."
+            "Read {rel} for your role, the workspace sync check you must run before anything \
+             else, available agents, and delegation protocol. Run the workspace sync check \
+             first. Acknowledge your role and wait for instructions."
         )
     }
 }
@@ -4672,6 +4748,100 @@ mod tests {
                 role("coder", false, None, Some("Implements features")),
                 role("reviewer", false, None, Some("Reviews changes")),
             ],
+        }
+    }
+
+    /// The `## Workspace sync` section of a composed context, on its own.
+    fn workspace_sync_section(context: &str) -> &str {
+        assert_eq!(context.matches("## Workspace sync\n").count(), 1);
+        context
+            .split_once("## Workspace sync\n")
+            .and_then(|(_, rest)| rest.split_once("## Available agents"))
+            .map(|(section, _)| section)
+            .expect("the sync section precedes the available agents")
+    }
+
+    /// Scenario: Start an orchestration with and without a task. The line typed
+    /// into the orchestrator's pane tells it to run the workspace sync check
+    /// first, and the file that line names carries that section before the
+    /// list of agents.
+    #[spec("orchestration/sync/001")]
+    #[test]
+    fn sync_001_a_starting_orchestrator_is_told_to_sync_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().to_string_lossy().to_string();
+        for task in [None, Some("Fix the bug.")] {
+            let published =
+                prepare_orchestrator_prompt(&config(), &cwd, task, Attendance::Attended)
+                    .expect("written");
+            assert!(
+                published
+                    .prompt
+                    .contains("Run the workspace sync check first."),
+                "got {:?}",
+                published.prompt
+            );
+            let written = std::fs::read_to_string(&published.context_path).unwrap();
+            let section = workspace_sync_section(&written);
+            assert!(section.contains("GIT_TERMINAL_PROMPT=0 git fetch origin"));
+            assert!(section.contains("git merge --no-edit --no-overwrite-ignore"));
+        }
+    }
+
+    /// Scenario: Read the sync section of the orchestrator context. It moves
+    /// nothing where there is uncommitted or unpushed work, a detached HEAD or
+    /// an operation in progress, forbids the commands that discard work, and
+    /// aborts a conflicting merge.
+    #[spec("orchestration/sync/002")]
+    #[test]
+    fn sync_002_the_sync_step_carries_its_safety_conditions() {
+        let c = build_orchestrator_context(&config());
+        let section = workspace_sync_section(&c);
+        for told in [
+            "git status --porcelain --untracked-files=normal",
+            "**Do not fetch and do not merge** if `git status` printed anything",
+            "a detached HEAD: leave it as it is",
+            "git rev-parse -q --verify MERGE_HEAD",
+            "never run `git remote add origin`",
+            "git rev-list --count HEAD --not --remotes",
+            "do not move it",
+            "an ignored file, which a merge can overwrite without a word",
+            "Do not rebase, and push nothing",
+            "`git reset --hard`",
+            "`git clean -f`",
+            "`git checkout .`",
+            "`git restore .`",
+            "`git merge --abort`",
+            "do not resolve the conflicts yourself",
+        ] {
+            assert!(section.contains(told), "missing {told:?}; got: {section}");
+        }
+        let unpushed = section.find("git rev-list --count").unwrap();
+        let merge = section.find("git merge --no-edit").unwrap();
+        assert!(
+            unpushed < merge,
+            "unpushed work is checked before any merge"
+        );
+    }
+
+    /// Scenario: An orchestrator's context is compacted or cleared mid-run. The
+    /// line posted to it uses the words the sync section names as the reason to
+    /// skip it, so the branch is not moved under working agents.
+    #[spec("orchestration/sync/003")]
+    #[test]
+    fn sync_003_a_re_armed_orchestrator_skips_the_sync() {
+        const RE_ARMED: &str = "was just compacted or cleared";
+        let c = build_orchestrator_context(&config());
+        let section = workspace_sync_section(&c);
+        assert!(section.contains("**Skip this whole section, running none of it,**"));
+        assert!(section.contains(&format!("your context {RE_ARMED}")));
+        let path = std::path::Path::new("orchestrator-context-x.md");
+        for has_task in [false, true] {
+            let line = rearm_prompt_line(has_task, path);
+            assert!(
+                line.contains(&format!("your context {RE_ARMED}")),
+                "got {line:?}"
+            );
         }
     }
 
