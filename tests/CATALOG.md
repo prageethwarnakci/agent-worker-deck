@@ -2911,6 +2911,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** Codex's questions during a restore (`startup-trust/live/002` covers the deck recognising one).
 - **Platform coverage:** mac+linux, developer machine only.
 
+##### journal/restore/316 — Untouched shells the deck brought back do not refuse a restore.
+
+- **Layer:** L2 sandbox daemon, lane 1 (`tests/e2e_agent_restore.rs`); L1 over the folder check alone (`src/agent_restore.rs`, `only_an_untouched_replayed_shell_is_not_newer_work`).
+- **Agent:** synthetic resumable Claude pane; two plain `/bin/bash` panes started as a saved workspace starts them; no credentials.
+- **Asserts:** with both shells left alone in the agent's folder, Restore, and in a second run Start over, bring the agent back, and both shells are still there afterwards. The unit test keeps the same launch counting as newer work when it was not found untouched, when its record names a command, an agent, a role or an orchestration, when it reported a conversation, and when another live launch is beside it.
+- **Does not assert:** the TUI's replay of its saved session, which sends the same request; Windows, where no shell is taken to be untouched.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/317 — A used shell, or one a person opened, still refuses a restore.
+
+- **Layer:** L2 sandbox daemon, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude pane and one plain `/bin/bash` pane; no credentials.
+- **Asserts:** Start over and Restore are refused `directory-in-use` and start nothing beside a replayed shell a client typed into (after a dry run showed it did not count before), beside a replayed shell whose startup file left a background job, and beside a shell started without being a saved workspace's.
+- **Does not assert:** a startup file that replaces the shell with another program; keys the deck itself writes into a shell.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/318 — A shell used while a restore runs refuses it before the spawn.
+
+- **Layer:** L2 sandbox daemon, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude pane and one plain `/bin/bash` pane; no credentials.
+- **Asserts:** with the restore held just before its spawn (`DOT_AGENT_DECK_TEST_RESTORE_SPAWN_BARRIER`), after the checks passed beside an untouched shell, a client typing into the shell, and in a second run the shell's startup file leaving a background job, get the released restore refused `directory-in-use` with nothing started.
+- **Does not assert:** Start over, which takes the same path; input that arrives after the second look.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).

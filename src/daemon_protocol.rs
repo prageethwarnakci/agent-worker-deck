@@ -8853,6 +8853,18 @@ async fn handle_connection(
                     _ => None,
                 };
 
+            // A saved workspace's plain pane with no command: the default
+            // shell and nothing else, which a later restore does not count as
+            // newer work until something is written to it or runs in it.
+            let replayed_shell = from_snapshot
+                && command.is_none()
+                && seed.is_none()
+                && authoring_seed.is_none()
+                && tab_membership.is_none()
+                && agent_type
+                    .as_ref()
+                    .is_none_or(|kind| *kind == AgentType::None)
+                && !env.iter().any(|(key, _)| key == "SHELL");
             let agent_type_for_kind = agent_type.clone();
             let tab_membership_for_kind = tab_membership.clone();
             let authored = authoring_kind.is_some() || client_seeded_kind.is_some();
@@ -8909,6 +8921,9 @@ async fn handle_connection(
             drop(prepared_dir);
             match spawned {
                 Ok(id) => {
+                    if replayed_shell {
+                        registry.mark_replayed_shell(&id);
+                    }
                     // Issue #1496: the record already says what kind of
                     // authoring agent this is (`SpawnOptions::authoring_kind`
                     // above), before the seed below is posted.
