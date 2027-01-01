@@ -6432,7 +6432,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### prompt/leftover-keys/007 — When the agent in the typed-in pane is replaced, the replacement gets none of the typing.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** keys pressed before and after the deck notices are sent to no agent until a pause; a deck question or notice open over the typing returns to command mode when it closes, and a key pressed after the stop question is answered, by key or after a click, is sent to no agent; replacing the other pane's agent changes nothing.
+- **Asserts:** keys pressed before and after the deck notices are sent to no agent until a pause; a deck question or notice open over the typing returns to command mode when it closes, and then a digit, a letter and `Enter` open no card and send nothing, whether the stop question is answered by key or after a click or closes by itself, and after a trust review or the startup notice is closed; replacing the other pane's agent changes nothing.
 - **Test:** `leftover_keys_007_a_replaced_agent_gets_none_of_the_typing` in `src/ui.rs`
 - **Does not assert:** the reattach itself (covered by `prompt/leftover-keys/008`).
 - **Platform coverage:** mac+linux.
