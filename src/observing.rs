@@ -11,6 +11,11 @@
 //! each listed [`crate::agent_pty::AgentRecord`] for a client that connects
 //! later. Both are additive, so no `PROTOCOL_VERSION` bump: an older client
 //! reads the broadcast as `Unknown` and ignores the record's field.
+//!
+//! The same broadcast carries the other side: the panes of the delegated
+//! workers that still owe a report, whose idle card reads `Idle (delegated)`.
+//! It is a further optional field, and no record is marked with it: a new
+//! subscription gets it from the set sent again after its snapshot.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -30,6 +35,10 @@ pub const MAX_OBSERVING_AGENTS: usize = 4096;
 pub struct ObservingAgents {
     #[serde(default)]
     pub agent_ids: Vec<String>,
+    /// The panes of the delegated workers that still owe a report. Absent when
+    /// there are none, and from a daemon that does not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegated_pane_ids: Vec<String>,
 }
 
 impl ObservingAgents {
@@ -39,6 +48,9 @@ impl ObservingAgents {
         self.agent_ids
             .retain(|id| crate::agent_pty::is_valid_pane_id_env(id));
         self.agent_ids.truncate(MAX_OBSERVING_AGENTS);
+        self.delegated_pane_ids
+            .retain(|id| crate::agent_pty::is_valid_pane_id_env(id));
+        self.delegated_pane_ids.truncate(MAX_OBSERVING_AGENTS);
         self
     }
 }
@@ -98,23 +110,24 @@ pub async fn run_broadcast(
     event_tx: broadcast::Sender<BroadcastMsg>,
 ) {
     let changes = Arc::clone(registry.observing_changes());
-    let mut sent = BTreeSet::new();
+    let mut sent = (BTreeSet::new(), BTreeSet::new());
     loop {
         changes.notify.notified().await;
         let repeat = changes.take_repeat();
         // Reading takes the inbox's lock, so off the runtime's workers.
         let reader = Arc::clone(&registry);
-        let read = tokio::task::spawn_blocking(move || reader.observing_agents()).await;
-        let Ok(observing) = read else {
+        let read = tokio::task::spawn_blocking(move || reader.waiting_sets()).await;
+        let Ok(sets) = read else {
             tracing::warn!("could not read who is waiting on handed-out work");
             continue;
         };
-        let again = repeat.is_some_and(|marked| marked || !observing.is_empty());
-        if observing != sent || again {
+        let again = repeat.is_some_and(|marked| marked || !sets.0.is_empty() || !sets.1.is_empty());
+        if sets != sent || again {
             let _ = event_tx.send(BroadcastMsg::Observing(ObservingAgents {
-                agent_ids: observing.iter().cloned().collect(),
+                agent_ids: sets.0.iter().cloned().collect(),
+                delegated_pane_ids: sets.1.iter().cloned().collect(),
             }));
-            sent = observing;
+            sent = sets;
         }
     }
 }
@@ -153,6 +166,7 @@ mod tests {
 
         let sent = serde_json::to_string(&BroadcastMsg::Observing(ObservingAgents {
             agent_ids: vec!["a1".to_string()],
+            ..Default::default()
         }))
         .unwrap();
         assert!(matches!(
@@ -172,6 +186,26 @@ mod tests {
         assert!(unmarked.get("observing").is_none(), "{unmarked}");
     }
 
+    /// Scenario: A daemon names the panes of the workers that owe a report beside the waiting agents; a terminal UI holds them until a later broadcast or a fresh listing, a daemon that sends none reads as none, and an empty set adds no field.
+    #[spec("daemon/observing/017")]
+    #[test]
+    fn observing_017_the_owing_panes_travel_as_an_optional_field() {
+        let sent: ObservingAgents =
+            serde_json::from_str(r#"{"agent_ids":[],"delegated_pane_ids":["p1","not valid!"]}"#)
+                .unwrap();
+        let mut state = AppState::default();
+        state.apply_observing(&sent.sanitized());
+        assert_eq!(state.delegated_panes, ["p1".to_string()].into());
+
+        let older: ObservingAgents = serde_json::from_str(r#"{"agent_ids":["a1"]}"#).unwrap();
+        assert!(older.delegated_pane_ids.is_empty());
+        let unmarked = serde_json::to_value(&older).unwrap();
+        assert!(unmarked.get("delegated_pane_ids").is_none(), "{unmarked}");
+
+        state.take_observing(&[record(false)]);
+        assert!(state.delegated_panes.is_empty());
+    }
+
     /// Scenario: A terminal UI takes the waiting agents from the listing when it connects, then replaces them with each broadcast.
     #[spec("daemon/observing/012")]
     #[test]
@@ -181,6 +215,7 @@ mod tests {
         assert!(state.observing_agents.contains("a1"));
         state.apply_observing(&ObservingAgents {
             agent_ids: vec!["a2".to_string()],
+            ..Default::default()
         });
         assert!(!state.observing_agents.contains("a1"));
         assert!(state.observing_agents.contains("a2"));

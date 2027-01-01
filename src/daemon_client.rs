@@ -6741,7 +6741,10 @@ mod tests {
             "../up".to_string(),
         ];
         agent_ids.extend((0..MAX_OBSERVING_AGENTS + 10).map(|n| n.to_string()));
-        let sent = BroadcastMsg::Observing(ObservingAgents { agent_ids });
+        let sent = BroadcastMsg::Observing(ObservingAgents {
+            agent_ids,
+            ..Default::default()
+        });
         let server = tokio::spawn(async move {
             let (stream, _peer) = listener.accept().await.expect("accept one client");
             let (mut reader, mut writer) = stream.into_split();

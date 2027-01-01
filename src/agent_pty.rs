@@ -12308,19 +12308,30 @@ impl AgentPtyRegistry {
     /// ([`crate::observing`]). Takes the inbox's and the dispatched units'
     /// locks one after the other, so a caller holds neither.
     pub fn observing_agents(&self) -> std::collections::BTreeSet<String> {
+        self.waiting_sets().0
+    }
+
+    /// [`Self::observing_agents`], with the panes of the delegated workers
+    /// that still owe a report.
+    pub fn waiting_sets(
+        &self,
+    ) -> (
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    ) {
         #[cfg(test)]
         self.observing_readers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(std::thread::current().id());
-        let mut agents = self.inbox().open_job_owners();
+        let (mut agents, owing_panes) = self.inbox().open_jobs();
         agents.extend(
             self.dispatched_units()
                 .live()
                 .map(|unit| unit.dispatcher.agent_id.clone())
                 .filter(|agent| !agent.is_empty()),
         );
-        agents
+        (agents, owing_panes)
     }
 
     /// Test seam: the threads [`Self::observing_agents`] has run on.

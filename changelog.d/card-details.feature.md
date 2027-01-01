@@ -1,0 +1,1 @@
+Every card now carries its number, not only the first nine; keys `1`-`9` work as before. A worker that has gone idle while it still owes the report on a delegated task reads **Idle (delegated)**, and the idle bell stays quiet for it until the report is in.

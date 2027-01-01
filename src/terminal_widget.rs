@@ -152,6 +152,9 @@ pub struct TerminalWidget {
 
 impl TerminalWidget {
     pub fn new(parser: Arc<Mutex<vt100::Parser>>, title: String, focused: bool) -> Self {
+        // A border title, unlike a `Paragraph`, passes a direction mark on to
+        // the terminal.
+        let title = title.replace(crate::untrusted_text::is_bidi_format_char, "");
         Self {
             parser,
             title,
