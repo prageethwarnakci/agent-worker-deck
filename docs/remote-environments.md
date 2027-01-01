@@ -7,7 +7,7 @@ A **remote environment** is a host that runs the daemon of DOT Deck (`dot-agent-
 - **Desktop app:** opens an ssh tunnel to the host's daemon and shows its agents beside your local ones. Its **Add a deck** button has an agent install the deck on the host and add it ([Let an agent add the host](#let-an-agent-add-the-host)); a host you add by hand needs DOT Deck installed first ([Using a remote from the desktop app](#using-a-remote-from-the-desktop-app)).
 - **TUI:** `dot-agent-deck connect <name>` opens an ssh session and runs the TUI **on the host**, attached to the host's daemon.
 
-Check the host against [Remote Environment Requirements](remote-requirements.md) first; [Remote Recipes](remote-recipes.md) has bootstrap commands and the reverse-tunnel setup. On the host, `~/.local/bin/dot-agent-deck docs <topic>` prints these pages for the version installed there.
+Check the host against [Remote Environment Requirements](remote-requirements.md) first; [Remote Recipes](remote-recipes.md) has bootstrap commands and the reverse-tunnel setup. On the host, `~/.local/bin/agent-worker-deck docs <topic>` prints these pages for the version installed there.
 
 ## Let an agent add the host
 
@@ -30,7 +30,7 @@ dot-agent-deck remote add my-vm deck@198.51.100.10
 
 1. Checks the name, target and version, refusing a name already registered.
 2. Maps `uname -s -m` on the host to a build: `linux-amd64`, `linux-arm64`, `darwin-amd64` or `darwin-arm64`; anything else is refused.
-3. Uses a Homebrew install if one owns the deck there ([Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)); otherwise downloads the release with `curl` into `~/.local/bin/dot-agent-deck`, replacing any file there.
+3. Uses a Homebrew install if one owns the deck there ([Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)); otherwise downloads the release with `curl` into `~/.local/bin/agent-worker-deck`, replacing any file there.
 4. Checks that `<binary> --version` reports the expected version.
 5. Runs `<binary> hooks install` on the host for Claude Code ([Hooks on the remote](#hooks-on-the-remote)).
 6. With `--service`, runs `<binary> daemon install` on the host, so its daemon runs as a service and comes back after a crash or reboot ([Run the Daemon as a Service](daemon-service.md)), and prints what it reports, such as whether a Linux host needs lingering turned on. If that fails, nothing is registered.
@@ -39,7 +39,7 @@ dot-agent-deck remote add my-vm deck@198.51.100.10
 Every ssh call runs with `BatchMode=yes`, so your key must work without a passphrase prompt (loaded into `ssh-agent`, or unencrypted), and the host key must already be trusted: run `ssh deck@198.51.100.10 true` once first. On success the last line is:
 
 ```
-Added remote 'my-vm' (ssh: deck@198.51.100.10, version 0.44.0, deck at ~/.local/bin/dot-agent-deck). Run `dot-agent-deck connect my-vm` to attach.
+Added remote 'my-vm' (ssh: deck@198.51.100.10, version 0.44.0, deck at ~/.local/bin/agent-worker-deck). Run `dot-agent-deck connect my-vm` to attach.
 ```
 
 `deck at` names the binary the deck runs on the host. `dot-agent-deck remote list` then shows the entry, without contacting the host.
@@ -57,7 +57,7 @@ dot-agent-deck remote add [OPTIONS] <NAME> <TARGET>
 | `--port <PORT>` | `22` | ssh port. |
 | `--key <KEY>` | none | ssh identity file (ssh's `-i`). Without it, your `~/.ssh/config` and ssh's default keys apply. |
 | `--version <VERSION>` | this binary's version | Release to install, `X.Y.Z` or `vX.Y.Z`. Usually leave it unset. |
-| `--no-install` | off | Download nothing; the host's `~/.local/bin/dot-agent-deck` (or Homebrew install) must report exactly `--version`. |
+| `--no-install` | off | Download nothing; the host's `~/.local/bin/agent-worker-deck` (or Homebrew install) must report exactly `--version`. |
 | `--service` | off | Also run the host's daemon as a service (`daemon install` there) before registering; if that fails, nothing is registered ([Run the Daemon as a Service](daemon-service.md)). |
 | `--type <KIND>` | `ssh` | Transport; `ssh` is the only one. |
 
@@ -80,7 +80,7 @@ Other `remote` subcommands:
 The desktop app shows a remote daemon's agents beside the local ones, through an ssh tunnel. **Add a deck** on the Dashboard installs and registers the deck for you ([Let an agent add the host](#let-an-agent-add-the-host)). To add a host by hand, DOT Deck must already be installed there:
 
 1. **Register the host from a terminal**, the simplest route: `dot-agent-deck remote add my-vm deck@198.51.100.10 --service` installs DOT Deck there, runs its daemon as a service and adds it to the list the app shares, so the app shows it within a few seconds. Skip step 2.
-2. **Or add a host whose deck is already installed** in **Settings → Daemons → Add a daemon**: fill in **Host** (and **User**, **Port**, **Key file** or **Jump host** as needed), check the suggested **Daemon name**, and press **Add this daemon**. Make sure its daemon runs, for example as a service with `~/.local/bin/dot-agent-deck daemon install` on the host ([Run the Daemon as a Service](daemon-service.md)).
+2. **Or add a host whose deck is already installed** in **Settings → Daemons → Add a daemon**: fill in **Host** (and **User**, **Port**, **Key file** or **Jump host** as needed), check the suggested **Daemon name**, and press **Add this daemon**. Make sure its daemon runs, for example as a service with `~/.local/bin/agent-worker-deck daemon install` on the host ([Run the Daemon as a Service](daemon-service.md)).
 3. **Press Test connection** in **Settings → Daemons** with the daemon chosen. It finds the daemon's socket and saves it once the daemon answers; until then the Dashboard shows **Daemon not configured**.
 4. Pick the daemon, or **All daemons**, in the Dashboard's **Daemon** selector. If its daemon stops later, its section offers **Start daemon** ([Start a daemon from the app](desktop/daemons.md#start-a-daemon-from-the-app)). A daemon that is not a service exits about 30 seconds after its last client disconnects when it has no agents and no enabled schedules.
 
@@ -125,7 +125,7 @@ These stop agents:
 - An upgrade, when you choose **Restart now** ([Upgrading a Remote](remote-upgrade.md#upgrade-one-remote)).
 - A host reboot, shutdown or system sleep. After a reboot the agents are listed in [Interrupted Work](interrupted-work.md), where you restore them with their conversation or start them over ([Restore an Agent](interrupted-work-restore.md)); [Keep the daemon running](remote-requirements.md#keep-the-daemon-running) covers the daemon.
 
-To come back, run `dot-agent-deck connect my-vm` again, from any laptop. The TUI restores your workspace ([Resuming Sessions](session-management.md#resuming-sessions)), replaying the last 1 MiB of each agent's output. To check without the TUI: `ssh deck@198.51.100.10 '~/.local/bin/dot-agent-deck daemon status'` lists the agents and never starts a daemon.
+To come back, run `dot-agent-deck connect my-vm` again, from any laptop. The TUI restores your workspace ([Resuming Sessions](session-management.md#resuming-sessions)), replaying the last 1 MiB of each agent's output. To check without the TUI: `ssh deck@198.51.100.10 '~/.local/bin/agent-worker-deck daemon status'` lists the agents and never starts a daemon.
 
 ## Surviving sleep/wake
 
@@ -208,7 +208,7 @@ ssh could not set up a `RemoteForward` from your `~/.ssh/config` with `ExitOnFor
 
 ### Remote binary missing
 
-``Remote 'my-vm' is reachable but `dot-agent-deck` was not found at ~/.local/bin/dot-agent-deck.`` Run `dot-agent-deck remote upgrade my-vm`.
+``Remote 'my-vm' is reachable but `dot-agent-deck` was not found at ~/.local/bin/agent-worker-deck.`` Run `dot-agent-deck remote upgrade my-vm`.
 
 ### Handshake failed
 
@@ -231,7 +231,7 @@ ssh could not set up a `RemoteForward` from your `~/.ssh/config` with `ExitOnFor
 | `The remote's dot-agent-deck build does not know its own version` | The host's binary reports `+unknown`. | Drop `--no-install`, or rebuild it with `DAD_VERSION=<x.y.z>` set. |
 | `` `dot-agent-deck hooks install` on remote failed`` | Writing `~/.claude/settings.json` failed. | Read the quoted error; often a malformed `settings.json`. |
 | `` `dot-agent-deck daemon install` on remote failed`` | `remote add --service` could not set up the service; nothing was registered. | Read the quoted error ([Run the Daemon as a Service](daemon-service.md)), or run `remote add` without `--service`. |
-| `` `brew upgrade dot-agent-deck` on remote failed`` | Homebrew on the host failed. | Run `brew upgrade dot-agent-deck` on the host. |
+| `` `brew upgrade agent-worker-deck` on remote failed`` | Homebrew on the host failed. | Run `brew upgrade agent-worker-deck` on the host. |
 | `Could not tell how dot-agent-deck is installed on the remote` | The install check printed something unexpected. | Make the login shell silent over ssh (`ssh <target> true` prints nothing). |
 
 ## Hooks on the remote
@@ -241,7 +241,7 @@ Agents report to the daemon on the same host over a local socket, so a dropped c
 If you install an agent on the host while connected, reconnect, or install its hooks on the host directly:
 
 ```bash
-ssh deck@198.51.100.10 '~/.local/bin/dot-agent-deck hooks install --agent opencode'
+ssh deck@198.51.100.10 '~/.local/bin/agent-worker-deck hooks install --agent opencode'
 ```
 
 `--agent` takes `claude-code` (default), `opencode`, `codex`, `devin` or `antigravity`. If a card never leaves its first status, see [Hooks](troubleshooting-agents.md#hooks).
@@ -273,7 +273,7 @@ Remotes are stored on your laptop in `~/.config/dot-agent-deck/remotes.toml` (`%
 | `name`, `type`, `host`, `port`, `key` | The name, `ssh`, the `[user@]host` target, the port and the identity file. |
 | `version` | The version the last `remote add` or `remote upgrade` installed, or `unmanaged` for an entry the desktop app added. |
 | `added_at`, `upgraded_at`, `last_connected` | RFC 3339 timestamps. |
-| `install`, `binary` | `local-bin` or `homebrew`, and the binary's path on the host when it is not `~/.local/bin/dot-agent-deck`. |
+| `install`, `binary` | `local-bin` or `homebrew`, and the binary's path on the host when it is not `~/.local/bin/agent-worker-deck`. |
 | `id`, `user`, `jump_host`, `socket` | Written by the desktop app: its id, a login name overriding the one in `host`, a `ProxyJump` host, and the daemon's socket path. |
 
 ## Limitations

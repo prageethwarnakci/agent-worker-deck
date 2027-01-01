@@ -64,12 +64,17 @@ fn system_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+/// This repository publishes no desktop app, so one on the machine is
+/// upstream's and the CLI neither offers nor upgrades it (issue #24).
+const DESKTOP_APP_PUBLISHED: bool = false;
+
 /// Find the copy that is not `running`. `path` is the `PATH` to search for a
 /// CLI (the desktop app passes its login shell's); `None` searches the
 /// host's own.
 pub fn other_copy(host: &dyn Host, running: &Installation, path: Option<&OsStr>) -> OtherCopy {
     match running.copy {
-        CopyKind::Cli => find_desktop(host, running.platform),
+        CopyKind::Cli if DESKTOP_APP_PUBLISHED => find_desktop(host, running.platform),
+        CopyKind::Cli => OtherCopy::NotOffered,
         CopyKind::Desktop => find_cli(host, running, path),
     }
 }
@@ -239,10 +244,7 @@ mod tests {
     fn discover_001_no_desktop_on_linux_arm64_or_macos_intel() {
         let host = FakeHost::new();
         for platform in [Platform::LinuxArm64, Platform::MacosAmd64] {
-            assert_eq!(
-                other_copy(&host, &running_cli(platform), None),
-                OtherCopy::NotOffered
-            );
+            assert_eq!(find_desktop(&host, Some(platform)), OtherCopy::NotOffered);
         }
     }
 
@@ -250,7 +252,7 @@ mod tests {
     fn discover_002_no_desktop_under_wsl() {
         let host = FakeHost::new().wsl();
         assert_eq!(
-            other_copy(&host, &running_cli(Platform::LinuxAmd64), None),
+            find_desktop(&host, Some(Platform::LinuxAmd64)),
             OtherCopy::NotOffered
         );
     }
@@ -271,8 +273,7 @@ mod tests {
                     stderr: "TeamIdentifier=TEAM123\n".into(),
                 },
             );
-        let OtherCopy::Found(found) = other_copy(&host, &running_cli(Platform::MacosArm64), None)
-        else {
+        let OtherCopy::Found(found) = find_desktop(&host, Some(Platform::MacosArm64)) else {
             panic!("the app should be found");
         };
         assert_eq!(found.copy, CopyKind::Desktop);
@@ -286,8 +287,7 @@ mod tests {
     fn discover_004_cli_finds_app_in_home_applications() {
         let bundled = "/Users/u/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck";
         let host = FakeHost::new().deck(bundled, "0.45.0").home("/Users/u");
-        let OtherCopy::Found(found) = other_copy(&host, &running_cli(Platform::MacosArm64), None)
-        else {
+        let OtherCopy::Found(found) = find_desktop(&host, Some(Platform::MacosArm64)) else {
             panic!("the app should be found");
         };
         assert_eq!(
@@ -303,7 +303,7 @@ mod tests {
             .exe("/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck")
             .home("/Users/u");
         assert_eq!(
-            other_copy(&host, &running_cli(Platform::MacosArm64), None),
+            find_desktop(&host, Some(Platform::MacosArm64)),
             OtherCopy::NotFound
         );
     }
@@ -322,8 +322,7 @@ mod tests {
                 "/usr/bin/dpkg-query -S /usr/bin/dot-agent-deck",
                 ok("agent-deck: /usr/bin/dot-agent-deck\n"),
             );
-        let OtherCopy::Found(found) = other_copy(&host, &running_cli(Platform::LinuxAmd64), None)
-        else {
+        let OtherCopy::Found(found) = find_desktop(&host, Some(Platform::LinuxAmd64)) else {
             panic!("the .deb should be found");
         };
         assert_eq!(found.method, InstallMethod::DesktopDeb);
@@ -346,14 +345,14 @@ mod tests {
                 ok("un "),
             );
         assert_eq!(
-            other_copy(&host, &running_cli(Platform::LinuxAmd64), None),
+            find_desktop(&host, Some(Platform::LinuxAmd64)),
             OtherCopy::NotFound
         );
     }
 
     #[test]
     fn discover_008_dmg_app_finds_homebrew_cli_and_plans_brew() {
-        let keg = "/opt/homebrew/Cellar/dot-agent-deck/0.45.0/bin/dot-agent-deck";
+        let keg = "/opt/homebrew/Cellar/agent-worker-deck/0.45.0/bin/dot-agent-deck";
         let host = FakeHost::new()
             .link("/opt/homebrew/bin/dot-agent-deck", keg)
             .deck(keg, "0.45.0")
@@ -487,5 +486,22 @@ mod tests {
             [CopyKind::Desktop, CopyKind::Cli]
         );
         assert_eq!(kinds(app_first(&cli, None)), [CopyKind::Cli]);
+    }
+
+    /// Scenario: issue #24. A desktop app is installed where the CLI would
+    /// look for it, and the CLI is asked for the other copy. It offers none,
+    /// because this repository publishes no desktop app.
+    #[test]
+    fn discover_013_the_cli_offers_no_desktop_app() {
+        let host = FakeHost::new()
+            .deck(
+                "/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck",
+                "0.45.0",
+            )
+            .home("/Users/u");
+        assert_eq!(
+            other_copy(&host, &running_cli(Platform::MacosArm64), None),
+            OtherCopy::NotOffered
+        );
     }
 }

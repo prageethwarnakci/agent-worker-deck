@@ -2334,7 +2334,7 @@ fn docs_screenshot_remote_add_cli() {
     // The host already has this build at ~/.local/bin, so `--no-install`
     // checks it instead of downloading a release; the download prints
     // nothing of its own, so the output is the same either way.
-    let installed = remote_home.join(".local/bin/dot-agent-deck");
+    let installed = remote_home.join(".local/bin/agent-worker-deck");
     if std::fs::hard_link(common::contained_deck_binary(), &installed).is_err() {
         std::fs::copy(common::contained_deck_binary(), &installed)
             .expect("install the deck on the scene's host");

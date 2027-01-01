@@ -852,6 +852,11 @@ fn run_upgrade(
                     RestartRefusalReason::InProgress => {
                         not_restarted(NotRestartedReason::AnotherRestartInProgress)
                     }
+                    RestartRefusalReason::VersionMismatch
+                        if message.contains(UPSTREAM_NAMED_TARGET) =>
+                    {
+                        restarting_failed(upstream_named_target_remedy(deck, &installed.binary))
+                    }
                     _ => restarting_failed(message),
                 };
             }
@@ -1063,6 +1068,22 @@ fn old_daemon_answers(daemon: &dyn DaemonPort, from: &OldDaemon) -> bool {
         Ok(Some(hello)) => from.instance.is_some() && hello.instance_id == from.instance,
         Ok(None) | Err(_) => false,
     }
+}
+
+/// What a [`RestartRefusalReason::VersionMismatch`] message holds when the
+/// daemon checked a file called `dot-agent-deck`: an earlier `remote add` or
+/// the original project's install started it, and the upgrade writes
+/// `agent-worker-deck` instead (issue #24).
+const UPSTREAM_NAMED_TARGET: &str = "/dot-agent-deck reports ";
+
+/// The next step for [`UPSTREAM_NAMED_TARGET`]. A login service starts the old
+/// file again whatever is asked of it, and `daemon install` leaves it alone,
+/// so its file has to go first. The advice is fixed text: the daemon's message
+/// is read to recognise the case and is left out of what is shown.
+fn upstream_named_target_remedy(deck: &str, binary: &str) -> String {
+    format!(
+        "The daemon on that machine was started from a file called `dot-agent-deck`, which this upgrade does not replace: it installed {binary}. To switch, connect with `agent-worker-deck connect {deck}` and accept its restart prompt. If the daemon runs as a login service, instead run `{binary} daemon stop` on that machine once no agents need it, delete the service file (`~/.config/systemd/user/dot-agent-deck.service`, or on macOS `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`), and run `{binary} daemon install`."
+    )
 }
 
 /// The remedy for a daemon too old to be asked to restart.
@@ -1772,8 +1793,8 @@ mod tests {
                     version: version.into(),
                     method,
                     binary: match method {
-                        InstallMethod::Homebrew => "/opt/homebrew/bin/dot-agent-deck".into(),
-                        _ => "~/.local/bin/dot-agent-deck".into(),
+                        InstallMethod::Homebrew => "/opt/homebrew/bin/agent-worker-deck".into(),
+                        _ => "~/.local/bin/agent-worker-deck".into(),
                     },
                 }),
                 calls: RefCell::new(Vec::new()),
@@ -1791,7 +1812,7 @@ mod tests {
                 result: Err(InstallError {
                     reason: reason.into(),
                     installed_version: Some(version.into()),
-                    installed_binary: Some("/opt/homebrew/bin/dot-agent-deck".into()),
+                    installed_binary: Some("/opt/homebrew/bin/agent-worker-deck".into()),
                 }),
                 calls: RefCell::new(Vec::new()),
             }
@@ -2046,7 +2067,7 @@ mod tests {
                 reason: reason.into(),
                 installed_version: Some("0.2.0".into()),
                 old_daemon_gone: false,
-                installed_binary: Some("/opt/homebrew/bin/dot-agent-deck".into()),
+                installed_binary: Some("/opt/homebrew/bin/agent-worker-deck".into()),
             }
         );
         assert_eq!(stages, [UpgradeStage::Installing]);
@@ -2076,7 +2097,7 @@ mod tests {
         // opening its sentence, not as nothing having changed.
         let unverified = UpgradeOutcome::Failed {
             stage: UpgradeStage::Installing,
-            reason: "~/.local/bin/dot-agent-deck on the remote was replaced, but the new binary did not pass its version check".into(),
+            reason: "~/.local/bin/agent-worker-deck on the remote was replaced, but the new binary did not pass its version check".into(),
             installed_version: Some(crate::remote::UNVERIFIED_BUILD.into()),
             old_daemon_gone: false,
             installed_binary: None,
@@ -2417,8 +2438,46 @@ mod tests {
                     reason: format!("refused: {reason:?}"),
                     installed_version: Some("0.2.0".into()),
                     old_daemon_gone: false,
-                    installed_binary: Some("~/.local/bin/dot-agent-deck".into()),
+                    installed_binary: Some("~/.local/bin/agent-worker-deck".into()),
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn a_daemon_started_from_the_original_file_name_is_told_how_to_switch() {
+        let message = "the installed build at /home/u/.local/bin/dot-agent-deck reports 0.1.0, not the expected 0.2.0";
+        // Longer than the display limit, with lines and unseen characters.
+        let padded = format!("{message}\nanother line{}", "\u{200b}".repeat(2000));
+        for message in [message.to_string(), padded] {
+            let port = FakePort::new(
+                vec![Ok(Some(hello("0.1.0", "old")))],
+                vec![Ok(GatedQuery::Answered(RestartDaemonReply::Refused {
+                    reason: RestartRefusalReason::VersionMismatch,
+                    message,
+                }))],
+            );
+            let (outcome, _) = run(
+                &FakeInstaller::ok("0.2.0", InstallMethod::LocalBin),
+                &port,
+                &NoDecider,
+                &remote_plan(),
+            );
+            let advice = upstream_named_target_remedy("box", "~/.local/bin/agent-worker-deck");
+            for step in [
+                "it installed ~/.local/bin/agent-worker-deck.",
+                "`agent-worker-deck connect box`",
+                "`~/.local/bin/agent-worker-deck daemon stop`",
+                "delete the service file",
+                "`~/.local/bin/agent-worker-deck daemon install`",
+            ] {
+                assert!(advice.contains(step), "{step}: {advice}");
+            }
+            assert_eq!(
+                outcome.summary("box"),
+                format!(
+                    "Upgrade of 'box' failed while restarting the daemon: {advice}\n0.2.0 is installed; the daemon that was running keeps running."
+                )
             );
         }
     }
@@ -2755,7 +2814,7 @@ mod tests {
     fn an_installed_build_too_old_to_probe_leaves_the_daemon_running() {
         let port = FakePort::new(
             vec![Err(PortError::InstalledBuildTooOld(
-                "the installed build at ~/.local/bin/dot-agent-deck is too old".into(),
+                "the installed build at ~/.local/bin/agent-worker-deck is too old".into(),
             ))],
             vec![],
         );
@@ -2866,20 +2925,20 @@ mod tests {
             binary: binary.into(),
         };
         for unsafe_binary in [
-            "/opt/homebrew/bin/dot-agent-deck; rm -rf ~",
-            "/opt/home brew/bin/dot-agent-deck",
+            "/opt/homebrew/bin/agent-worker-deck; rm -rf ~",
+            "/opt/home brew/bin/agent-worker-deck",
             "/opt/homebrew/bin/$(id)",
             "dot-agent-deck",
         ] {
             DaemonPort::installed(&port, &build(unsafe_binary));
             assert_eq!(
                 port.binary(),
-                "~/.local/bin/dot-agent-deck",
+                "~/.local/bin/agent-worker-deck",
                 "{unsafe_binary}"
             );
         }
-        DaemonPort::installed(&port, &build("/opt/homebrew/bin/dot-agent-deck"));
-        assert_eq!(port.binary(), "/opt/homebrew/bin/dot-agent-deck");
+        DaemonPort::installed(&port, &build("/opt/homebrew/bin/agent-worker-deck"));
+        assert_eq!(port.binary(), "/opt/homebrew/bin/agent-worker-deck");
     }
 
     /// The same case through the real ssh port: the remote binary exits with

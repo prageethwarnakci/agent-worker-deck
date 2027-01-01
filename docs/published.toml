@@ -20,7 +20,7 @@ description = "Install DOT Deck, launch it, start one AI coding agent and check 
 [[page]]
 slug = "installation"
 title = "Installation"
-description = "Choose a DOT Deck client (the desktop app, the terminal UI or both), then install, verify and uninstall it: the desktop app (.dmg, .deb), the dot-agent-deck binary (Homebrew, release download, Nix or source), how the desktop app gets a daemon, the platforms, and daemon status, stop and restart for the local daemon."
+description = "Choose a DOT Deck client (the desktop app, the terminal UI or both), then install, verify and uninstall it: the desktop app (.dmg, .deb), the dot-agent-deck binary (release download, Nix or source), how the desktop app gets a daemon, the platforms, and daemon status, stop and restart for the local daemon."
 
 [[page]]
 slug = "agent-hooks"

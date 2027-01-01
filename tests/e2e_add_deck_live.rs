@@ -1021,7 +1021,7 @@ fn remote_setup_003_live_haiku_adds_a_deck_on_a_real_ssh_host() {
         "remote add must install through its download step and set up hooks on the host:\n{commands}"
     );
     assert!(
-        host.home.join(".local/bin/dot-agent-deck").is_file(),
+        host.home.join(".local/bin/agent-worker-deck").is_file(),
         "the deck must be installed in the host's ~/.local/bin"
     );
     // Not through a Homebrew install on the machine running the test: the

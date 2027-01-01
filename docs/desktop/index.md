@@ -4,7 +4,7 @@ The desktop app of DOT Deck (`dot-agent-deck`) is a graphical client of the same
 
 The daemon owns every agent, whichever client started it: an agent started in the desktop app appears in the TUI, and the reverse. Quitting the app leaves your agents running, as detaching the TUI does.
 
-The desktop app is released with the CLI, at the same version, for macOS on Apple Silicon (`.dmg`) and Linux amd64 (`.deb`) only; its downloads are named `dot-agent-deck-desktop-<platform>.<ext>`. [Installation → Desktop app](../installation.md#desktop-app) says how to install it.
+The desktop app runs on macOS on Apple Silicon and Linux amd64 only. No release of this repository carries it ([Installation → Desktop app](../installation.md#desktop-app)).
 
 ## Before you start: a daemon
 
@@ -67,7 +67,7 @@ A copy the app cannot upgrade (an app in a folder you cannot write, a CLI from N
 | The app, `.dmg` you cannot replace | `Download <link>, open it, and drag Agent Deck.app into <folder>, replacing the old one.` | Do that, then reopen the app. |
 | The app, `.deb` | Your system's password prompt, then `Installed v<new>.` and **Relaunch** | Press **Relaunch**. |
 | The app, `.deb`, password prompt dismissed or failed | `It was downloaded and checked, but not installed. Install it with:` and a `sudo apt install …` command | Run the command, then reopen the app. |
-| The CLI, Homebrew | `` `brew upgrade dot-agent-deck` finished; it now reports v<new>. `` | Nothing. |
+| The CLI, Homebrew | `` `brew upgrade agent-worker-deck` finished; it now reports v<new>. `` | Nothing. |
 | The CLI, Homebrew before the tap has the release | `` … Homebrew's tap does not carry v<new> yet, even after `brew update`. … `` and a command to run | Run the command a little later, or press **Upgrade** again. |
 | The CLI, downloaded binary | `Upgraded <path> to v<new>.`, or after a password prompt `Installed v<new>.` | Nothing. |
 

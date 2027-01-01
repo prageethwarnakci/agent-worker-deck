@@ -87,16 +87,16 @@ A value the app refuses (a character ssh would misread, a key path that is not a
 | `ssh reached <daemon> and the login was refused.` | Check **User** and **Key file**, and that a key with a passphrase is loaded in your ssh agent. |
 | `ssh could not reach <daemon>.` | Check **Host**, **Port**, **Jump host** and your network. |
 | `The ssh tunnel to <daemon> could not be established.` | Read the detail. `dot-agent-deck remote doctor <name>` diagnoses the ssh setup of a host registered with the CLI. |
-| `<daemon> has no daemon socket path yet, and this test could not discover one.` | Check that `dot-agent-deck` is installed on the host (in `~/.local/bin`, on its `PATH` or in a Homebrew `bin`) and a daemon runs there, or fill in **Daemon socket** yourself. |
+| `<daemon> has no daemon socket path yet, and this test could not discover one.` | Check that `agent-worker-deck` is installed on the host (in `~/.local/bin`, on its `PATH` or in a Homebrew `bin`) and a daemon runs there, or fill in **Daemon socket** yourself. |
 | `No ssh program was found on this machine, so no remote daemon can be reached.` | Install an OpenSSH client. |
 
 ## What a remote daemon must already have
 
-1. **DOT Deck installed on the host.** From a machine with the CLI, `dot-agent-deck remote add <name> <user@host>` installs `dot-agent-deck` into `~/.local/bin` on the host, sets up the agent hooks, and registers the host in `remotes.toml`. [Remote Environment Requirements](../remote-requirements.md) and [Remote Recipes](../remote-recipes.md) cover what the host needs. For the app to start the daemon there, the host's login shell must be a POSIX shell such as `bash` or `zsh`.
+1. **DOT Deck installed on the host.** From a machine with the CLI, `dot-agent-deck remote add <name> <user@host>` installs the deck as `~/.local/bin/agent-worker-deck` on the host, sets up the agent hooks, and registers the host in `remotes.toml`. [Remote Environment Requirements](../remote-requirements.md) and [Remote Recipes](../remote-recipes.md) cover what the host needs. For the app to start the daemon there, the host's login shell must be a POSIX shell such as `bash` or `zsh`.
 2. **A daemon running on it, when you want one to stay up.** A daemon exits about 30 seconds after its last client disconnects when it has no agents and no enabled schedules; the app's connection counts as a client. [Start daemon](#start-a-daemon-from-the-app) starts one whenever you need it. To keep one up, keep agents running on it, or turn the idle shutdown off on the host:
 
    ```bash
-   DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 nohup ~/.local/bin/dot-agent-deck daemon serve >/dev/null 2>&1 &
+   DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0 nohup ~/.local/bin/agent-worker-deck daemon serve >/dev/null 2>&1 &
    ```
 
    To have it come back after a logout, a crash or a reboot, run `dot-agent-deck daemon install` on that machine ([Run the Daemon as a Service](../daemon-service.md)).
@@ -124,7 +124,7 @@ The section shows why, and **Technical details** under it holds the underlying e
 | `The app cannot reach <host> over ssh. Check that the host is up and reachable from this machine.` | Check the host is up and that `ssh <user>@<host>` works from this computer. |
 | `ssh could not log in to <host>. …` | Check the key in this daemon's settings or your `~/.ssh/config`; `ssh -o BatchMode=yes <user>@<host> true` must work without a prompt. |
 | `The ssh host key of <host> is not trusted yet. …` | Run the command the message names once in a terminal, check the key and accept it, then try again. |
-| `dot-agent-deck is not installed on <host>. …` | Install it there with Homebrew (`brew install vfarcic/tap/dot-agent-deck`) or with `dot-agent-deck remote add <name> <user@host>` from a terminal, then press **Start daemon** again. |
+| `dot-agent-deck is not installed on <host>. …` | Install it there with `agent-worker-deck remote add <name> <user@host>` from a terminal, then press **Start daemon** again. |
 | `The dot-agent-deck on <host> is too old to report whether its daemon is running. …` | Upgrade it with `dot-agent-deck remote upgrade <name>`. |
 | `The app could not read this deck's entry in the deck list (remotes.toml), so it does not know which dot-agent-deck to run on <host>.` | Check that `dot-agent-deck remote list` still lists it and its `remotes.toml` entry is valid. |
 | `The daemon was started on <host> but did not answer at <socket> within 25s. …` | Check that **Daemon socket** is where its daemon listens; clearing it and pressing **Test connection** finds the path. |
@@ -210,7 +210,7 @@ Three things on this machine can fall behind: the desktop app, the `dot-agent-de
 
 Upgrade a CLI that is behind rather than leaving it: a TUI started from it restarts the daemon onto its older version, and agent hooks may run its older copy.
 
-**In the TUI**, the CLI and the local daemon are the same binary. Its upgrade dialog (`u`) offers the CLI, after the desktop app when that is behind too; the next start of the TUI restarts a daemon running another version, asking first when agents run ([Upgrading → Upgrade from the TUI](../upgrading.md#upgrade-from-the-tui)).
+**In the TUI**, the CLI and the local daemon are the same binary. Its upgrade dialog (`u`) offers the CLI; the next start of the TUI restarts a daemon running another version, asking first when agents run ([Upgrading → Upgrade from the TUI](../upgrading.md#upgrade-from-the-tui)).
 
 ### Restarting the daemon onto the app's version
 

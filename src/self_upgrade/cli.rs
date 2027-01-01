@@ -855,14 +855,14 @@ mod tests {
         assert!(printed.contains(&format!("  {command}\n")), "{printed}");
 
         let error = UpgradeError::CommandFailed {
-            command: "brew upgrade dot-agent-deck".into(),
+            command: "brew upgrade agent-worker-deck".into(),
             detail: "\u{1b}]0;owned\u{7}Error".into(),
         };
         let mut out = Vec::new();
         say(&mut out, &error.to_string());
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "`brew upgrade dot-agent-deck` failed: ]0;ownedError\n"
+            "`brew upgrade agent-worker-deck` failed: ]0;ownedError\n"
         );
     }
 
@@ -1068,7 +1068,7 @@ mod tests {
         assert_eq!(printed.matches("yes (--yes)").count(), 1, "{printed}");
         let ran = host.ran();
         assert!(
-            ran.contains(&"/opt/homebrew/bin/brew upgrade dot-agent-deck".to_string()),
+            ran.contains(&"/opt/homebrew/bin/brew upgrade agent-worker-deck".to_string()),
             "{ran:?}"
         );
         assert!(

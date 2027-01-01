@@ -11,15 +11,14 @@ Each figure carries the run's `deck.run.id`, so in the backend it sits next to t
   ```bash
   ASSET=dot-agent-deck-collector-linux-amd64   # or dot-agent-deck-collector-linux-arm64
   curl -fsSL -o ~/.local/bin/dot-agent-deck-collector \
-    "https://github.com/vfarcic/dot-agent-deck/releases/latest/download/$ASSET"
+    "https://github.com/prageethwarnakci/agent-worker-deck/releases/latest/download/$ASSET"
   chmod +x ~/.local/bin/dot-agent-deck-collector
   ```
 
-- **Homebrew** on Linux: `brew install dot-agent-deck` (or `dot-agent-deck-beta`) installs it next to `dot-agent-deck`; if yours has none, `brew upgrade` adds it. On macOS the formula installs only the deck.
 - **Nix.** The package installs it next to `dot-agent-deck`.
 - **Build from source.** `cargo build --release --locked` builds `target/release/dot-agent-deck-collector`; copy it onto your `PATH`.
 
-**Upgrading.** Upgrading the deck from the desktop app, the TUI or `dot-agent-deck upgrade` also upgrades a collector in the same directory as that `dot-agent-deck`. The systemd service below is restarted; a collector you started yourself keeps the old version until you restart it. In a directory you cannot write, the upgrade shows the `sudo` command that installs it. A collector older than a CLI that is already up to date is offered on its own, so a collector upgrade that failed can be run again. Homebrew and Nix upgrade it with the package; a collector anywhere else is left alone and named in the result. [The resource collector after an upgrade](upgrading.md#the-resource-collector-after-an-upgrade) lists what the result can say.
+**Upgrading.** Upgrading the deck from the desktop app, the TUI or `dot-agent-deck upgrade` also upgrades a collector in the same directory as that `dot-agent-deck`. The systemd service below is restarted; a collector you started yourself keeps the old version until you restart it. In a directory you cannot write, the upgrade shows the `sudo` command that installs it. A collector older than a CLI that is already up to date is offered on its own, so a collector upgrade that failed can be run again. Nix upgrades it with the package; a collector anywhere else is left alone and named in the result. [The resource collector after an upgrade](upgrading.md#the-resource-collector-after-an-upgrade) lists what the result can say.
 
 ## Run the collector
 
@@ -38,7 +37,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://api.honeycomb.io
 OTEL_EXPORTER_OTLP_HEADERS=x-honeycomb-team=<your API key>
 ```
 
-then create `~/.config/systemd/user/dot-agent-deck-collector.service` (for Homebrew or Nix, set `ExecStart` to what `command -v dot-agent-deck-collector` prints):
+then create `~/.config/systemd/user/dot-agent-deck-collector.service` (for Nix, set `ExecStart` to what `command -v dot-agent-deck-collector` prints):
 
 ```ini
 [Unit]

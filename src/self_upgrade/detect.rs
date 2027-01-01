@@ -111,7 +111,9 @@ pub enum CopyKind {
     Desktop,
 }
 
-/// The two Homebrew formulas the tap publishes (`docs/installation.md`).
+/// The two Homebrew formulas this build upgrades. This repository has no tap
+/// yet, so none is published (issue #24), and upstream's formulas are
+/// deliberately other names ([`UPSTREAM_FORMULAS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomebrewFormula {
     Stable,
@@ -121,8 +123,8 @@ pub enum HomebrewFormula {
 impl HomebrewFormula {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Stable => "dot-agent-deck",
-            Self::Beta => "dot-agent-deck-beta",
+            Self::Stable => "agent-worker-deck",
+            Self::Beta => "agent-worker-deck-beta",
         }
     }
 
@@ -132,6 +134,10 @@ impl HomebrewFormula {
             .find(|formula| formula.name() == name)
     }
 }
+
+/// Upstream's Homebrew formulas. A copy in one of their kegs is upstream's, so
+/// it is neither upgraded with `brew` nor written over (issue #24).
+const UPSTREAM_FORMULAS: [&str; 2] = ["dot-agent-deck", "dot-agent-deck-beta"];
 
 /// Why a copy counts as built from source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +240,11 @@ pub fn detect(inputs: &DetectInputs) -> InstallMethod {
     {
         return InstallMethod::Homebrew { formula, prefix };
     }
+    if let Some(formula) = upstream_keg(exe) {
+        return InstallMethod::SystemPackage {
+            package: formula.to_string(),
+        };
+    }
     if inputs.platform.is_some_and(Platform::is_windows)
         && let Some((manifest, global)) =
             scoop::install_of(exe, &inputs.scoop_roots, inputs.scoop_receipt)
@@ -282,6 +293,19 @@ fn homebrew_keg(exe: &Path) -> Option<(PathBuf, HomebrewFormula)> {
         let formula = exe.strip_prefix(dir).ok()?.components().next()?;
         let formula = HomebrewFormula::from_name(formula.as_os_str().to_str()?)?;
         Some((dir.parent()?.to_path_buf(), formula))
+    })
+}
+
+/// The upstream formula whose keg `exe` sits in, if any.
+fn upstream_keg(exe: &Path) -> Option<&'static str> {
+    exe.ancestors().skip(1).find_map(|dir| {
+        if dir.file_name() != Some(OsStr::new("Cellar")) {
+            return None;
+        }
+        let formula = exe.strip_prefix(dir).ok()?.components().next()?;
+        UPSTREAM_FORMULAS
+            .into_iter()
+            .find(|upstream| formula.as_os_str() == *upstream)
     })
 }
 
@@ -638,7 +662,7 @@ mod tests {
     #[test]
     fn detect_001_homebrew_stable_formula() {
         for prefix in ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"] {
-            let exe = format!("{prefix}/Cellar/dot-agent-deck/0.46.0/bin/dot-agent-deck");
+            let exe = format!("{prefix}/Cellar/agent-worker-deck/0.46.0/bin/dot-agent-deck");
             assert_eq!(
                 detect(&inputs(&exe)),
                 InstallMethod::Homebrew {
@@ -652,7 +676,7 @@ mod tests {
     #[test]
     fn detect_002_homebrew_beta_formula() {
         let mut input =
-            inputs("/opt/homebrew/Cellar/dot-agent-deck-beta/0.47.0-rc.1/bin/dot-agent-deck");
+            inputs("/opt/homebrew/Cellar/agent-worker-deck-beta/0.47.0-rc.1/bin/dot-agent-deck");
         input.platform = Some(Platform::MacosArm64);
         assert_eq!(
             detect(&input),
@@ -665,7 +689,7 @@ mod tests {
 
     #[test]
     fn detect_003_homebrew_custom_prefix_only_when_brew_reports_it() {
-        let exe = "/srv/brew/Cellar/dot-agent-deck/0.46.0/bin/dot-agent-deck";
+        let exe = "/srv/brew/Cellar/agent-worker-deck/0.46.0/bin/dot-agent-deck";
         let mut input = inputs(exe);
         assert_eq!(
             detect(&input),
@@ -863,7 +887,7 @@ mod tests {
     fn inspect_004_the_formulas_own_brew_is_used_only_when_it_exists() {
         // Two Homebrew prefixes: the `brew` on PATH is /opt/homebrew's, the
         // keg is in /home/linuxbrew/.linuxbrew.
-        let keg = "/home/linuxbrew/.linuxbrew/Cellar/dot-agent-deck/0.46.0/bin/dot-agent-deck";
+        let keg = "/home/linuxbrew/.linuxbrew/Cellar/agent-worker-deck/0.46.0/bin/dot-agent-deck";
         let machine = || {
             FakeHost::new()
                 .on_path("/opt/homebrew/bin")
@@ -1168,5 +1192,21 @@ mod tests {
         ));
         input.platform = Some(Platform::WindowsArm64);
         assert!(matches!(detect(&input), InstallMethod::Scoop { .. }));
+    }
+
+    /// Scenario: issue #24. A copy sits in the keg of upstream's Homebrew
+    /// formula. It is reported as another package's file, so no `brew` command
+    /// is run or offered for it and it is not written over.
+    #[test]
+    fn detect_030_upstreams_homebrew_keg_is_left_alone() {
+        for formula in ["dot-agent-deck", "dot-agent-deck-beta"] {
+            let exe = format!("/opt/homebrew/Cellar/{formula}/0.46.0/bin/dot-agent-deck");
+            assert_eq!(
+                detect(&inputs(&exe)),
+                InstallMethod::SystemPackage {
+                    package: formula.to_string()
+                }
+            );
+        }
     }
 }

@@ -490,8 +490,8 @@ fn remote_connect_004_partial_upgrade_connects_to_the_upgraded_homebrew_binary()
     let remote = Remote::new();
     let root = remote.dir.path();
     let prefix = root.join("brew-prefix");
-    let keg = prefix.join("Cellar/dot-agent-deck/current/bin/dot-agent-deck");
-    let linked = prefix.join("bin/dot-agent-deck");
+    let keg = prefix.join("Cellar/agent-worker-deck/current/bin/agent-worker-deck");
+    let linked = prefix.join("bin/agent-worker-deck");
     fs::create_dir_all(keg.parent().unwrap()).unwrap();
     fs::create_dir_all(linked.parent().unwrap()).unwrap();
     // Homebrew starts on the same old build as the legacy copy.
@@ -514,7 +514,7 @@ fn remote_connect_004_partial_upgrade_connects_to_the_upgraded_homebrew_binary()
     let staged = root.join("brew-upgraded");
     script(&staged, &upgraded);
     let brew = format!(
-        "#!/bin/sh\ncase \"$1\" in\n--prefix) if [ \"$2\" = dot-agent-deck ]; then echo {keg_dir}; elif [ -z \"$2\" ]; then echo {prefix}; else exit 1; fi ;;\nlist) [ \"$2\" = --formula ] && [ \"$3\" = dot-agent-deck ] ;;\nupgrade) cp {staged} {keg}.new && mv {keg}.new {keg} ;;\n*) exit 1 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n--prefix) if [ \"$2\" = agent-worker-deck ]; then echo {keg_dir}; elif [ -z \"$2\" ]; then echo {prefix}; else exit 1; fi ;;\nlist) [ \"$2\" = --formula ] && [ \"$3\" = agent-worker-deck ] ;;\nupgrade) cp {staged} {keg}.new && mv {keg}.new {keg} ;;\n*) exit 1 ;;\nesac\n",
         keg_dir = quoted(keg.parent().unwrap().parent().unwrap()),
         prefix = quoted(&prefix),
         staged = quoted(&staged),

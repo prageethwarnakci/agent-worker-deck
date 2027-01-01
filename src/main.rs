@@ -982,7 +982,7 @@ enum RemoteCmd {
         command: Option<String>,
     },
     /// Install a new build on a remote and restart its daemon onto it. On a
-    /// host whose deck Homebrew installed, runs `brew upgrade dot-agent-deck`
+    /// host whose deck Homebrew installed, runs `brew upgrade agent-worker-deck`
     /// there instead of downloading a copy. An idle daemon restarts without a
     /// question; when agents or orchestration roles would stop, it asks first
     /// on a terminal and, with no terminal to ask on, installs and keeps the

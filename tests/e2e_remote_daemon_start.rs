@@ -46,7 +46,7 @@ impl Sandbox {
     }
 
     fn installed(&self) -> PathBuf {
-        self.root.join("remote-home/.local/bin/dot-agent-deck")
+        self.root.join("remote-home/.local/bin/agent-worker-deck")
     }
 
     fn deck(&self) -> RemoteDeck<SystemSshExecutor> {
@@ -391,7 +391,7 @@ fn remote_start_004_homebrew_only_host_is_found_started_and_recorded() {
         |sandbox| {
             // Move the install from ~/.local/bin to a Homebrew prefix, and put
             // a `brew` that owns it on the remote shell's PATH.
-            let brewed = sandbox.brew_prefix().join("bin/dot-agent-deck");
+            let brewed = sandbox.brew_prefix().join("bin/agent-worker-deck");
             fs::create_dir_all(brewed.parent().unwrap()).unwrap();
             fs::rename(sandbox.installed(), &brewed).unwrap();
             fs::create_dir_all(sandbox.brew_bin()).unwrap();
@@ -399,7 +399,7 @@ fn remote_start_004_homebrew_only_host_is_found_started_and_recorded() {
             script(
                 &sandbox.brew_bin().join("brew"),
                 &format!(
-                    "#!/bin/sh\ncase \"$*\" in\n'--prefix'|'--prefix dot-agent-deck') echo {prefix} ;;\n'list --formula dot-agent-deck') exit 0 ;;\n*) exit 1 ;;\nesac\n"
+                    "#!/bin/sh\ncase \"$*\" in\n'--prefix'|'--prefix agent-worker-deck') echo {prefix} ;;\n'list --formula agent-worker-deck') exit 0 ;;\n*) exit 1 ;;\nesac\n"
                 ),
             );
             let remotes = sandbox.root.join("client-home/remotes.toml");
@@ -428,7 +428,7 @@ fn remote_start_004_homebrew_only_host_is_found_started_and_recorded() {
             sandbox.assert_one_daemon();
             let ssh_log = fs::read_to_string(sandbox.root.join("ssh.log")).unwrap();
             assert!(
-                !ssh_log.contains(".local/bin/dot-agent-deck daemon serve"),
+                !ssh_log.contains(".local/bin/agent-worker-deck daemon serve"),
                 "the start must run the Homebrew binary:\n{ssh_log}"
             );
         },

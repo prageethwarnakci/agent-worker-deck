@@ -150,8 +150,8 @@ pub struct UpgradePlan {
     /// Whether build provenance will be checked, as the plan said.
     pub provenance: ProvenanceCheck,
     /// A newer stable release, without a leading `v`, that this copy's
-    /// formula cannot reach: set only for a copy on the `dot-agent-deck-beta`
-    /// formula or Scoop manifest ([`on_beta_package`]), when a stable release is newer than both the copy and the
+    /// formula cannot reach: set only for a copy on the `agent-worker-deck-beta`
+    /// formula or `dot-agent-deck-beta` Scoop manifest ([`on_beta_package`]), when a stable release is newer than both the copy and the
     /// prerelease it is offered. The plan says how to switch formulas
     /// ([`BETA_TO_STABLE_COMMAND`]).
     pub stable_switch: Option<String>,
@@ -160,8 +160,8 @@ pub struct UpgradePlan {
 /// The releases a client found, which every copy on the machine is planned
 /// against, each on its own channel ([`plan`]).
 ///
-/// The `dot-agent-deck-beta` Homebrew formula only ever receives prereleases
-/// (`release.yml`'s "Detect channel"), so `brew upgrade dot-agent-deck-beta`
+/// The `agent-worker-deck-beta` Homebrew formula only ever receives prereleases
+/// (`release.yml`'s "Detect channel"), so `brew upgrade agent-worker-deck-beta`
 /// cannot reach a stable release: a copy on it is offered [`Self::prerelease`]
 /// in place and told about a newer stable release separately. A copy on the
 /// stable channel is offered [`Self::stable`], and a prerelease copy the
@@ -202,8 +202,8 @@ fn is_prerelease(version: &str) -> bool {
         == crate::version::ReleaseChannel::Prerelease
 }
 
-/// Whether `installation` was installed from the `dot-agent-deck-beta`
-/// Homebrew formula or Scoop manifest, which carry prereleases only.
+/// Whether `installation` was installed from the `agent-worker-deck-beta`
+/// Homebrew formula or the `dot-agent-deck-beta` Scoop manifest, which carry prereleases only.
 pub fn on_beta_package(installation: &Installation) -> bool {
     matches!(
         installation.method,
@@ -217,11 +217,11 @@ pub fn on_beta_package(installation: &Installation) -> bool {
     )
 }
 
-/// What moves a copy from the `dot-agent-deck-beta` formula to the stable one.
+/// What moves a copy from the `agent-worker-deck-beta` formula to the stable one.
 /// The two formulas conflict (`docs/installation.md`), so the beta one is
 /// uninstalled first.
 pub const BETA_TO_STABLE_COMMAND: &str =
-    "brew uninstall dot-agent-deck-beta && brew install vfarcic/tap/dot-agent-deck";
+    "brew uninstall agent-worker-deck-beta && brew install agent-worker-deck";
 
 /// What stops the daemon on this machine, and its agents with it.
 const STOP_DAEMON_COMMAND: &str = "dot-agent-deck daemon stop";
@@ -298,7 +298,8 @@ impl Releases {
 /// is offered the newest stable release, never a prerelease its install
 /// cannot deliver (the stable Homebrew formula receives none). A copy whose
 /// own version is a prerelease is offered the highest release known. A copy
-/// on the `dot-agent-deck-beta` formula or Scoop manifest is offered its
+/// on the `agent-worker-deck-beta` formula or `dot-agent-deck-beta` Scoop
+/// manifest is offered its
 /// package manager's upgrade only for the newest prerelease newer than it; a stable release newer than both is
 /// noticed with the command that switches formulas, and when no newer
 /// prerelease exists that notice is the whole plan.
@@ -1099,7 +1100,7 @@ mod tests {
     #[test]
     fn plan_002_homebrew_without_brew_shows_the_command() {
         let found = cli(
-            "/opt/homebrew/Cellar/dot-agent-deck/0.45.0/bin/dot-agent-deck",
+            "/opt/homebrew/Cellar/agent-worker-deck/0.45.0/bin/dot-agent-deck",
             InstallMethod::Homebrew {
                 formula: HomebrewFormula::Stable,
                 prefix: PathBuf::from("/opt/homebrew"),
@@ -1109,7 +1110,7 @@ mod tests {
         assert_eq!(
             plan.action,
             PlanAction::ShowCommand {
-                command: "brew upgrade dot-agent-deck".into()
+                command: "brew upgrade agent-worker-deck".into()
             }
         );
         assert!(!plan.is_actionable());
@@ -1972,12 +1973,12 @@ mod tests {
 
     const BREW: &str = "/home/linuxbrew/.linuxbrew/bin/brew";
 
-    /// A copy on the `dot-agent-deck-beta` formula at `version`, with `brew`
+    /// A copy on the `agent-worker-deck-beta` formula at `version`, with `brew`
     /// found or not.
     fn brew_beta(version: &str, brew: bool) -> Installation {
         let mut found = cli(
             &format!(
-                "/home/linuxbrew/.linuxbrew/Cellar/dot-agent-deck-beta/{version}/bin/dot-agent-deck"
+                "/home/linuxbrew/.linuxbrew/Cellar/agent-worker-deck-beta/{version}/bin/dot-agent-deck"
             ),
             InstallMethod::Homebrew {
                 formula: HomebrewFormula::Beta,
@@ -2030,15 +2031,18 @@ mod tests {
                 );
                 let text = plan.text();
                 assert!(
-                    text.contains("`dot-agent-deck-beta` formula")
+                    text.contains("`agent-worker-deck-beta` formula")
                         && text.contains("does not carry stable releases"),
                     "{text}"
                 );
-                assert!(!text.contains("brew upgrade dot-agent-deck-beta"), "{text}");
+                assert!(
+                    !text.contains("brew upgrade agent-worker-deck-beta"),
+                    "{text}"
+                );
                 assert_eq!(
                     commands(&plan),
                     vec![
-                        "brew uninstall dot-agent-deck-beta && brew install vfarcic/tap/dot-agent-deck"
+                        "brew uninstall agent-worker-deck-beta && brew install agent-worker-deck"
                             .to_string()
                     ]
                 );
@@ -2078,7 +2082,10 @@ mod tests {
                 Some("Upgrade dot-agent-deck CLI to v0.47.0-beta.3?")
             );
             let text = plan.text();
-            assert!(text.contains("brew upgrade dot-agent-deck-beta"), "{text}");
+            assert!(
+                text.contains("brew upgrade agent-worker-deck-beta"),
+                "{text}"
+            );
             assert!(!text.contains("stable formula"), "{text}");
             assert!(commands(&plan).is_empty(), "{text}");
         }
@@ -2113,7 +2120,10 @@ mod tests {
             Some("Upgrade dot-agent-deck CLI to v0.47.0-beta.3?")
         );
         let text = plan.text();
-        assert!(text.contains("brew upgrade dot-agent-deck-beta"), "{text}");
+        assert!(
+            text.contains("brew upgrade agent-worker-deck-beta"),
+            "{text}"
+        );
         assert!(
             text.contains("Stable release v0.47.0 is newer still")
                 && text.contains("does not carry stable releases"),
@@ -2134,7 +2144,7 @@ mod tests {
         assert_eq!(
             commands(&without_brew),
             vec![
-                "brew upgrade dot-agent-deck-beta".to_string(),
+                "brew upgrade agent-worker-deck-beta".to_string(),
                 BETA_TO_STABLE_COMMAND.to_string()
             ]
         );
@@ -2167,18 +2177,18 @@ mod tests {
         assert_eq!(
             BETA_TO_STABLE_COMMAND,
             format!(
-                "brew uninstall {} && brew install vfarcic/tap/{}",
+                "brew uninstall {} && brew install {}",
                 HomebrewFormula::Beta.name(),
                 HomebrewFormula::Stable.name()
             )
         );
     }
 
-    /// A copy on the stable `dot-agent-deck` formula at `version`.
+    /// A copy on the stable `agent-worker-deck` formula at `version`.
     fn brew_stable(version: &str) -> Installation {
         let mut found = cli(
             &format!(
-                "/home/linuxbrew/.linuxbrew/Cellar/dot-agent-deck/{version}/bin/dot-agent-deck"
+                "/home/linuxbrew/.linuxbrew/Cellar/agent-worker-deck/{version}/bin/dot-agent-deck"
             ),
             InstallMethod::Homebrew {
                 formula: HomebrewFormula::Stable,
@@ -2277,7 +2287,7 @@ mod tests {
         // and checks (`inspect_004`); one it could not find leaves the command
         // for the user.
         let mut found = cli(
-            "/home/linuxbrew/.linuxbrew/Cellar/dot-agent-deck/0.45.0/bin/dot-agent-deck",
+            "/home/linuxbrew/.linuxbrew/Cellar/agent-worker-deck/0.45.0/bin/dot-agent-deck",
             InstallMethod::Homebrew {
                 formula: HomebrewFormula::Stable,
                 prefix: PathBuf::from("/home/linuxbrew/.linuxbrew"),
@@ -2288,7 +2298,7 @@ mod tests {
         assert_eq!(
             plan.action,
             PlanAction::ShowCommand {
-                command: "brew upgrade dot-agent-deck".into()
+                command: "brew upgrade agent-worker-deck".into()
             }
         );
         assert!(!plan.is_actionable());

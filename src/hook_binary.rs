@@ -108,11 +108,11 @@ pub struct HookBinaryNotice {
     /// What to do about it, in words, composed by the daemon from its own
     /// constants. It never carries a path or anything else a hook line sent.
     /// When [`Self::command`] is set this is the lead-in to it (`Run:`), and a
-    /// client shows the two together: `Run: brew upgrade dot-agent-deck`.
+    /// client shows the two together: `Run: <path> hooks install --agent …`.
     pub remedy: String,
     /// The command that applies the fix, when there is one: composed by the
-    /// daemon only from trusted data (its own install path, shell-quoted, or
-    /// `brew upgrade dot-agent-deck`) and free of control characters. It is
+    /// daemon only from trusted data (its own install path, shell-quoted) and
+    /// free of control characters. It is
     /// what the desktop's Copy button copies, and the button is absent when
     /// this is. Additive: an older client ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1894,7 +1894,8 @@ fn has_cellar_component(path: &Path) -> bool {
 /// filesystem: a path into a `Cellar` keg, or under Homebrew's Apple silicon
 /// or Linux prefix. A trusted pin is also resolved at startup, which catches a
 /// `/usr/local/bin` link into an Intel keg; a hook line's path is not. Wrongly
-/// saying Homebrew costs a `brew upgrade` suggestion, a fixed command.
+/// saying Homebrew changes no suggestion: [`remedy_for`] offers no `brew`
+/// command.
 fn is_homebrew_spelling(binary: &str) -> bool {
     let path = Path::new(binary);
     has_cellar_component(path)
@@ -1919,8 +1920,9 @@ pub const REMEDY_UPGRADE_OR_REINSTALL: &str = "Upgrade the dot-agent-deck the ho
 
 /// What the user does about hooks that run another binary (issue #1637 F3):
 /// run `hooks install` from this deck when this deck would pin itself, else
-/// upgrade the copy the hooks run, through Homebrew when that is where it came
-/// from (`homebrew`). The command is composed only from this deck's own
+/// upgrade the copy the hooks run. No `brew` command is offered for a Homebrew
+/// copy (`homebrew`): this repository publishes no formula, so that copy is
+/// upstream's (issue #24). The command is composed only from this deck's own
 /// install path and fixed text, never from anything a hook line sent, for this
 /// platform's default shell ([`Shell::CURRENT`]).
 pub fn remedy_for(deck: &DeckIdentity, homebrew: bool, agents: &[AgentType]) -> Remedy {
@@ -1929,7 +1931,7 @@ pub fn remedy_for(deck: &DeckIdentity, homebrew: bool, agents: &[AgentType]) -> 
 
 fn remedy_for_shell(
     deck: &DeckIdentity,
-    homebrew: bool,
+    _homebrew: bool,
     agents: &[AgentType],
     shell: Shell,
 ) -> Remedy {
@@ -1951,9 +1953,6 @@ fn remedy_for_shell(
         if !command.is_empty() && command.len() <= MAX_NOTICE_COMMAND_BYTES {
             return run(command);
         }
-    }
-    if homebrew {
-        return run("brew upgrade dot-agent-deck".to_string());
     }
     Remedy {
         text: REMEDY_UPGRADE_OR_REINSTALL.to_string(),
@@ -2223,8 +2222,8 @@ mod tests {
         assert_eq!(
             remedy_for(&other, true, &[AgentType::ClaudeCode]),
             Remedy {
-                text: "Run:".into(),
-                command: Some("brew upgrade dot-agent-deck".into()),
+                text: REMEDY_UPGRADE_OR_REINSTALL.into(),
+                command: None,
             }
         );
         // This deck's own path is quoted as one shell word.
@@ -2391,8 +2390,9 @@ mod tests {
         assert_eq!(notices[0].remedy, REMEDY_UPGRADE_OR_REINSTALL);
         assert_eq!(notices[0].command, None);
 
-        // A Homebrew spelling offers the fixed `brew` command. Homebrew's
-        // prefixes are Unix paths.
+        // A Homebrew spelling offers no `brew` command: the formula it would
+        // upgrade is upstream's (issue #24). Homebrew's prefixes are Unix
+        // paths.
         #[cfg(unix)]
         {
             let homebrew = "/opt/homebrew/bin/dot-agent-deck";
@@ -2408,8 +2408,8 @@ mod tests {
                 .iter()
                 .find(|notice| notice.binary == homebrew)
                 .expect("the Homebrew copy's notice");
-            assert_eq!(brew.remedy, "Run:");
-            assert_eq!(brew.command.as_deref(), Some("brew upgrade dot-agent-deck"));
+            assert_eq!(brew.remedy, REMEDY_UPGRADE_OR_REINSTALL);
+            assert_eq!(brew.command, None);
         }
     }
 

@@ -5356,6 +5356,34 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** the Windows logon-task path's refusal of a replaceable binary (the same resolver diagnostic); the rest of the wording.
 - **Platform coverage:** linux.
 
+##### daemon/service/014 — `daemon install` refuses to replace a unit that runs another existing program.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with a unit under the deck's service name running another program that exists, the command fails naming that program and `agent-worker-deck daemon install`, leaves the unit byte for byte as it was with nothing written beside it, and never calls `systemctl`.
+- **Does not assert:** the launchd plist and the unreadable or hand-written forms (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
+##### daemon/service/015 — `daemon install` replaces a unit that runs a program that no longer exists, or this same program.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** over a unit naming a missing program, and over one naming the running deck by its build path, the command succeeds and the unit runs the `~/.local/bin` install.
+- **Does not assert:** another copy named `agent-worker-deck`, or launchd (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
+##### daemon/service/016 — `daemon uninstall` leaves alone a unit that runs another existing program.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with a unit under the deck's service name running another program that exists, the command fails naming that program and saying nothing was disabled or removed, leaves the unit byte for byte and never calls `systemctl`; with the program gone, it removes the unit.
+- **Does not assert:** the launchd plist and the unreadable form (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
+##### daemon/service/017 — `daemon uninstall` does not disable a unit systemd loads from elsewhere that runs another existing program.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`, with the stand-in reporting a different `FragmentPath`).
+- **Agent:** none.
+- **Asserts:** with no unit at the deck's path, the command fails naming the other file and its program, leaves that file as it was and never asks `systemctl` to `disable`.
+- **Does not assert:** which directories a real systemd searches; a LaunchAgent loaded from elsewhere.
+- **Platform coverage:** linux.
+
 ##### daemon/service/004 — `dot-agent-deck daemon install` reports success only once the started daemon answers, and a second install beside it starts nothing.
 - **Layer:** L2 headless, lane 1 (deterministic): the REAL CLI as a subprocess, with a stand-in `systemctl` whose `enable --now` starts the `daemon serve` the generated unit describes (its `ExecStart`, `Environment` and `WorkingDirectory`); no PTY, no LLM.
 - **Agent:** none.
@@ -11498,14 +11526,14 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/start/003 — Missing installs and unreachable remote hosts explain the failure.
 - **Layer:** L2 (lane 1, shared start functions, sandbox SSH shell shim).
 - **Agent:** none.
-- **Asserts:** probes and starts classify a missing binary as not-installed with a remedy naming `remote add` (and Homebrew), and an SSH connection refusal as host-unreachable naming the host; the suggested action is Reconnect and no daemon spawns.
+- **Asserts:** probes and starts classify a missing binary as not-installed with a remedy naming `remote add`, and an SSH connection refusal as host-unreachable naming the host; the suggested action is Reconnect and no daemon spawns.
 - **Does not assert:** real network failure, SSH authentication or host-key verification.
 - **Platform coverage:** linux+mac.
 
 ##### remote/start/004 — A Homebrew-only host is found, started and recorded (issue #1675).
 - **Layer:** L2 (lane 1, shared start functions, real daemon binary, sandbox SSH shell shim, stand-in `brew` on the remote PATH).
 - **Agent:** none.
-- **Asserts:** with the deck-list row recording no binary and `~/.local/bin/dot-agent-deck` missing, the check finds the Homebrew binary and reports not-running (not not-installed); the row now records `install = "homebrew"` and that binary; a start from the recorded row runs it, returns Started, and the daemon answers Hello at the configured socket with one spawn.
+- **Asserts:** with the deck-list row recording no binary and `~/.local/bin/agent-worker-deck` missing, the check finds the Homebrew binary and reports not-running (not not-installed); the row now records `install = "homebrew"` and that binary; a start from the recorded row runs it, returns Started, and the daemon answers Hello at the configured socket with one spawn.
 - **Does not assert:** a real Homebrew install or SSH server, the desktop's rendering, or a start that itself discovers the binary (the unit tests in `src/daemon_start.rs` cover that path).
 - **Platform coverage:** linux+mac.
 
@@ -11664,7 +11692,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### upgrade/upgrade-dialog/003 — Show-command plans (Homebrew without `brew` and Scoop) show readable instructions and offer only Close.
 - **Layer:** L1 (dialog state machine + `TestBackend` + `insta`).
 - **Agent:** none.
-- **Asserts:** the core's lines with `brew upgrade dot-agent-deck`; per-user and machine-wide Windows Scoop copies show, in order, quitting the TUI, stopping the daemon with the warning that its agents stop, the complete `agent-worker-deck daemon stop` command, and the complete Scoop update command, with `--global` and an administrator terminal for a machine-wide copy, followed by the bucket-refresh advice; `> Close` and no Cancel or Upgrade option; `y` does nothing and Enter and Escape close.
+- **Asserts:** the core's lines with `brew upgrade agent-worker-deck`; per-user and machine-wide Windows Scoop copies show, in order, quitting the TUI, stopping the daemon with the warning that its agents stop, the complete `agent-worker-deck daemon stop` command, and the complete Scoop update command, with `--global` and an administrator terminal for a machine-wide copy, followed by the bucket-refresh advice; `> Close` and no Cancel or Upgrade option; `y` does nothing and Enter and Escape close.
 - **Does not assert:** copying the command (the TUI has no copy button; the terminal's own selection copies it).
 - **Platform coverage:** mac+linux+windows.
 
@@ -11891,11 +11919,11 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** a download that answers no version at all (core unit tests).
 - **Platform coverage:** mac+linux.
 
-##### upgrade/cli-upgrade/005 — The other copy is looked for inside the test's own system folder, and found there.
+##### upgrade/cli-upgrade/005 — An installed desktop app is not offered, because this repository publishes none.
 - **Layer:** L2 (lane 1, real subprocess, fake release server, the `e2e`-only `DOT_AGENT_DECK_TEST_SYSTEM_ROOT` seam and a sandbox `dpkg-query`).
 - **Agent:** none.
-- **Asserts:** exit 0, and a second section headed `DOT Deck (desktop app): update available: …` saying it was installed from the `.deb`, for a bundled CLI the test put under the re-rooted `/usr/bin`.
-- **Does not assert:** the macOS `/Applications` lookup (core unit tests), upgrading the desktop copy.
+- **Asserts:** exit 0, the CLI's own plan, and no desktop app or `.deb` section, with a bundled CLI the test put under the re-rooted `/usr/bin` and a `dpkg-query` reporting its package installed.
+- **Does not assert:** the macOS `/Applications` lookup (core unit tests).
 - **Platform coverage:** linux amd64 (prints `SKIP:` elsewhere: the `.deb` ships for Linux amd64 only).
 
 ##### upgrade/cli-upgrade/006 — Ctrl+C while `upgrade --yes` runs a command stops that command and says it was cancelled.

@@ -650,7 +650,7 @@ mod tests {
         );
         assert_eq!(
             p.executor.commands.borrow().as_slice(),
-            ["~/.local/bin/dot-agent-deck daemon probe --json"]
+            ["~/.local/bin/agent-worker-deck daemon probe --json"]
         );
     }
 
@@ -814,7 +814,7 @@ mod tests {
         let _ = p.probe();
         p.restart_installed(Some("0.46.0"), None).unwrap();
         let commands = p.executor.commands.borrow().clone();
-        let prefix = "env DOT_AGENT_DECK_ATTACH_SOCKET='/run/deck dir/it'\\''s.sock' ~/.local/bin/dot-agent-deck daemon ";
+        let prefix = "env DOT_AGENT_DECK_ATTACH_SOCKET='/run/deck dir/it'\\''s.sock' ~/.local/bin/agent-worker-deck daemon ";
         assert_eq!(commands.len(), 2);
         assert!(
             commands.iter().all(|c| c.starts_with(prefix)),
@@ -828,7 +828,7 @@ mod tests {
         let _ = p.probe();
         assert_eq!(
             p.executor.commands.borrow().as_slice(),
-            ["~/.local/bin/dot-agent-deck daemon probe --json"]
+            ["~/.local/bin/agent-worker-deck daemon probe --json"]
         );
     }
 
@@ -843,7 +843,7 @@ mod tests {
             unsupported: false,
         };
         let p = port(0, &serde_json::to_string(&report).unwrap(), "");
-        p.set_binary(RemoteDeckBinary::try_from("/opt/homebrew/bin/dot-agent-deck").unwrap());
+        p.set_binary(RemoteDeckBinary::try_from("/opt/homebrew/bin/agent-worker-deck").unwrap());
         let set = RestartStopSet {
             agents: vec![RestartAgent {
                 id: "a1".into(),
@@ -862,7 +862,7 @@ mod tests {
         assert_eq!(
             commands[0],
             format!(
-                "/opt/homebrew/bin/dot-agent-deck daemon restart-installed --json --expect-version 0.46.0 --confirm-hex {}",
+                "/opt/homebrew/bin/agent-worker-deck daemon restart-installed --json --expect-version 0.46.0 --confirm-hex {}",
                 encode_stop_set_hex(&set)
             )
         );
@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(
             commands.as_slice(),
             [
-                "~/.local/bin/dot-agent-deck daemon restart-installed --json --expect-version 0.46.0 --confirm-stdin"
+                "~/.local/bin/agent-worker-deck daemon restart-installed --json --expect-version 0.46.0 --confirm-stdin"
             ]
         );
         {
@@ -970,11 +970,11 @@ mod tests {
         .unwrap();
         let p = port(0, &probe, "");
         p.probe().unwrap();
-        p.set_binary(RemoteDeckBinary::try_from("/opt/homebrew/bin/dot-agent-deck").unwrap());
+        p.set_binary(RemoteDeckBinary::try_from("/opt/homebrew/bin/agent-worker-deck").unwrap());
         let big = crate::daemon_restart::stop_set_over_the_argument_limit();
         match p.restart_installed(Some("0.46.0"), Some(&big)) {
             Err(RemoteDaemonError::NotSent(why)) => assert!(
-                why.contains("/opt/homebrew/bin/dot-agent-deck")
+                why.contains("/opt/homebrew/bin/agent-worker-deck")
                     && why.contains("dot-agent-deck daemon restart"),
                 "{why}"
             ),
@@ -1133,7 +1133,7 @@ mod tests {
             let command = std::fs::read_to_string(d.join("command")).unwrap();
             assert_eq!(
                 command,
-                "~/.local/bin/dot-agent-deck daemon restart-installed --json --expect-version 0.46.0 --confirm-stdin"
+                "~/.local/bin/agent-worker-deck daemon restart-installed --json --expect-version 0.46.0 --confirm-stdin"
             );
             let args = std::fs::read_to_string(d.join("args")).unwrap();
             assert!(

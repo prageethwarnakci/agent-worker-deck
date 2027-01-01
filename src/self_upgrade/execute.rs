@@ -36,7 +36,7 @@ pub struct ReleaseSource {
     pub api_url: String,
     /// A GitHub `releases` list API endpoint: the prerelease channel's lookup
     /// ([`crate::version::ReleaseChannel`]), and where the newest prerelease
-    /// is read for a copy on the `dot-agent-deck-beta` formula.
+    /// is read for a copy on the `agent-worker-deck-beta` formula.
     pub list_url: String,
     /// The base release assets hang off: `<base>/v<version>/<asset>`.
     pub download_base: String,
@@ -79,7 +79,7 @@ impl ReleaseSource {
     /// channel ([`super::plan::plan`]): the newest stable release whenever a
     /// copy follows the stable channel, and the release list whenever a copy
     /// follows the prerelease channel (a prerelease build, or the
-    /// `dot-agent-deck-beta` formula). [`Releases::latest`] is the newest
+    /// `agent-worker-deck-beta` formula). [`Releases::latest`] is the newest
     /// release on the running copy's channel ([`super::release_channel`]).
     pub async fn releases_for(
         &self,
@@ -2298,7 +2298,7 @@ mod tests {
         let mut host = FakeHost::new()
             .exe("/opt/homebrew/bin/brew")
             .answer("/opt/homebrew/bin/brew update", ok(""))
-            .answer("/opt/homebrew/bin/brew upgrade dot-agent-deck", ok(""));
+            .answer("/opt/homebrew/bin/brew upgrade agent-worker-deck", ok(""));
         if let Some(version) = reported {
             host = host.deck("/opt/homebrew/bin/dot-agent-deck", version);
         }
@@ -2320,7 +2320,7 @@ mod tests {
         let reached = brew_upgrade_reporting(Some("0.47.0")).unwrap();
         assert_eq!(
             reached.lines(),
-            ["`brew upgrade dot-agent-deck` finished; it now reports v0.47.0."]
+            ["`brew upgrade agent-worker-deck` finished; it now reports v0.47.0."]
         );
         assert!(reached.upgraded());
 
@@ -2330,8 +2330,8 @@ mod tests {
         assert_eq!(
             behind.lines(),
             [
-                "`brew upgrade dot-agent-deck` finished, but dot-agent-deck still reports v0.46.0, not v0.47.0: Homebrew's tap does not carry v0.47.0 yet, even after `brew update`. Once it does, refresh it and upgrade again:",
-                "  /opt/homebrew/bin/brew update && /opt/homebrew/bin/brew upgrade dot-agent-deck",
+                "`brew upgrade agent-worker-deck` finished, but dot-agent-deck still reports v0.46.0, not v0.47.0: Homebrew's tap does not carry v0.47.0 yet, even after `brew update`. Once it does, refresh it and upgrade again:",
+                "  /opt/homebrew/bin/brew update && /opt/homebrew/bin/brew upgrade agent-worker-deck",
             ]
         );
         assert_eq!(behind.tui_restart_line("0.47.0"), None);
@@ -2341,7 +2341,7 @@ mod tests {
         assert_eq!(
             silent.lines(),
             [
-                "`brew upgrade dot-agent-deck` finished, but the upgraded dot-agent-deck did not report its version, so it is not known to run v0.47.0. Check with `dot-agent-deck --version`."
+                "`brew upgrade agent-worker-deck` finished, but the upgraded dot-agent-deck did not report its version, so it is not known to run v0.47.0. Check with `dot-agent-deck --version`."
             ]
         );
     }
@@ -2480,14 +2480,14 @@ mod tests {
             ran[..2],
             [
                 "/opt/homebrew/bin/brew update",
-                "/opt/homebrew/bin/brew upgrade dot-agent-deck"
+                "/opt/homebrew/bin/brew upgrade agent-worker-deck"
             ]
         );
         assert_eq!(
             outcome.lines(),
             [
-                "`brew upgrade dot-agent-deck` finished, but dot-agent-deck still reports v0.49.0, not v0.49.1. Homebrew's copy of the tap may predate v0.49.1, and refreshing it failed: Error: Failed to download https://github.com/vfarcic/homebrew-tap. Refresh it, then upgrade again:",
-                "  /opt/homebrew/bin/brew update && /opt/homebrew/bin/brew upgrade dot-agent-deck",
+                "`brew upgrade agent-worker-deck` finished, but dot-agent-deck still reports v0.49.0, not v0.49.1. Homebrew's copy of the tap may predate v0.49.1, and refreshing it failed: Error: Failed to download https://github.com/vfarcic/homebrew-tap. Refresh it, then upgrade again:",
+                "  /opt/homebrew/bin/brew update && /opt/homebrew/bin/brew upgrade agent-worker-deck",
             ]
         );
 
@@ -2495,7 +2495,7 @@ mod tests {
         // is still named, with the command to try again.
         let silent = Outcome::BrewNotUpgraded {
             brew: PathBuf::from("/opt/homebrew/bin/brew"),
-            formula: "dot-agent-deck",
+            formula: "agent-worker-deck",
             reported: None,
             offered: "0.49.1".into(),
             refresh_failed: Some("Error: offline".into()),
@@ -2503,9 +2503,9 @@ mod tests {
         assert_eq!(
             silent.lines(),
             [
-                "`brew upgrade dot-agent-deck` finished, but the upgraded dot-agent-deck did not report its version, so it is not known to run v0.49.1. Check with `dot-agent-deck --version`.",
+                "`brew upgrade agent-worker-deck` finished, but the upgraded dot-agent-deck did not report its version, so it is not known to run v0.49.1. Check with `dot-agent-deck --version`.",
                 "Refreshing Homebrew's copy of the tap failed: Error: offline. If it is still behind, refresh it, then upgrade again:",
-                "  /opt/homebrew/bin/brew update && /opt/homebrew/bin/brew upgrade dot-agent-deck",
+                "  /opt/homebrew/bin/brew update && /opt/homebrew/bin/brew upgrade agent-worker-deck",
             ]
         );
     }

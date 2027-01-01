@@ -660,7 +660,7 @@ fn not_installed(deck: &RemoteDeck<impl SshExecutor>) -> StartProblem {
     StartProblem::new(
         StartFailure::NotInstalled,
         format!(
-            "dot-agent-deck is not installed on {}. To install it with Homebrew, run `brew install vfarcic/tap/dot-agent-deck` there; otherwise `agent-worker-deck remote add` installs it in ~/.local/bin from this machine.",
+            "dot-agent-deck is not installed on {}. `agent-worker-deck remote add` installs it in ~/.local/bin from this machine.",
             deck.host
         ),
         Some(detail),
@@ -912,12 +912,12 @@ mod tests {
         assert_eq!(
             commands(&deck),
             [
-                "~/.local/bin/dot-agent-deck --version".to_string(),
-                format!("{SOCKET_ENV}~/.local/bin/dot-agent-deck daemon probe --json"),
+                "~/.local/bin/agent-worker-deck --version".to_string(),
+                format!("{SOCKET_ENV}~/.local/bin/agent-worker-deck daemon probe --json"),
                 format!(
-                    "{SOCKET_ENV}nohup ~/.local/bin/dot-agent-deck daemon serve </dev/null >/dev/null 2>&1 &"
+                    "{SOCKET_ENV}nohup ~/.local/bin/agent-worker-deck daemon serve </dev/null >/dev/null 2>&1 &"
                 ),
-                format!("{SOCKET_ENV}~/.local/bin/dot-agent-deck daemon probe --json"),
+                format!("{SOCKET_ENV}~/.local/bin/agent-worker-deck daemon probe --json"),
             ]
         );
 
@@ -1044,29 +1044,29 @@ mod tests {
         let fake = FakeSsh::default();
         fake.probe.borrow_mut().push_back(probe_says(false));
         let homebrew =
-            RemoteBinaryPath::try_from("/opt/homebrew/bin/dot-agent-deck".to_string()).unwrap();
+            RemoteBinaryPath::try_from("/opt/homebrew/bin/agent-worker-deck".to_string()).unwrap();
         let deck = RemoteDeck::with_executor(fake, &endpoint(), Some(&homebrew));
         assert_eq!(probe_remote(&deck), DisconnectedReason::NotRunning);
         assert_eq!(
             commands(&deck),
             [format!(
-                "{SOCKET_ENV}/opt/homebrew/bin/dot-agent-deck daemon probe --json"
+                "{SOCKET_ENV}/opt/homebrew/bin/agent-worker-deck daemon probe --json"
             )]
         );
     }
 
     // -- a Homebrew install the deck-list row does not record (issue #1675) --
 
-    const BREW_BINARY: &str = "/opt/homebrew/bin/dot-agent-deck";
+    const BREW_BINARY: &str = "/opt/homebrew/bin/agent-worker-deck";
 
     fn missing_at_default() -> Answer {
-        out(127, "", "sh: 1: ~/.local/bin/dot-agent-deck: not found")
+        out(127, "", "sh: 1: ~/.local/bin/agent-worker-deck: not found")
     }
 
     fn brew_finds(prefix: &str) -> Answer {
         out(
             0,
-            &format!("local-bin=\nhomebrew={prefix}\nformula=dot-agent-deck\n"),
+            &format!("local-bin=\nhomebrew={prefix}\nformula=agent-worker-deck\n"),
             "",
         )
     }
@@ -1097,7 +1097,7 @@ mod tests {
         assert_eq!(start_remote(&deck, quick()), StartOutcome::Started);
 
         let commands = commands(&deck);
-        assert_eq!(commands[0], "~/.local/bin/dot-agent-deck --version");
+        assert_eq!(commands[0], "~/.local/bin/agent-worker-deck --version");
         assert!(commands[1].contains("dad_brew"), "{commands:?}");
         assert_eq!(
             commands[2..],
@@ -1132,7 +1132,7 @@ mod tests {
         let commands = commands(&deck);
         assert_eq!(
             commands[0],
-            format!("{SOCKET_ENV}~/.local/bin/dot-agent-deck daemon probe --json")
+            format!("{SOCKET_ENV}~/.local/bin/agent-worker-deck daemon probe --json")
         );
         assert!(commands[1].contains("dad_brew"), "{commands:?}");
         assert_eq!(
@@ -1255,7 +1255,7 @@ mod tests {
         fake.version.borrow_mut().push_back(out(
             127,
             "",
-            "sh: 1: /opt/homebrew/bin/dot-agent-deck: not found",
+            "sh: 1: /opt/homebrew/bin/agent-worker-deck: not found",
         ));
         let homebrew = RemoteBinaryPath::try_from(BREW_BINARY.to_string()).unwrap();
         let deck = RemoteDeck::with_executor(fake, &endpoint(), Some(&homebrew));
@@ -1263,7 +1263,7 @@ mod tests {
         assert_eq!(problem.failure, StartFailure::NotInstalled);
         assert_eq!(
             problem.detail.as_deref(),
-            Some("no deck binary at /opt/homebrew/bin/dot-agent-deck")
+            Some("no deck binary at /opt/homebrew/bin/agent-worker-deck")
         );
         assert_eq!(commands(&deck), [format!("{BREW_BINARY} --version")]);
     }
@@ -1340,7 +1340,7 @@ mod tests {
     #[test]
     fn a_missing_install_names_both_install_methods() {
         for answer in [
-            out(127, "", "sh: ~/.local/bin/dot-agent-deck: not found"),
+            out(127, "", "sh: ~/.local/bin/agent-worker-deck: not found"),
             out(0, "hello from a stub\n", ""),
         ] {
             let fake = FakeSsh::default();
@@ -1351,12 +1351,12 @@ mod tests {
             assert_eq!(problem.failure, StartFailure::NotInstalled);
             assert_eq!(
                 problem.message,
-                "dot-agent-deck is not installed on deploy@build-box:2222. To install it with Homebrew, run `brew install vfarcic/tap/dot-agent-deck` there; otherwise `agent-worker-deck remote add` installs it in ~/.local/bin from this machine."
+                "dot-agent-deck is not installed on deploy@build-box:2222. `agent-worker-deck remote add` installs it in ~/.local/bin from this machine."
             );
             assert_eq!(
                 problem.detail.as_deref(),
                 Some(
-                    "no deck binary at ~/.local/bin/dot-agent-deck, and no Homebrew install of dot-agent-deck"
+                    "no deck binary at ~/.local/bin/agent-worker-deck, and no Homebrew install of dot-agent-deck"
                 )
             );
             let commands = commands(&deck);
@@ -1556,7 +1556,7 @@ mod tests {
         fake.probe.borrow_mut().push_back(out(
             127,
             "",
-            "sh: 1: ~/.local/bin/dot-agent-deck: not found",
+            "sh: 1: ~/.local/bin/agent-worker-deck: not found",
         ));
         fake.brew.borrow_mut().push_back(brew_finds_nothing());
         let DisconnectedReason::Unknown(problem) = probe_remote(&deck(fake)) else {

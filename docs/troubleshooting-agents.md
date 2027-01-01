@@ -90,10 +90,10 @@ A hook whose binary still exists keeps calling it; run `dot-agent-deck hooks ins
 ### The deck says an agent's hooks run an older dot-agent-deck
 
 ```text
-⚠ Claude Code, Codex hooks run dot-agent-deck 0.45.1 (/opt/homebrew/bin/dot-agent-deck); this deck is 0.46.0 — Run: brew upgrade dot-agent-deck
+⚠ Claude Code hooks run dot-agent-deck 0.45.1 (/opt/homebrew/bin/dot-agent-deck); this deck is 0.46.0 — Run: /home/you/.local/bin/agent-worker-deck hooks install --agent claude-code
 ```
 
-The desktop app shows this under a daemon's header, the TUI at the bottom of the dashboard. Two copies are installed and only one was upgraded, so those agents' hooks call the older one and miss what it cannot send. Do what the notice says (`brew upgrade dot-agent-deck`, or the `hooks install` command it shows), restart those agents, and check with [Checking that hooks are installed](#checking-that-hooks-are-installed). The notice goes within about a minute. [When hooks run an older copy](agent-hooks.md#when-hooks-run-an-older-copy) explains every form of it. Pi is not named in this notice; see [A card says the deck integration is out of date, too old, or not connected](#a-card-says-the-deck-integration-is-out-of-date-too-old-or-not-connected).
+The desktop app shows this under a daemon's header, the TUI at the bottom of the dashboard. Two copies are installed and only one was upgraded, so those agents' hooks call the older one and miss what it cannot send. Do what the notice says (the `hooks install` command it shows, when it shows one), restart those agents, and check with [Checking that hooks are installed](#checking-that-hooks-are-installed). The notice goes within about a minute. [When hooks run an older copy](agent-hooks.md#when-hooks-run-an-older-copy) explains every form of it. Pi is not named in this notice; see [A card says the deck integration is out of date, too old, or not connected](#a-card-says-the-deck-integration-is-out-of-date-too-old-or-not-connected).
 
 ### An agent's config file cannot be edited
 

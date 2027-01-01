@@ -2211,7 +2211,7 @@ mod tests {
         );
         assert_eq!(
             proxy_stdio_command(HostPlatform::Unix, &plain),
-            "~/.local/bin/dot-agent-deck daemon proxy-stdio"
+            "~/.local/bin/agent-worker-deck daemon proxy-stdio"
         );
         let mut recorded = entry("box", Some("/run/user/1000/dot-agent-deck/attach.sock"));
         recorded.binary = Some(

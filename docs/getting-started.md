@@ -14,33 +14,27 @@ The deck tracks the status of six agents: [Claude Code](https://www.anthropic.co
 
 ## Step 1: Install
 
-**Desktop app** (macOS on Apple silicon, Linux amd64): download the `.dmg` or the `.deb` from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest) and install it as [Installation → Desktop app](installation.md#desktop-app) describes. On Linux the `.deb` also installs `dot-agent-deck`, so the TUI comes with it. On macOS the app does not put `dot-agent-deck` on your `PATH`: install the CLI below too if you want the TUI or the `dot-agent-deck` command.
+**Desktop app** (macOS on Apple silicon, Linux amd64): no release of this repository carries it; see [Installation → Desktop app](installation.md#desktop-app). Install the TUI and CLI below.
 
-**TUI and CLI, on macOS or Linux with Homebrew:**
-
-```bash
-brew tap vfarcic/tap && brew install dot-agent-deck
-```
-
-**Linux without Homebrew** (use `arm64` in place of `amd64` on ARM):
+**TUI and CLI, on Linux** (use `arm64` in place of `amd64` on ARM):
 
 ```bash
 mkdir -p ~/.local/bin
-curl -fsSL -o ~/.local/bin/dot-agent-deck \
-  https://github.com/vfarcic/dot-agent-deck/releases/latest/download/dot-agent-deck-linux-amd64
-chmod +x ~/.local/bin/dot-agent-deck
+curl -fsSL -o ~/.local/bin/agent-worker-deck \
+  https://github.com/prageethwarnakci/agent-worker-deck/releases/latest/download/dot-agent-deck-linux-amd64
+chmod +x ~/.local/bin/agent-worker-deck
 ```
 
-**macOS without Homebrew:** download `dot-agent-deck-darwin-arm64` (Apple silicon) or `dot-agent-deck-darwin-amd64` (Intel) the same way; see [Download Binary](installation.md#download-binary).
+**TUI and CLI, on macOS:** download `dot-agent-deck-darwin-arm64` (Apple silicon) or `dot-agent-deck-darwin-amd64` (Intel) the same way; see [Download Binary](installation.md#download-binary).
 
 **Windows:** native Windows is not supported. Install [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) and follow the Linux steps inside it.
 
-[Installation](installation.md) has the desktop app's details and the other methods (Nix, building from source).
+[Installation](installation.md) has the other methods (Nix, building from source).
 
 **Check** (the CLI, or the desktop app on Linux):
 
 ```bash
-dot-agent-deck --version    # prints: dot-agent-deck <version>
+agent-worker-deck --version    # prints: dot-agent-deck <version>
 ```
 
 With only the desktop app on macOS, `dot-agent-deck` is not on your `PATH`: check the app in Step 2 instead, and run the app's own copy for the commands below, `"/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck"`.

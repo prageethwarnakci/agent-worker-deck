@@ -45,7 +45,7 @@ on:
     # the three it reads and nothing else, never RELEASE_TOKEN (#514).
     secrets:
       HOMEBREW_TAP_TOKEN:
-        required: true
+        required: false
       NETLIFY_AUTH_TOKEN:
         required: true
       NETLIFY_SITE_ID:
@@ -161,12 +161,17 @@ jobs:
       # No Scoop manifest: it would point at a Windows download no release has
       # (PRD #164), as every one published up to v0.52.3 did. `Taskfile.yml`
       # keeps the two tasks for when there is one (docs/develop/windows.md).
+      # Off in this repository (issue #24): the two tasks write upstream's tap,
+      # and there is none of our own. `fork-declined-items` in
+      # `cargo xtask linkage-check` holds the gate.
       - name: Generate Homebrew formula
+        if: github.repository == 'vfarcic/dot-agent-deck'
         env:
           RELEASE_VERSION: ${{ steps.gate.outputs.version }}
           CHANNEL_NAME: ${{ steps.channel.outputs.name }}
         run: task homebrew-formula "VERSION=v$RELEASE_VERSION" "NAME=$CHANNEL_NAME"
       - name: Publish Homebrew formula
+        if: github.repository == 'vfarcic/dot-agent-deck'
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           RELEASE_VERSION: ${{ steps.gate.outputs.version }}

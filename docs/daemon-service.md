@@ -15,11 +15,11 @@ dot-agent-deck daemon install
 On Linux it prints something like:
 
 ```
-wrote /home/you/.config/systemd/user/dot-agent-deck.service (runs /home/you/.local/bin/dot-agent-deck daemon serve)
+wrote /home/you/.config/systemd/user/dot-agent-deck.service (runs /home/you/.local/bin/agent-worker-deck daemon serve)
 the daemon is running as dot-agent-deck.service
 ```
 
-The second line appears once the daemon answers. The service runs the deck at the path in the first line, so if you later install the deck elsewhere (for example moving from Homebrew to the install script), run `daemon install` again.
+The second line appears once the daemon answers. The service runs the deck at the path in the first line, so if you later install the deck elsewhere (for example moving from Homebrew to the install script), run `daemon install` again. If the service runs a different program that is still there, such as `dot-agent-deck`, which uses the same service name, `daemon install` leaves it alone, names that program and tells you what to do.
 
 **Check:** `dot-agent-deck daemon status` lists the daemon's agents; `systemctl --user status dot-agent-deck.service` shows `active (running)`; on macOS, `launchctl print gui/$(id -u)/ai.devopstoolkit.dot-agent-deck` shows the job.
 
@@ -82,10 +82,11 @@ The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent
 dot-agent-deck daemon uninstall
 ```
 
-It removes the unit or plist, so the daemon no longer starts at login or boot. It does not stop a running daemon or its agents; `dot-agent-deck daemon stop` does. A drop-in you added stays in `~/.config/systemd/user/dot-agent-deck.service.d/`; delete it yourself.
+It removes the unit or plist, so the daemon no longer starts at login or boot. If the service runs a different program that is still there, such as `dot-agent-deck`, it changes nothing, names that program and tells you what to do. It does not stop a running daemon or its agents; `dot-agent-deck daemon stop` does. A drop-in you added stays in `~/.config/systemd/user/dot-agent-deck.service.d/`; delete it yourself.
 
 ## When it goes wrong
 
+- **`daemon install` says the service `already runs …, a different program`.** To give the service to this deck, stop the daemon it runs once no agents need it, delete the service file the message names, and run `agent-worker-deck daemon install` again. With a Nix install on Linux this also happens to your own service after an upgrade, because the Nix package's binary is called `dot-agent-deck` and each release has a new store path.
 - **`daemon install` says no daemon answered in time.** Run `systemctl --user status dot-agent-deck.service` and `journalctl --user -u dot-agent-deck.service`. If the service runs, your shell and the service disagree about the sockets: compare `echo $XDG_RUNTIME_DIR` with the service's (normally `/run/user/<your uid>`), and see [Where the deck puts its files](remote-requirements.md#where-the-deck-puts-its-files).
 - **`daemon install` says systemd loads `dot-agent-deck.service` from another file.** Remove an older unit of that name elsewhere in systemd's search path, or run `daemon install` from a shell without a custom `XDG_CONFIG_HOME`.
 - **Every agent stopped at once and the journal says `Failed with result 'oom-kill'`.** Run `dot-agent-deck daemon install` again; it applies at once, without stopping the agents. `systemctl --user show dot-agent-deck.service -p OOMPolicy` then reads `OOMPolicy=continue`; in a unit of your own, add that line under `[Service]`.

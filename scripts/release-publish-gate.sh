@@ -35,7 +35,7 @@
 #           exits 0. The workflow tests compare this list with release.yml.
 #
 # Env:    GH_TOKEN (contents: read and attestations: read), GITHUB_REPOSITORY
-#         (default vfarcic/dot-agent-deck), EVENT_NAME and LEFT_OUT_BY (the
+#         (default prageethwarnakci/agent-worker-deck), EVENT_NAME and LEFT_OUT_BY (the
 #         triggering event and actor; a non-empty <leave-out> is refused unless
 #         a person dispatched the run), RUN_URL (linked from the release body),
 #         BODY_OUT (where to write the release body to publish with; required
@@ -151,7 +151,7 @@ version="${1:?usage: release-publish-gate.sh <version> [<leave-out>]}"
   || refuse "version '$(printf '%q' "$version")' is not X.Y.Z"
 tag="v$version"
 read_leave_out "${2:-}"
-repo="${GITHUB_REPOSITORY:-vfarcic/dot-agent-deck}"
+repo="${GITHUB_REPOSITORY:-prageethwarnakci/agent-worker-deck}"
 : "${BODY_OUT:?BODY_OUT names the file to write the release body to}"
 
 # Leaving a platform out is a person's decision (CLAUDE.md rule 18): only a run

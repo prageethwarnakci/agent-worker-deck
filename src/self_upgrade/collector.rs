@@ -1022,7 +1022,7 @@ mod tests {
             Finding::NotApplicable
         );
         let brewed = Outcome::BrewUpgraded {
-            formula: "dot-agent-deck",
+            formula: "agent-worker-deck",
             reported: Some("0.49.5".into()),
         };
         assert_eq!(

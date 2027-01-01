@@ -13,7 +13,7 @@ struct GitHubRelease {
 ///
 /// `Stable` copies are offered only stable releases: GitHub's
 /// `releases/latest`, which never names a prerelease or a draft. `Prerelease`
-/// copies — the `dot-agent-deck-beta` Homebrew formula, or any build whose own
+/// copies — the `agent-worker-deck-beta` Homebrew formula, or any build whose own
 /// version is a SemVer prerelease — are offered the highest version among every
 /// published release, prereleases included, so a beta sees the next beta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,7 +179,7 @@ fn newest_stable_tag(releases: &[GitHubRelease]) -> Option<String> {
 }
 
 /// The tag with the highest version among `releases` that carries a SemVer
-/// prerelease suffix, drafts skipped: what the `dot-agent-deck-beta` Homebrew
+/// prerelease suffix, drafts skipped: what the `agent-worker-deck-beta` Homebrew
 /// formula receives (`release.yml`'s "Detect channel" routes a version with a
 /// `-` in it there). `None` when no such release is listed.
 fn newest_prerelease_tag(releases: &[GitHubRelease]) -> Option<String> {

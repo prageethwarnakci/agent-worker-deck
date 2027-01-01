@@ -12,7 +12,7 @@ Both clients check when they start, every 6 hours, and when you come back to the
 
 ## Upgrade from the TUI
 
-Press `u` in command mode (the `open_upgrade` key in [Keyboard Shortcuts](keyboard-shortcuts.md#customizing-keybindings)), or click the footer's notice. The **Upgrade to v<new>** dialog shows the same plan as `dot-agent-deck upgrade`: a section for the desktop app when it is installed here, then one for the CLI, each saying the version, how it was installed, what upgrading does, and whether build provenance will be checked.
+Press `u` in command mode (the `open_upgrade` key in [Keyboard Shortcuts](keyboard-shortcuts.md#customizing-keybindings)), or click the footer's notice. The **Upgrade to v<new>** dialog shows the same plan as `dot-agent-deck upgrade`: a section for the CLI saying the version, how it was installed, what upgrading does, and whether build provenance will be checked.
 
 1. It asks about one copy at a time, for example `Upgrade dot-agent-deck CLI to v0.47.0?`. **Cancel** is selected; press `Down` (or `j`), then `Enter`, to upgrade. `Esc`, or `Enter` on **Cancel**, closes it; after one copy is upgraded, **Cancel** skips the next.
 2. **Upgrade** works once you have scrolled through that copy's whole plan (`PageUp` / `PageDown` or the wheel; the hint says `PageDown to read the whole plan`).
@@ -29,7 +29,7 @@ dot-agent-deck upgrade --check   # only show what would be done; change nothing
 dot-agent-deck upgrade --yes     # upgrade without asking
 ```
 
-It prints a plan for the desktop app (when installed here) and the CLI, then asks for each copy it can upgrade, for example `Upgrade dot-agent-deck CLI to v0.47.0? [y/N]`. Only `y` or `yes` upgrades.
+It prints a plan for the CLI, then asks for each copy it can upgrade, for example `Upgrade dot-agent-deck CLI to v0.47.0? [y/N]`. Only `y` or `yes` upgrades.
 
 - In a script (input not a terminal), it upgrades nothing and says to run `dot-agent-deck upgrade --yes`.
 - A current copy prints, for example, `dot-agent-deck CLI is up to date (v<version>).`
@@ -47,7 +47,7 @@ The desktop app's dialog, the TUI's dialog and `dot-agent-deck upgrade` show the
 | Desktop app | The `.dmg`, in a folder you can write | Downloads and checks the new `.dmg`, including its signature and notarization, replaces the app, and offers **Relaunch**. |
 | Desktop app | The `.dmg`, in a folder you cannot write, or an unsigned app | Gives the download link and says to drag `Agent Deck.app` into that folder. |
 | Desktop app | The `.deb` | Downloads and checks it. The desktop app asks for your password (`pkexec`) and installs it; otherwise it shows the `sudo apt install` command to run. `/usr/bin/dot-agent-deck` is upgraded with it. |
-| CLI | [Homebrew](installation.md#homebrew-macos--linux) | Runs `brew update`, then `brew upgrade dot-agent-deck` (or `dot-agent-deck-beta`), then checks the new version. |
+| CLI | [Homebrew](installation.md#homebrew-macos--linux) | Runs `brew update`, then `brew upgrade agent-worker-deck` (or `agent-worker-deck-beta`), then checks the new version. |
 | CLI | [A downloaded binary](installation.md#download-binary) in a directory you can write, such as `~/.local/bin` | Downloads, checks and replaces it, with a [resource collector](telemetry-resources.md#install-the-collector) in the same directory on Linux. |
 | CLI | A downloaded binary in a directory you cannot write, such as `/usr/local/bin` | Downloads and checks it, then shows the `sudo` command that installs it; the desktop app on Linux asks for your password instead. |
 | CLI | [Nix](installation.md#nix) | Says to update your flake input (`nix flake update`) and rebuild, or run `nix profile upgrade`. |
@@ -59,21 +59,21 @@ Where there is no desktop app for the platform (Linux arm64, macOS Intel, WSL), 
 
 ## Keep the CLI and the desktop app on the same release
 
-The CLI and the desktop app should run the same version. Whichever one you upgrade from offers to upgrade the other, the app first, each through its own install method; that keeps the app, the CLI and the daemon on one release.
+The CLI and the desktop app should run the same version. Upgrading from the desktop app offers to upgrade the CLI too, the app first, each through its own install method; that keeps the app, the CLI and the daemon on one release.
 
 - The desktop app looks for `dot-agent-deck` on your login shell's `PATH`, then in `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `/home/linuxbrew/.linuxbrew/bin`.
-- The TUI and `dot-agent-deck upgrade` look for the app in `/Applications` and `~/Applications` on macOS, and for the `agent-deck` package on Linux.
+- The TUI and `dot-agent-deck upgrade` do not look for the desktop app or upgrade it: this repository publishes none.
 
 Where the other copy cannot be upgraded from the client you are in, the plan shows its command.
 
 ## Beta and stable
 
-A CLI from the `dot-agent-deck-beta` formula, or any copy on a pre-release version (such as `0.47.0-beta.1`), is offered the newest pre-release, and a stable release once it is newer. Other copies follow stable releases only.
+A CLI from the `agent-worker-deck-beta` formula, or any copy on a pre-release version (such as `0.47.0-beta.1`), is offered the newest pre-release, and a stable release once it is newer. Other copies follow stable releases only.
 
-`brew upgrade dot-agent-deck-beta` cannot install a stable release. When a newer stable release exists, the plan shows the switch:
+`brew upgrade agent-worker-deck-beta` cannot install a stable release. When a newer stable release exists, the plan shows the switch:
 
 ```bash
-brew uninstall dot-agent-deck-beta && brew install vfarcic/tap/dot-agent-deck
+brew uninstall agent-worker-deck-beta && brew install agent-worker-deck
 ```
 
 ## When an upgrade fails
