@@ -46,7 +46,8 @@
 //! covers: `tool_name` / `tool_detail` through [`sanitize_tool_text`], and the
 //! hook's `display_name` metadata through [`sanitize_display_name`].
 //! `user_prompt` at that ingest is scrubbed on neither route and is not part of
-//! #833.
+//! #833; the card drops its direction marks where it collects the prompts to
+//! draw.
 
 use crate::agent_pty::DISPLAY_NAME_MAX_LEN;
 use crate::submitted_prompt::truncate_on_char_boundary;

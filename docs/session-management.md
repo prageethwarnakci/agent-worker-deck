@@ -100,6 +100,8 @@ An agent that delegated a task to a worker, or dispatched a separate unit, reads
 
 The card does not blink, and the pane border, the stats bar (`observing`) and an otherwise idle team tab follow it. The idle bell stays quiet, and rings once when the last job closes if the agent is still idle. The agent takes prompts and messages, and `dot-agent-deck close` treats it, as an **Idle** one. `dot-agent-deck daemon status --json` keeps the status `Idle` and adds `"observing": true`. The desktop app shows it as idle.
 
+A worker that still owes the report on a delegated task reads **Idle (delegated)** (yellow) on its TUI card while it is idle, and the idle bell stays quiet for it until the report is in.
+
 Limits:
 
 - A report sent without its task number closes nothing, so the card keeps reading **Observing** until the worker exits or gets a newer task.
@@ -128,7 +130,7 @@ The desktop tile and the TUI card show `✉N queued` for messages awaiting ackno
 
 *This section is about the TUI. The desktop app's rows are described on [Desktop app → Dashboard](desktop/dashboard.md#rows-and-columns).*
 
-- **Title row**: the card number, the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it; on a card too narrow for the whole title, the model is left out first), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot and the status.
+- **Title row**: the card number, the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it; on a card too narrow for the whole title, the model is left out first), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot and the status. Keys `1`-`9` jump to cards 1 to 9. A card past 9 cannot be opened by number: after a jump with the number keys (the default jump keys), a digit that would spell such a card's number is ignored, along with the digits and `Enter` typed right after it.
 - **Name row**: the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card) and the [inbox line](#message-delivery).
 - **`Dir:`**: the working directory's basename.
 - **`Background:`**: [work left running after a turn](#work-left-running-after-a-turn).

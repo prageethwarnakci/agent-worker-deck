@@ -1848,17 +1848,34 @@ impl InboxHub {
     /// being posted, or a ledger task not yet reported whose delivery has not
     /// ended.
     pub fn open_job_owners(&self) -> std::collections::BTreeSet<String> {
+        self.open_jobs().0
+    }
+
+    /// [`Self::open_job_owners`], with the worker panes those jobs wait for a
+    /// report from, both read under one hold of the lock.
+    pub fn open_jobs(
+        &self,
+    ) -> (
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    ) {
         let st = self.lock();
         let mut owners: std::collections::BTreeSet<String> = st
             .pending_posts
             .values()
             .filter_map(|post| post.orchestrator.clone())
             .collect();
+        let mut panes: std::collections::BTreeSet<String> = st
+            .pending_posts
+            .values()
+            .filter_map(|post| post.pane_id.clone())
+            .collect();
         // A torn report state leaves only the posts to count.
         let _ = st.guarded_read(|reports| {
             owners.extend(reports.tasks.job_owners().map(str::to_string));
+            panes.extend(reports.tasks.report_owing_panes().map(str::to_string));
         });
-        owners
+        (owners, panes)
     }
 
     /// Issue #1784: wait, until `deadline`, for every task minted for

@@ -914,6 +914,15 @@ impl TaskLedger {
             .filter_map(|task| task.binding.orchestrator.as_ref()?.agent_id.as_deref())
     }
 
+    /// The worker panes whose report is still waited for: those of every open
+    /// task whose delivery has not ended.
+    pub fn report_owing_panes(&self) -> impl Iterator<Item = &str> {
+        self.open
+            .values()
+            .filter(|task| task.delivery != TaskDelivery::Ended)
+            .map(|task| task.binding.worker_pane.as_str())
+    }
+
     /// Issue #929 (audit A3): every worker pane holding an open task, in one
     /// pass over the open tasks.
     pub fn panes_with_open_tasks(&self) -> std::collections::HashSet<String> {

@@ -3604,6 +3604,13 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** how `statusCheckRollup` becomes the CI result (`session/pr/001` and the `pull_request` unit tests).
 - **Platform coverage:** mac+linux+windows.
 
+##### dashboard/pane/018 — A pane title carries no direction mark.
+- **Layer:** Fast (`src/ui.rs`, `TestBackend`).
+- **Agent:** none.
+- **Asserts:** no drawn cell holds a direction mark, and the title reads without it.
+- **Does not assert:** the pane's terminal content, which is drawn as the agent wrote it.
+- **Platform coverage:** all.
+
 #### dashboard/prompt
 
 ##### dashboard/prompt/001 — A turn the agent's harness submits itself does not replace the card's prompt (issue #1993).
@@ -3626,6 +3633,13 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** a card whose `last_user_prompt` is a `<task-notification>` turn, as a snapshot from an older daemon can carry, and which has no prompt event of its own, renders no part of the notification on its `Prmt:` line.
 - **Does not assert:** the desktop's Last prompt column for that card, which shows the older daemon's value as it is.
 - **Platform coverage:** mac+linux+windows.
+
+##### dashboard/prompt/004 — Direction marks are cleared from the prompt line.
+- **Layer:** Fast (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** the prompt collected for the card carries no right-to-left override or other direction mark.
+- **Does not assert:** the drawn card.
+- **Platform coverage:** all.
 
 #### dashboard/stats
 
@@ -3723,6 +3737,13 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** seven roles on a 90x12 deck, too small at every column count 90 columns allows, genuinely overflows (one of seven cards drawn) and carries `(↓6)` in a title that still names all `7 agent(s)`; the column count is **not** escalated, since narrowing every card buys nothing once completeness is out of reach. Selecting the last card scrolls the window down and flips the marker to `(↑6)`. Closes the asymmetry the issue names: the scheduled-tasks header signalled its hidden rows while the card grid rendered its title plain.
 - **Does not assert:** which key scrolls the grid (selection movement does, via `dashboard/selection/*`); the indicator's format, pinned by the `scroll_indicator_reports_only_what_is_hidden` unit test shared with the scheduled-tasks modal.
 - **Platform coverage:** mac+linux+windows.
+
+##### dashboard/grid/004 — Every card carries its number, past 9 too.
+- **Layer:** L1 (in-module `src/ui.rs` test, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** twelve cards are titled 1 to 12.
+- **Does not assert:** what a digit key does (`dashboard/selection/003`).
+- **Platform coverage:** all.
 
 #### dashboard/order
 
@@ -3960,6 +3981,20 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** with the sidebar hidden, then zoomed, `g` with the other card selected opens no dialog and reports `The selected agent is not on screen.`; with the dialog opened for the card on screen and the other pane then on screen, Enter and `[Yes]` report the same and write neither pane anything. With the sidebar drawn, `g` opens the dialog for the highlighted card.
 - **Does not assert:** the request the daemon receives; orchestration tabs; the live binary.
 - **Platform coverage:** mac+linux+windows.
+
+##### dashboard/selection/027 — The second digit of a card number reaches no agent.
+- **Layer:** Fast (`src/ui.rs`, through `handle_key_event`).
+- **Agent:** none.
+- **Asserts:** after a digit jump, a digit that would spell a card number past 9 is thrown away and the status line says why, and so is every digit and `Enter` (also with modifiers, and `Ctrl+M`/`Ctrl+J`) that follows it; a first digit that spells no card, `Enter` right after the jump digit, and anything typed after another key, a paste, a click or a pause, reaches the agent.
+- **Does not assert:** the live input loop's check for queued input.
+- **Platform coverage:** all.
+
+##### dashboard/selection/028 — The second digit of a card number opens no card.
+- **Layer:** Fast (`src/ui.rs`, through `handle_key_event`).
+- **Agent:** none.
+- **Asserts:** in command mode the second digit opens no card and `Enter` after it is thrown away; with nine cards, or with the jump bound to `F1`, the following digit acts as usual.
+- **Does not assert:** the drawn status line.
+- **Platform coverage:** all.
 
 #### dashboard/filter
 
@@ -6125,6 +6160,36 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** the marks in a listing.
 - **Platform coverage:** mac+linux.
 
+##### daemon/observing/017 — The owing panes travel as an optional field.
+- **Layer:** Fast (`src/observing.rs`).
+- **Agent:** none.
+- **Asserts:** a client holds the valid pane ids, drops them on a fresh listing, reads none from a daemon that sends none, and an empty set adds no field.
+- **Does not assert:** a run against a released daemon.
+- **Platform coverage:** all.
+
+##### daemon/observing/018 — A worker's pane owes a report until it is in.
+- **Layer:** Fast (`src/agent_pty_observing_tests.rs`).
+- **Agent:** none.
+- **Asserts:** the pane is named from the delegation until the report, in the registry and in the broadcast.
+- **Does not assert:** delivery over a socket (`orchestration/observing/001`).
+- **Platform coverage:** mac+linux.
+
+#### dashboard/delegated
+
+##### dashboard/delegated/001 — A worker that owes a report reads Idle (delegated).
+- **Layer:** Fast (`src/ui.rs`, `TestBackend`).
+- **Agent:** none.
+- **Asserts:** yellow `Idle (delegated)` over Idle, ahead of Observing; a working card reads Working.
+- **Does not assert:** how the daemon decides who owes a report (`daemon/observing/018`).
+- **Platform coverage:** all.
+
+##### dashboard/delegated/002 — The idle bell waits for the report.
+- **Layer:** Fast (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** no bell while the report is owed; one bell after.
+- **Does not assert:** the `on_alert` command.
+- **Platform coverage:** all.
+
 #### dashboard/observing
 
 ##### dashboard/observing/001 — Only an idle card reads Observing, in yellow.
@@ -6174,7 +6239,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### orchestration/observing/001 — An orchestrator with an open task reads Observing, across a reconnect.
 - **Layer:** L2 (`tests/e2e_observing_status.rs`, PTY, real daemon).
 - **Agent:** none.
-- **Asserts:** the record is marked from the delegation; the card reads Observing before and after closing and reopening the UI; the report clears both.
+- **Asserts:** the record is marked from the delegation; the card reads Observing before and after closing and reopening the UI; after the reopen the idle worker's card reads Idle (delegated); the report clears all of them.
 - **Does not assert:** dispatched units; the bell.
 - **Platform coverage:** mac+linux.
 

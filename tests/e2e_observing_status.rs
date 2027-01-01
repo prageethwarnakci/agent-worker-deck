@@ -1,7 +1,8 @@
 #![cfg(all(feature = "e2e", unix))]
 
 //! Issue #33: an orchestrator whose worker still holds its task reads
-//! `Observing`, across a terminal UI reconnect, until the worker reports.
+//! `Observing`, across a terminal UI reconnect, until the worker reports; that
+//! worker, idle, reads `Idle (delegated)` for as long.
 
 dot_agent_deck_test_harness::link!();
 
@@ -61,7 +62,7 @@ fn quit(mut deck: TuiDeck) {
     deck.wait_for_exit_within(WAIT);
 }
 
-/// Scenario: A terminal UI attached to a team whose orchestrator has delegated a task and gone idle shows its card as Observing, shows it again after the UI is closed and reopened, and drops it when the worker reports.
+/// Scenario: A terminal UI attached to a team whose orchestrator has delegated a task and gone idle shows its card as Observing and the idle worker's as Idle (delegated), shows both again after the UI is closed and reopened, and drops them when the worker reports.
 #[spec("orchestration/observing/001")]
 #[test]
 fn observing_001_an_orchestrator_with_an_open_task_reads_observing() {
@@ -76,6 +77,7 @@ fn observing_001_an_orchestrator_with_an_open_task_reads_observing() {
         "the orchestrator is never marked observing"
     );
     inbox::status(&daemon, &orch, "idle", "codex");
+    inbox::status(&daemon, &worker, "idle", "codex");
 
     let scratch = common::harness_tempdir().expect("scratch tempdir");
     let state_dir = scratch.path().join("state");
@@ -85,11 +87,21 @@ fn observing_001_an_orchestrator_with_an_open_task_reads_observing() {
 
     let deck = attach_tui(&daemon, &state_dir);
     shows_observing(&deck);
+    assert!(
+        common::wait_until(WAIT, || deck.snapshot_grid().contains("Idle (delegated)")),
+        "the worker's card does not say it owes a report:\n{}",
+        deck.snapshot_grid()
+    );
 
     route::report(&daemon, &worker, &id, "done");
     assert!(
         common::wait_until(WAIT, || !deck.snapshot_grid().contains("Observing")),
         "the card still reads Observing:\n{}",
+        deck.snapshot_grid()
+    );
+    assert!(
+        common::wait_until(WAIT, || !deck.snapshot_grid().contains("(delegated)")),
+        "the worker's card still says it owes a report:\n{}",
         deck.snapshot_grid()
     );
     assert!(record(&daemon, &orch.id)["observing"].is_null());

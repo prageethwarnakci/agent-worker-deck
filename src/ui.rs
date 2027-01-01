@@ -1756,6 +1756,9 @@ const INPUT_BEFORE_DRAW_MAX: std::time::Duration = std::time::Duration::from_mil
 /// What the status line says while leftover keys are thrown away.
 const LEFTOVER_KEYS_MESSAGE: &str = "Screen changed: keys ignored until you pause";
 
+/// What the status line says when a digit of a card number past 9, or `Enter` after one, is thrown away ([`ignore_card_number_key`]).
+const CARD_NUMBER_MESSAGE: &str = "Cards past 9 cannot be opened by number";
+
 /// PRD #341 M3 (Decision 2) — how long the big `COMMAND MODE` banner stays up
 /// after entering command mode before it decays to the persistent bottom-bar
 /// chip.
@@ -2530,6 +2533,8 @@ struct UiState {
     /// Issue #33: per tab, aligned with the tab bar's labels, whether one of
     /// an orchestration tab's cards reads `Observing`.
     observing_tabs: Vec<bool>,
+    /// [`AppState::delegated_panes`], as of the frame being drawn.
+    delegated_panes: HashSet<String>,
     /// Issue #2075: the questions this TUI has already sent a notification
     /// for, as (session id, question id), so each notifies once.
     question_notified: HashSet<(String, String)>,
@@ -2702,6 +2707,9 @@ struct UiState {
     /// command mode
     /// ([`restart_wait_after_prompt`]).
     typing_ended_under_prompt: bool,
+    /// The card number being typed after a digit jump, whose further digits are
+    /// thrown away ([`ignore_card_number_key`]).
+    typed_card_number: Option<TypedCardNumber>,
     /// PRD #211: this process's session over the notice's state file, shared
     /// with the desktop app ([`config::antigravity_notice_path`]). It holds
     /// what could not be saved, and says the first problem once.
@@ -3366,6 +3374,7 @@ impl UiState {
             last_bell_status: HashMap::new(),
             idle_settling: HashMap::new(),
             observing_tabs: Vec::new(),
+            delegated_panes: HashSet::new(),
             question_notified: HashSet::new(),
             upgrade_check: None,
             upgrade_dialog: None,
@@ -3394,6 +3403,7 @@ impl UiState {
             key_press: None,
             leftover_keys: LeftoverKeys::Off,
             typing_ended_under_prompt: false,
+            typed_card_number: None,
             antigravity_notice: config::AntigravityNoticeSession::new(
                 config::antigravity_notice_path(),
             ),
@@ -8563,6 +8573,7 @@ fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
     if ignore_leftover_key(ui) {
         return;
     }
+    ui.typed_card_number = None;
     if ui.mode == UiMode::PaneInput
         && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
         && let Some(pane_id) = embedded.focused_pane_id()
@@ -10448,9 +10459,100 @@ fn end_leftover_keys_after_pause(ui: &mut UiState, now: std::time::Instant) {
     }
 }
 
-/// A mouse press ends the wait for leftover keys. The press that answers a
-/// prompt comes before the prompt closes, so the wait that follows it stands.
+/// A card number being typed: a digit key has jumped to a card, and another
+/// digit would spell a card number past 9.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TypedCardNumber {
+    /// The card jumped to and how many cards carried a number then, until the
+    /// first digit is thrown away: from then on every digit and `Enter` is.
+    jumped: Option<(usize, usize)>,
+    /// When the last of those keys was typed.
+    last: std::time::Instant,
+}
+
+/// The digit `key` types, if it types one.
+fn typed_digit(key: &KeyEvent) -> Option<usize> {
+    match key.code {
+        KeyCode::Char(c) if key.modifiers.difference(KeyModifiers::SHIFT).is_empty() => {
+            c.to_digit(10).map(|digit| digit as usize)
+        }
+        _ => None,
+    }
+}
+
+/// What to wait for after `key` jumped to card `number` of `cards`. Only the
+/// digit that card shows starts a wait, so a jump bound to another key starts
+/// none.
+fn card_number_after_jump(
+    key: &KeyEvent,
+    number: usize,
+    cards: usize,
+    now: std::time::Instant,
+) -> Option<TypedCardNumber> {
+    // A card's number is a `u8` ([`render_card_grid`]).
+    let numbered = cards.min(usize::from(u8::MAX));
+    (typed_digit(key) == Some(number) && number * 10 <= numbered).then_some(TypedCardNumber {
+        jumped: Some((number, numbered)),
+        last: now,
+    })
+}
+
+/// Whether `key` is `Enter`, with any modifiers, or `Ctrl+M` or `Ctrl+J`, which
+/// a terminal without the keyboard enhancement protocol sends for it.
+fn is_enter(key: &KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Enter => true,
+        KeyCode::Char(c) => {
+            key.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(c.to_ascii_lowercase(), 'm' | 'j')
+        }
+        _ => false,
+    }
+}
+
+/// Whether `key` belongs to a card number typed after a digit jump, and so is
+/// thrown away. The first digit is if it spells, with the jump's digit, a number
+/// a card shows; once one has been, every digit and `Enter` ([`is_enter`]) that
+/// follows is. Any other key ends the wait and acts as usual, as does a click, a
+/// paste or [`end_card_number_after_pause`].
+fn ignore_card_number_key(ui: &mut UiState, key: &KeyEvent) -> bool {
+    let Some(typed) = ui.typed_card_number.take() else {
+        return false;
+    };
+    let thrown = match typed.jumped {
+        Some((number, numbered)) => {
+            typed_digit(key).is_some_and(|digit| number * 10 + digit <= numbered)
+        }
+        None => typed_digit(key).is_some() || is_enter(key),
+    };
+    if !thrown {
+        return false;
+    }
+    let now = std::time::Instant::now();
+    ui.typed_card_number = Some(TypedCardNumber {
+        jumped: None,
+        last: now,
+    });
+    ui.status_message = Some((CARD_NUMBER_MESSAGE.to_string(), now));
+    true
+}
+
+/// Stop waiting for further digits of a card number once
+/// [`LEFTOVER_KEYS_PAUSE`] has passed since the last one. The caller has found
+/// no input waiting to be read.
+fn end_card_number_after_pause(ui: &mut UiState, now: std::time::Instant) {
+    if let Some(typed) = ui.typed_card_number
+        && now.saturating_duration_since(typed.last) >= LEFTOVER_KEYS_PAUSE
+    {
+        ui.typed_card_number = None;
+    }
+}
+
+/// A mouse press ends the wait for leftover keys, and for further digits of a
+/// card number. The press that answers a prompt comes before the prompt closes,
+/// so the wait for leftover keys that follows it stands.
 fn accept_keys_on_click(ui: &mut UiState) {
+    ui.typed_card_number = None;
     restart_wait_after_prompt(ui);
     accept_keys_again(ui);
 }
@@ -20992,7 +21094,8 @@ fn handle_key_event(
 ) -> Flow {
     observe_command_mode_edge(ui, std::time::Instant::now());
     observe_key_press(ui, &key, std::time::Instant::now());
-    if ignore_leftover_key(ui) {
+    // Leftover keys first: a key either wait would throw away is thrown away.
+    if ignore_leftover_key(ui) || ignore_card_number_key(ui, &key) {
         return Flow::Continue;
     }
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
@@ -21070,6 +21173,8 @@ fn handle_key_event(
         ];
         if let Some(idx) = JUMP_ACTIONS.iter().position(|a| kb.matches(*a, &key)) {
             action = Some(Action::FocusCard(idx));
+            ui.typed_card_number =
+                card_number_after_jump(&key, idx + 1, filtered.len(), std::time::Instant::now());
         }
     }
 
@@ -23059,14 +23164,14 @@ pub fn run_tui(
             // Bell transition detection — before the draw, so a card whose `Idle`
             // is still settling (issue #1757) draws a steady dot from its first
             // frame.
-            let observing_sessions = observing_session_ids(&ui, &snapshot);
+            let quiet_sessions = bell_quiet_session_ids(&ui, &snapshot);
             let (need_bell, new_bell_status) = compute_bell_needed(
                 &snapshot.sessions,
                 &ui.last_bell_status,
                 &mut ui.idle_settling,
                 &ui.config.bell,
                 std::time::Instant::now(),
-                &observing_sessions,
+                &quiet_sessions,
             );
             ui.last_bell_status = new_bell_status;
             if need_bell {
@@ -23206,10 +23311,13 @@ pub fn run_tui(
             // Drain all pending events before re-rendering. This avoids a full
             // render cycle between each keystroke, which eliminates perceived typing
             // latency in PaneInput mode.
-            if matches!(ui.leftover_keys, LeftoverKeys::Since(_))
+            if (matches!(ui.leftover_keys, LeftoverKeys::Since(_))
+                || ui.typed_card_number.is_some())
                 && !crate::terminal_input::poll(std::time::Duration::ZERO)?
             {
-                end_leftover_keys_after_pause(&mut ui, std::time::Instant::now());
+                let now = std::time::Instant::now();
+                end_leftover_keys_after_pause(&mut ui, now);
+                end_card_number_after_pause(&mut ui, now);
             }
 
             if !poll_terminal_input(std::time::Duration::from_millis(16))? {
@@ -24731,6 +24839,41 @@ fn card_reads_observing(
     !ended && session.reads_observing(observing_agents, declared)
 }
 
+/// Whether `session`'s card reads `Idle (delegated)`: it owes a report, and,
+/// as for [`card_reads_observing`], its role's agent has not exited.
+fn card_reads_delegated(
+    ui: &UiState,
+    delegated_panes: &HashSet<String>,
+    session: &SessionState,
+) -> bool {
+    let pane_id = session.pane_id.as_deref();
+    let ended = pane_id.is_some_and(|pane_id| {
+        ended_role_for(
+            ui,
+            pane_id,
+            session.agent_id.as_deref(),
+            &session.incarnation,
+        )
+        .is_some()
+    });
+    let declared = pane_id.and_then(|pane_id| ui.pane_declared_agent.get(pane_id));
+    !ended && session.reads_delegated(delegated_panes, declared)
+}
+
+/// The sessions whose idle rings no bell: those waiting on work they handed
+/// out, and those that still owe a report on work handed to them.
+fn bell_quiet_session_ids<'a>(ui: &UiState, state: &'a AppState) -> HashSet<&'a str> {
+    let mut quiet = observing_session_ids(ui, state);
+    quiet.extend(
+        state
+            .sessions
+            .iter()
+            .filter(|(_, s)| card_reads_delegated(ui, &state.delegated_panes, s))
+            .map(|(id, _)| id.as_str()),
+    );
+    quiet
+}
+
 /// Issue #33: the ids of the sessions whose card reads `Observing`.
 fn observing_session_ids<'a>(ui: &UiState, state: &'a AppState) -> HashSet<&'a str> {
     state
@@ -26030,10 +26173,7 @@ fn render_card_grid(
                 .as_deref()
                 .and_then(|pane_id| dispatcher_labels?.get(pane_id))
                 .map(String::as_str);
-            let card_number = {
-                let n = flat_index + 1;
-                if n <= 9 { Some(n as u8) } else { None }
-            };
+            let card_number = u8::try_from(flat_index + 1).ok();
             let card_area = col_chunks[col_idx];
             // Issue #308: what this pane's config said it runs, for a launcher
             // command that says nothing itself. Consulted only while the pane's
@@ -26078,6 +26218,7 @@ fn render_card_grid(
                 declared_agent_type,
                 now,
                 card_reads_observing(ui, observing_agents, session),
+                card_reads_delegated(ui, &ui.delegated_panes, session),
                 !ui.agent_badge_hidden,
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
@@ -26665,6 +26806,7 @@ fn render_frame(
     if draw_sidebar {
         let seats = orchestrator_seats(state, ui);
         let dispatchers = dispatcher_labels(state, ui, &seats);
+        ui.delegated_panes.clone_from(&state.delegated_panes);
         let stats_area = render_card_grid(
             frame,
             dashboard_area,
@@ -29142,7 +29284,10 @@ fn render_bottom_bar_below_notice(
             // [Command Mode Ctrl+D] affordance at the right edge — clicking it
             // returns to the dashboard (command mode) exactly as Ctrl+D does.
             if let Some((ref msg, _)) = ui.status_message {
-                let line = Line::styled(msg.as_str(), Style::default().fg(Color::Yellow));
+                let line = Line::styled(
+                    msg.replace(crate::untrusted_text::is_bidi_format_char, ""),
+                    Style::default().fg(Color::Yellow),
+                );
                 frame.render_widget(Paragraph::new(line), area);
             }
             // PRD #241 M4: same mode-aware seam the wide bar uses, so the two
@@ -29159,9 +29304,10 @@ fn render_bottom_bar_below_notice(
         // while one is up. No buttons: copy mode is keyboard-only.
         UiMode::CopyMode => {
             let line = match ui.status_message {
-                Some((ref msg, _)) => {
-                    Line::styled(msg.as_str(), Style::default().fg(Color::Yellow))
-                }
+                Some((ref msg, _)) => Line::styled(
+                    msg.replace(crate::untrusted_text::is_bidi_format_char, ""),
+                    Style::default().fg(Color::Yellow),
+                ),
                 None => Line::styled(COPY_MODE_HINTS, text_primary()),
             };
             frame.render_widget(Paragraph::new(line), area);
@@ -29169,7 +29315,8 @@ fn render_bottom_bar_below_notice(
         }
         _ => {
             if let Some((ref msg, _)) = ui.status_message {
-                let lines: Vec<Line> = status_message_lines(msg, area.width, area.height)
+                let msg = msg.replace(crate::untrusted_text::is_bidi_format_char, "");
+                let lines: Vec<Line> = status_message_lines(&msg, area.width, area.height)
                     .into_iter()
                     .map(|line| Line::styled(line, Style::default().fg(Color::Yellow)))
                     .collect();
@@ -33761,6 +33908,9 @@ fn render_session_card(
     // Issue #33: whether this session's card reads `Observing`, as
     // [`card_reads_observing`] decides.
     observing: bool,
+    // Whether this session's card reads `Idle (delegated)`, as
+    // [`card_reads_delegated`] decides. It outranks `observing`.
+    delegated: bool,
     // Issue #12: whether the title carries the agent badge (the `b` toggle).
     show_badge: bool,
 ) {
@@ -33777,12 +33927,22 @@ fn render_session_card(
         session.agent_type.clone()
     };
     let is_placeholder = shown_agent_type == crate::event::AgentType::None;
-    let (status_label, status_style) = if observing {
-        ("Observing", Style::default().fg(palette::STATUS_OBSERVING))
+    let (status_label, status_style) = if delegated {
+        let (label, style) = status_style(&session.status);
+        (
+            std::borrow::Cow::Owned(format!("{label} (delegated)")),
+            style.fg(palette::STATUS_OBSERVING),
+        )
+    } else if observing {
+        (
+            std::borrow::Cow::Borrowed("Observing"),
+            Style::default().fg(palette::STATUS_OBSERVING),
+        )
     } else if is_placeholder {
-        ("No agent", text_primary())
+        ("No agent".into(), text_primary())
     } else {
-        status_style(&session.status)
+        let (label, style) = status_style(&session.status);
+        (label.into(), style)
     };
     let status_color = status_style.fg.unwrap_or(Color::Reset);
 
@@ -33870,7 +34030,7 @@ fn render_session_card(
     };
 
     // Issue #33: an observing card does not blink: nothing is finished yet.
-    let dot = if observing {
+    let dot = if observing && !delegated {
         "●"
     } else {
         flash_dot(&session.status, tick)
@@ -34844,6 +35004,10 @@ fn collect_recent_prompts(session: &SessionState, max: usize) -> Vec<String> {
     {
         prompts.push(p.clone());
     }
+    // A right-to-left override must not reorder what the card shows.
+    for prompt in &mut prompts {
+        prompt.retain(|c| !crate::untrusted_text::is_bidi_format_char(c));
+    }
     prompts
 }
 
@@ -35731,6 +35895,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 declared_agent_type,
                 now,
                 false,
+                false,
                 true,
             );
         })
@@ -35790,10 +35955,7 @@ pub fn render_dashboard_cards_to_buffer(
                 height,
             });
             for (flat_index, (session, display_name)) in owned.iter().enumerate() {
-                let card_number = {
-                    let n = flat_index + 1;
-                    if n <= 9 { Some(n as u8) } else { None }
-                };
+                let card_number = u8::try_from(flat_index + 1).ok();
                 render_session_card(
                     frame,
                     chunks[flat_index],
@@ -35807,6 +35969,7 @@ pub fn render_dashboard_cards_to_buffer(
                     UiMode::Normal,
                     None,
                     now,
+                    false,
                     false,
                     true,
                 );
@@ -50182,6 +50345,169 @@ mod tests {
         }
     }
 
+    impl TwoAgentDeck {
+        /// The two agents' cards, then cards with no pane up to `cards`.
+        fn with_cards(cards: usize) -> Self {
+            let mut deck = Self::new(SplitStage::Default, false);
+            for i in 2..cards {
+                let mut session = make_session(SessionStatus::Idle);
+                session.session_id = format!("x{i:03}");
+                deck.snapshot
+                    .sessions
+                    .insert(session.session_id.clone(), session);
+            }
+            deck.state = Arc::new(tokio::sync::RwLock::new(deck.snapshot.clone()));
+            deck
+        }
+
+        /// Take card 1's pane away, so a jump to it stays in command mode.
+        /// The agent id keeps it card 1: a card with neither sorts last.
+        fn unlink_first_card(&mut self) {
+            let first = self
+                .snapshot
+                .sessions
+                .get_mut("s0")
+                .expect("the first session");
+            first.pane_id = None;
+            first.agent_id = Some("1".into());
+        }
+
+        /// Type `keys` one after the other, without a pause.
+        fn type_keys(&mut self, keys: &str) {
+            for key in keys.chars() {
+                self.draw_and_press(KeyCode::Char(key), KeyModifiers::NONE);
+            }
+        }
+    }
+
+    /// Scenario: With twelve cards, press `1` to open the first, then `2` and
+    /// more digits at once: the agent is sent none of them and the status line
+    /// says why, and `Enter` after them is thrown away too until a pause. A
+    /// first digit that spells no card, `Enter` right after the `1`, and
+    /// anything typed after another key, a paste, a click or a pause reach the
+    /// agent; with 120 cards `1201` sends nothing.
+    #[spec("dashboard/selection/027")]
+    #[test]
+    fn selection_027_second_digit_of_a_card_number_reaches_no_agent() {
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        assert_eq!(deck.ui.mode, UiMode::PaneInput);
+        deck.type_keys("2");
+        assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+        // The number typed again, and a digit that spells no card.
+        deck.type_keys("125");
+        assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+
+        // `Enter` after a thrown digit, however it arrives.
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("12");
+        for (code, modifiers) in [
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::SHIFT),
+            (KeyCode::Enter, KeyModifiers::ALT),
+            (KeyCode::Char('m'), KeyModifiers::CONTROL),
+            (KeyCode::Char('j'), KeyModifiers::CONTROL),
+        ] {
+            deck.draw_and_press(code, modifiers);
+            assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE), "{code:?}");
+            assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()], "{code:?}");
+        }
+        // A digit after it is still thrown away.
+        deck.type_keys("5");
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+        end_card_number_after_pause(
+            &mut deck.ui,
+            std::time::Instant::now() + LEFTOVER_KEYS_PAUSE,
+        );
+        deck.draw_and_press(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(deck.sent(), [b"\r".to_vec(), Vec::new()]);
+
+        // `Enter` right after the jump, with nothing thrown away yet.
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        deck.draw_and_press(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(deck.sent(), [b"\r".to_vec(), Vec::new()]);
+
+        // A digit that spells no card, and what follows it.
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("132");
+        assert_eq!(deck.sent(), [b"32".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1b2");
+        assert_eq!(deck.sent(), [b"b2".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        forward_paste(&mut deck.ui, &*deck.ctrl, "a");
+        deck.type_keys("2");
+        assert_eq!(deck.sent(), [b"a2".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        // What a mouse press does before the click is handled.
+        accept_keys_on_click(&mut deck.ui);
+        deck.type_keys("2");
+        assert_eq!(deck.sent(), [b"2".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        end_card_number_after_pause(&mut deck.ui, std::time::Instant::now());
+        deck.type_keys("2");
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()], "no pause yet");
+        end_card_number_after_pause(
+            &mut deck.ui,
+            std::time::Instant::now() + LEFTOVER_KEYS_PAUSE,
+        );
+        deck.type_keys("2");
+        assert_eq!(deck.sent(), [b"2".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(120);
+        deck.type_keys("1201");
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+    }
+
+    /// Scenario: With twelve cards and no pane on the first, press `1` then `2`
+    /// in command mode: the second card stays closed and the status line says
+    /// why, and `Enter` then gets the same answer. With nine cards, or with the
+    /// jump to card 1 bound to `F1`, the following digit acts as usual.
+    #[spec("dashboard/selection/028")]
+    #[test]
+    fn selection_028_second_digit_of_a_card_number_opens_no_card() {
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.unlink_first_card();
+        deck.type_keys("12");
+        assert_eq!(deck.ui.mode, UiMode::Normal);
+        assert_eq!(deck.ui.selected_index, Some(0));
+        assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
+        deck.draw_and_press(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(deck.ui.mode, UiMode::Normal);
+        assert_eq!(deck.ui.selected_index, Some(0));
+        assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
+
+        let mut nine = TwoAgentDeck::with_cards(9);
+        nine.unlink_first_card();
+        nine.type_keys("12");
+        assert_eq!(nine.ui.mode, UiMode::PaneInput);
+        assert_eq!(nine.ui.selected_index, Some(1));
+
+        let mut nine = TwoAgentDeck::with_cards(9);
+        nine.type_keys("12");
+        assert_eq!(nine.sent(), [b"2".to_vec(), Vec::new()]);
+
+        let mut rebound = TwoAgentDeck::with_cards(12);
+        rebound.ui.keybindings =
+            crate::keybindings::KeybindingConfig::from_toml_str("[global]\njump_1 = \"F1\"\n")
+                .expect("the bindings parse")
+                .0;
+        rebound.draw_and_press(KeyCode::F(1), KeyModifiers::NONE);
+        rebound.type_keys("2");
+        assert_eq!(rebound.sent(), [b"2".to_vec(), Vec::new()]);
+    }
+
     /// Scenario: While the person types to one agent, another client closes
     /// that agent's pane. A digit, `Enter`, letters and a paste that follow
     /// do nothing and the status line says why; after a pause a digit opens a
@@ -50935,6 +51261,7 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    false,
                     true,
                 );
             })
@@ -51257,6 +51584,7 @@ mod tests {
                         None,
                         Utc::now(),
                         false,
+                        false,
                         true,
                     )
                 })
@@ -51342,6 +51670,7 @@ mod tests {
                     UiMode::Normal,
                     None,
                     Utc::now(),
+                    false,
                     false,
                     true,
                 )
@@ -51495,6 +51824,7 @@ mod tests {
                     None,
                     Utc::now(),
                     observing,
+                    false,
                     true,
                 );
             })
@@ -51855,6 +52185,7 @@ mod tests {
                         None,
                         now,
                         false,
+                        false,
                         true,
                     );
                 })
@@ -51999,6 +52330,7 @@ mod tests {
                     UiMode::Normal,
                     None,
                     Utc::now(),
+                    false,
                     false,
                     true,
                 );
@@ -52558,6 +52890,7 @@ mod tests {
                         None,
                         Utc::now(),
                         false,
+                        false,
                         true,
                     );
                 })
@@ -52627,6 +52960,7 @@ mod tests {
                     UiMode::Normal,
                     None,
                     Utc::now(),
+                    false,
                     false,
                     true,
                 );
@@ -69016,6 +69350,132 @@ mod tests {
             let colour = colour_of(terminal.backend().buffer(), "Observing");
             assert_eq!(colour, shown.then_some(Color::Yellow), "{status:?}");
         }
+    }
+
+    /// The card of `observing_deck`'s pane as the grid draws it, with that
+    /// pane owing a report.
+    fn delegated_card(status: SessionStatus) -> ratatui::buffer::Buffer {
+        let (state, session) = observing_deck(status);
+        let mut ui = default_ui();
+        ui.delegated_panes.insert("p1".to_string());
+        let sid = session.session_id.clone();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20))
+            .expect("a test terminal");
+        terminal
+            .draw(|frame| {
+                render_card_grid(
+                    frame,
+                    frame.area(),
+                    &mut ui,
+                    &[&session],
+                    &[&sid],
+                    1,
+                    0,
+                    Utc::now(),
+                    None,
+                    None,
+                    &state.observing_agents,
+                );
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// Scenario: The card of a worker that still owes a report reads Idle (delegated) in yellow while it is idle, even if it is also waiting on work of its own; a working one reads Working.
+    #[spec("dashboard/delegated/001")]
+    #[test]
+    fn delegated_001_an_idle_worker_that_owes_a_report_says_so() {
+        let idle = delegated_card(SessionStatus::Idle);
+        assert_eq!(colour_of(&idle, "Idle (delegated)"), Some(Color::Yellow));
+        assert_eq!(colour_of(&idle, "Observing"), None);
+
+        let working = delegated_card(SessionStatus::Working);
+        assert!(colour_of(&working, "Working").is_some());
+        assert_eq!(colour_of(&working, "(delegated)"), None);
+    }
+
+    /// Scenario: A worker goes idle while it owes a report and the bell stays silent; it rings once after the report is in.
+    #[spec("dashboard/delegated/002")]
+    #[test]
+    fn delegated_002_the_idle_bell_waits_for_the_report() {
+        let (mut state, session) = observing_deck(SessionStatus::Idle);
+        state.observing_agents.clear();
+        state.delegated_panes.insert("p1".to_string());
+        let ui = default_ui();
+        let config = BellConfig {
+            on_idle: true,
+            ..BellConfig::default()
+        };
+        let last = HashMap::from([(session.session_id.clone(), SessionStatus::Working)]);
+        let mut settling = HashMap::new();
+        let start = std::time::Instant::now();
+        for (owing, rings) in [(true, false), (false, true)] {
+            if !owing {
+                state.delegated_panes.clear();
+            }
+            let quiet = bell_quiet_session_ids(&ui, &state);
+            let mut bell = |at| {
+                compute_bell_needed(&state.sessions, &last, &mut settling, &config, at, &quiet).0
+            };
+            bell(start);
+            assert_eq!(bell(start + IDLE_SETTLE), rings, "owing {owing}");
+        }
+    }
+
+    /// Scenario: Twelve agents are on a deck tall enough for all of them; every card carries its number, the tenth to the twelfth included.
+    #[spec("dashboard/grid/004")]
+    #[test]
+    fn grid_004_every_card_is_numbered_past_nine() {
+        let sessions: Vec<SessionState> = (1..=12)
+            .map(|n| {
+                let mut session = make_session(SessionStatus::Idle);
+                session.session_id = format!("s{n}");
+                session
+            })
+            .collect();
+        let cards: Vec<(&SessionState, Option<&str>)> =
+            sessions.iter().map(|session| (session, None)).collect();
+        let (buffer, _) = render_card_grid_to_buffer(&cards, None, 0, Utc::now(), 80, 100);
+        for number in 1..=12 {
+            let title = format!(" {number} ClaudeCode");
+            assert!(colour_of(&buffer, &title).is_some(), "no card {number}");
+        }
+    }
+
+    /// Scenario: A submitted prompt carries a right-to-left override and other direction marks; the card's prompt line has the words without them.
+    #[spec("dashboard/prompt/004")]
+    #[test]
+    fn prompt_004_direction_marks_are_cleared_from_the_prompt_line() {
+        let mut session = make_session(SessionStatus::Idle);
+        session.last_user_prompt = Some("run \u{202e}txt.sh\u{2066} now\u{200f}".to_string());
+        assert_eq!(collect_recent_prompts(&session, 3), ["run txt.sh now"]);
+    }
+
+    /// Scenario: A pane whose title carries a right-to-left override is drawn; no cell of the screen holds a direction mark.
+    #[spec("dashboard/pane/018")]
+    #[test]
+    fn pane_018_a_pane_title_carries_no_direction_mark() {
+        let parser = Arc::new(std::sync::Mutex::new(vt100::Parser::new(
+            std::num::NonZeroU16::new(3).unwrap(),
+            std::num::NonZeroU16::new(20).unwrap(),
+            0,
+        )));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(22, 5))
+            .expect("a test terminal");
+        terminal
+            .draw(|frame| {
+                let title = "ab\u{202e}cd".to_string();
+                let widget = TerminalWidget::new(parser.clone(), title, false);
+                frame.render_widget(widget, frame.area());
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(buffer.content().iter().all(|cell| {
+            !cell
+                .symbol()
+                .contains(crate::untrusted_text::is_bidi_format_char)
+        }));
+        assert!(colour_of(buffer, "abcd").is_some());
     }
 
     /// Scenario: The stats bar counts an idle agent that is waiting on its handed-out work as observing rather than idle, and the pane of that agent takes the yellow border.

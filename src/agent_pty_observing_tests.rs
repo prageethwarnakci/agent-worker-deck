@@ -191,11 +191,44 @@ async fn observing_008_a_carried_over_unit_counts_once_adopted() {
     assert_eq!(registry.observing_agents(), set(&["a2"]));
 }
 
+/// Scenario: A worker is delegated a task and takes it. Its pane owes a report from the delegation until the report is in, and the broadcast names the pane for that long.
+#[spec("daemon/observing/018")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn observing_018_the_workers_pane_owes_a_report_until_it_is_in() {
+    let team = team("obs018");
+    let owing = || team.registry().waiting_sets().1;
+    assert_eq!(owing(), set(&[]));
+    let task = team.delegate("a task");
+    assert_eq!(owing(), set(&[&team.worker_pane]));
+    team.acknowledge();
+    assert_eq!(owing(), set(&[&team.worker_pane]));
+
+    let (tx, mut rx) = tokio::sync::broadcast::channel(64);
+    let broadcaster = tokio::spawn(crate::observing::run_broadcast(
+        Arc::clone(team.registry()),
+        tx,
+    ));
+    assert_eq!(
+        next_update(&mut rx).await.delegated_pane_ids,
+        std::slice::from_ref(&team.worker_pane)
+    );
+    team.report_task(&task, "done").await;
+    assert!(next_update(&mut rx).await.delegated_pane_ids.is_empty());
+    assert_eq!(owing(), set(&[]));
+    broadcaster.abort();
+}
+
 async fn next_set(rx: &mut tokio::sync::broadcast::Receiver<BroadcastMsg>) -> Vec<String> {
+    next_update(rx).await.agent_ids
+}
+
+async fn next_update(
+    rx: &mut tokio::sync::broadcast::Receiver<BroadcastMsg>,
+) -> crate::observing::ObservingAgents {
     let received = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(BroadcastMsg::Observing(update)) = rx.recv().await {
-                return update.agent_ids;
+                return update;
             }
         }
     })

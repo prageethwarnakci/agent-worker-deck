@@ -1612,6 +1612,24 @@ impl SessionState {
                 .is_some_and(|agent| observing_agents.contains(agent))
     }
 
+    /// Whether this session's card reads `Idle (delegated)`: its agent is idle
+    /// and its pane still owes a report on a delegated task. `declared_agent_type`
+    /// as for [`Self::reads_observing`].
+    pub fn reads_delegated(
+        &self,
+        delegated_panes: &HashSet<String>,
+        declared_agent_type: Option<&AgentType>,
+    ) -> bool {
+        let has_agent = self.agent_type != AgentType::None
+            || declared_agent_type.is_some_and(|declared| *declared != AgentType::None);
+        matches!(self.status, SessionStatus::Idle | SessionStatus::Unknown)
+            && has_agent
+            && self
+                .pane_id
+                .as_ref()
+                .is_some_and(|pane| delegated_panes.contains(pane))
+    }
+
     /// PRD #1666 part 2 (G-fix6): this card's pane id together with the daemon
     /// process the card was learned from — what every action on the card hands
     /// the pane controller. `None` for a card with no pane.
@@ -2367,6 +2385,9 @@ pub struct AppState {
     /// Issue #33: the agents the daemon says are waiting on work they handed
     /// out, by agent id ([`crate::observing`]).
     pub observing_agents: HashSet<String>,
+    /// The panes of the delegated workers the daemon says still owe a report
+    /// ([`crate::observing`]).
+    pub delegated_panes: HashSet<String>,
     /// PRD #1666 hardening H3: per pane, how many events have changed what the
     /// doorbell reads of it ([`Self::doorbell_view`]). A doorbell admission is
     /// bound to this count ([`Self::doorbell_admission`]), so any status change
@@ -9170,12 +9191,16 @@ impl AppState {
     /// Issue #33: replace the observing agents with a broadcast's set.
     pub fn apply_observing(&mut self, update: &crate::observing::ObservingAgents) {
         self.observing_agents = update.agent_ids.iter().cloned().collect();
+        self.delegated_panes = update.delegated_pane_ids.iter().cloned().collect();
     }
 
     /// Issue #33: replace the observing agents with a listing's marks. Ids are
     /// held to the same spelling and count as a broadcast's
     /// ([`crate::observing::ObservingAgents::sanitized`]).
     pub fn take_observing(&mut self, records: &[crate::agent_pty::AgentRecord]) {
+        // A listing does not say who owes a report; the daemon sends that set
+        // after it, and one held from an earlier daemon must not outlive it.
+        self.delegated_panes.clear();
         self.observing_agents = records
             .iter()
             .filter(|record| record.observing && crate::agent_pty::is_valid_pane_id_env(&record.id))
