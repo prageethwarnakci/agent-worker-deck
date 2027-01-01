@@ -195,8 +195,50 @@ pub struct HydratedPane {
 /// task — used by the M2.5 explicit-detach keybinding so the daemon can
 /// distinguish voluntary detach from abrupt disconnect (PRD #76, M2.5).
 enum StreamCmd {
-    Input(Vec<u8>),
+    /// `typed` is set on what the person typed or pasted: the count of the
+    /// pane's agent it was typed at ([`ChildGeneration`]).
+    Input {
+        bytes: Vec<u8>,
+        typed: Option<u64>,
+    },
     Detach,
+}
+
+/// Which agent a pane holds, counted per replacement, so that input typed at
+/// an agent that has since been replaced is thrown away rather than sent to
+/// its successor.
+#[derive(Default)]
+struct ChildGeneration {
+    /// Replacements so far.
+    current: AtomicU64,
+    /// The replacements the render loop has taken notice of
+    /// ([`EmbeddedPaneController::take_replaced_panes`]): what is typed counts
+    /// as typed at that agent.
+    noticed: AtomicU64,
+}
+
+impl ChildGeneration {
+    fn typed(&self, bytes: &[u8]) -> StreamCmd {
+        StreamCmd::Input {
+            bytes: bytes.to_vec(),
+            typed: Some(self.noticed.load(Ordering::SeqCst)),
+        }
+    }
+
+    /// Whether input stamped `typed` is still for the agent the pane holds.
+    fn admits(&self, typed: Option<u64>) -> bool {
+        typed.is_none_or(|at| at == self.current.load(Ordering::SeqCst))
+    }
+
+    fn replaced(&self) {
+        self.current.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Whether the agent was replaced since the last call.
+    fn notice(&self) -> bool {
+        let current = self.current.load(Ordering::SeqCst);
+        self.noticed.swap(current, Ordering::SeqCst) != current
+    }
 }
 
 /// PRD #341 M5 — the child-input side of
@@ -209,6 +251,7 @@ enum StreamCmd {
 #[doc(hidden)]
 pub struct SeamChildInput {
     rx: tokio::sync::mpsc::UnboundedReceiver<StreamCmd>,
+    child: Arc<ChildGeneration>,
 }
 
 impl SeamChildInput {
@@ -217,7 +260,9 @@ impl SeamChildInput {
     pub fn drain_bytes(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
         while let Ok(cmd) = self.rx.try_recv() {
-            if let StreamCmd::Input(bytes) = cmd {
+            if let StreamCmd::Input { bytes, typed } = cmd
+                && self.child.admits(typed)
+            {
                 out.extend_from_slice(&bytes);
             }
         }
@@ -256,6 +301,8 @@ struct StreamBackend {
     /// keystroke rate is human-paced; backpressure here would block the
     /// input thread for no benefit.
     input_tx: tokio::sync::mpsc::UnboundedSender<StreamCmd>,
+    /// Shared with the I/O task, which counts each replacement of the agent.
+    child: Arc<ChildGeneration>,
     /// Owns the I/O task. The `Option` exists so `detach_pane` can `take()`
     /// the handle, await the writer briefly so the `KIND_DETACH` frame
     /// flushes, and then drop. On plain `Drop` (TUI exit / pane close) the
@@ -1374,6 +1421,24 @@ impl EmbeddedPaneController {
         std::mem::take(&mut *self.stream_rejections.lock().unwrap())
     }
 
+    /// The panes whose agent was replaced by another since the last call. Until
+    /// a pane is returned here, what is typed into it is thrown away.
+    pub fn take_replaced_panes(&self) -> Vec<String> {
+        self.panes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, pane)| pane.backend.child.notice())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Test-only: replace pane `pane_id`'s agent, as the I/O task records it.
+    #[cfg(test)]
+    pub(crate) fn replace_agent_for_tests(&self, pane_id: &str) {
+        self.panes.lock().unwrap()[pane_id].backend.child.replaced();
+    }
+
     /// Issue #1705: take the newest clipboard copy an agent has asked for
     /// since the last call, already validated by
     /// [`crate::osc52::osc52_copy_text`]. The render loop passes it on to the
@@ -1759,9 +1824,7 @@ impl EmbeddedPaneController {
         bytes: &[u8],
         mouse_mode_enabled: bool,
     ) -> (Self, SeamChildInput) {
-        let (controller, rx) =
-            Self::seam_with_focused_pane(pane_id, rows, cols, bytes, mouse_mode_enabled);
-        (controller, SeamChildInput { rx })
+        Self::seam_with_focused_pane(pane_id, rows, cols, bytes, mouse_mode_enabled)
     }
 
     /// PRD #341 M6 — add ONE more inert seam pane, UNFOCUSED, to a controller
@@ -1788,9 +1851,9 @@ impl EmbeddedPaneController {
         cols: u16,
         bytes: &[u8],
     ) -> SeamChildInput {
-        let (pane, rx) = Self::seam_pane(pane_id, rows, cols, bytes, false, false);
+        let (pane, input) = Self::seam_pane(pane_id, rows, cols, bytes, false, false);
         self.panes.lock().unwrap().insert(pane_id.to_string(), pane);
-        SeamChildInput { rx }
+        input
     }
 
     /// PRD #341 (code-review finding 3) — L1 seam constructor: an inert controller
@@ -1823,7 +1886,7 @@ impl EmbeddedPaneController {
         cols: u16,
         bytes: &[u8],
         mouse_mode_enabled: bool,
-    ) -> (Self, tokio::sync::mpsc::UnboundedReceiver<StreamCmd>) {
+    ) -> (Self, SeamChildInput) {
         let controller = Self::new(render_only_socket_path(), render_only_runtime());
         let (pane, input_rx) =
             Self::seam_pane(pane_id, rows, cols, bytes, mouse_mode_enabled, true);
@@ -1864,7 +1927,7 @@ impl EmbeddedPaneController {
         bytes: &[u8],
         mouse_mode_enabled: bool,
         focused: bool,
-    ) -> (Pane, tokio::sync::mpsc::UnboundedReceiver<StreamCmd>) {
+    ) -> (Pane, SeamChildInput) {
         let mut parser = new_pane_parser(rows, cols);
         // Post-guard geometry, read back off the parser itself rather than
         // re-derived: what the warning below should name, and what the rebuild
@@ -1890,6 +1953,7 @@ impl EmbeddedPaneController {
                 // Render-only seam: no attach, so no agent, viewer or process.
                 attached: Arc::new(Mutex::new(PaneAttachment::default())),
                 input_tx,
+                child: Arc::default(),
                 io_task: None,
                 io_state: Arc::new(AtomicU8::new(IO_FINISHED)),
                 runtime: render_only_runtime(),
@@ -1914,7 +1978,11 @@ impl EmbeddedPaneController {
             bytes_since_spawn: Arc::new(AtomicU64::new(bytes.len() as u64)),
             scroll_notice_armed_at: None,
         };
-        (pane, input_rx)
+        let input = SeamChildInput {
+            rx: input_rx,
+            child: Arc::clone(&pane.backend.child),
+        };
+        (pane, input)
     }
 
     /// Access the vt100 screen for a pane (used by the terminal widget for rendering).
@@ -1958,7 +2026,7 @@ impl EmbeddedPaneController {
             if pane
                 .backend
                 .input_tx
-                .send(StreamCmd::Input(bytes.to_vec()))
+                .send(pane.backend.child.typed(bytes))
                 .is_err()
             {
                 return Err(input_failure(pane_id, &pane.backend));
@@ -2250,7 +2318,10 @@ impl EmbeddedPaneController {
             .ok_or_else(|| PaneError::CommandFailed(format!("Pane {pane_id} not found")))?;
         pane.backend
             .input_tx
-            .send(StreamCmd::Input(payload))
+            .send(StreamCmd::Input {
+                bytes: payload,
+                typed: None,
+            })
             .map_err(|_| input_failure(pane_id, &pane.backend))
     }
 
@@ -2594,6 +2665,9 @@ impl EmbeddedPaneController {
         let clipboard_for_task = Arc::clone(&self.clipboard_copy);
         let notices_for_task = Arc::clone(&self.close_warnings);
 
+        let child = Arc::new(ChildGeneration::default());
+        let child_for_task = Arc::clone(&child);
+
         // PRD #241 F3b: published state for the I/O task. Seeded here rather
         // than inside `run_pane_io_task` so it already reads `IO_ATTACHED`
         // before the task is first polled — a `close_pane` racing the spawn
@@ -2617,6 +2691,7 @@ impl EmbeddedPaneController {
                 conn,
                 attached_for_task,
                 input_rx,
+                child_for_task,
                 parser_for_task,
                 mouse_mode_for_task,
                 hyperlinks_for_task,
@@ -2640,6 +2715,7 @@ impl EmbeddedPaneController {
             backend: StreamBackend {
                 attached: shared_attached,
                 input_tx,
+                child,
                 io_task: Some(io_task),
                 io_state,
                 runtime,
@@ -4402,6 +4478,7 @@ async fn run_pane_io_task(
     // part 2, G-fix4).
     attached: Arc<Mutex<PaneAttachment>>,
     mut input_rx: tokio::sync::mpsc::UnboundedReceiver<StreamCmd>,
+    child: Arc<ChildGeneration>,
     parser: Arc<Mutex<vt100::Parser>>,
     mouse_mode: Arc<AtomicBool>,
     hyperlinks: Arc<Mutex<HyperlinkMap>>,
@@ -4529,7 +4606,10 @@ async fn run_pane_io_task(
             let writer = async {
                 while let Some(cmd) = input_rx.recv().await {
                     match cmd {
-                        StreamCmd::Input(bytes) => {
+                        StreamCmd::Input { bytes, typed } => {
+                            if !child.admits(typed) {
+                                continue;
+                            }
                             if crate::daemon_protocol::write_frame(
                                 &mut wr,
                                 crate::daemon_protocol::KIND_STREAM_IN,
@@ -4653,6 +4733,9 @@ async fn run_pane_io_task(
                     if reattach_replaces_the_child(&held.agent_id, &new_agent_id) {
                         mouse_mode.store(false, Ordering::Relaxed);
                         forget_replaced_childs_cursor_mode(&parser);
+                        // Before the new connection has a writer, so nothing
+                        // typed at the old agent reaches the new one.
+                        child.replaced();
                     }
                     // PRD #882: the fresh attach minted a new viewer token (or
                     // none, against a daemon predating the policy). Published
@@ -8943,6 +9026,181 @@ mod tests {
 
             drop((controller, other));
             registry.shutdown_all();
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod replaced_agent_tests {
+    use super::*;
+    use crate::daemon_protocol::{
+        AttachResponse, KIND_REQ, KIND_STREAM_END, KIND_STREAM_IN, KIND_STREAM_OUT,
+        PROTOCOL_VERSION, bind_attach_listener, read_frame, write_frame, write_resp,
+    };
+    use spec::spec;
+    use std::sync::atomic::AtomicUsize;
+
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A daemon with one pane, `pane-1`: its first attach stream ends when
+    /// `end` is set, and every later attach waits for `open`.
+    #[derive(Clone)]
+    struct Daemon {
+        agent: Arc<Mutex<&'static str>>,
+        end: Arc<tokio::sync::watch::Sender<bool>>,
+        open: Arc<tokio::sync::watch::Sender<bool>>,
+        attaches: Arc<AtomicUsize>,
+        typed: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Daemon {
+        async fn serve(self, mut stream: crate::platform::ipc::IpcStream) {
+            loop {
+                let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await else {
+                    return;
+                };
+                let request: serde_json::Value =
+                    serde_json::from_slice(&payload).expect("a JSON request");
+                let mut reply = AttachResponse::ok();
+                match request["op"].as_str().unwrap_or_default() {
+                    "hello" => {
+                        reply = AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
+                        reply.instance_id = Some("a".into());
+                        let _ = write_resp(&mut stream, &reply).await;
+                        if request["follow_on"] == true {
+                            continue;
+                        }
+                        return;
+                    }
+                    "list-agents" => {
+                        let id = *self.agent.lock().unwrap();
+                        reply = AttachResponse::agent_records(vec![
+                            serde_json::from_value(serde_json::json!({
+                                "id": id,
+                                "pane_id_env": "pane-1",
+                                "rows": 24,
+                                "cols": 80,
+                            }))
+                            .expect("a minimal agent record"),
+                        ]);
+                    }
+                    "attach-stream" => {
+                        let first = self.attaches.fetch_add(1, Ordering::SeqCst) == 0;
+                        if !first {
+                            let _ = self.open.subscribe().wait_for(|open| *open).await;
+                        }
+                        reply.applied_rows = Some(24);
+                        reply.applied_cols = Some(80);
+                        let _ = write_resp(&mut stream, &reply).await;
+                        let (mut rd, mut wr) = tokio::io::split(stream);
+                        let _ = write_frame(&mut wr, KIND_STREAM_OUT, b"ready").await;
+                        let mut end = self.end.subscribe();
+                        // Drops the watch guard before the write below.
+                        let ended = async {
+                            let _ = end.wait_for(|end| *end).await;
+                        };
+                        let read = async {
+                            while let Ok(Some((kind, bytes))) = read_frame(&mut rd).await {
+                                if kind == KIND_STREAM_IN {
+                                    self.typed.lock().unwrap().extend_from_slice(&bytes);
+                                }
+                            }
+                        };
+                        if first {
+                            tokio::select! {
+                                _ = read => {}
+                                _ = ended => {
+                                    let _ = write_frame(&mut wr, KIND_STREAM_END, &[]).await;
+                                }
+                            }
+                        } else {
+                            read.await;
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+                let _ = write_resp(&mut stream, &reply).await;
+                return;
+            }
+        }
+    }
+
+    /// Scenario: A pane reattaches while keys are typed. Another agent receives
+    /// only what is typed once the deck has taken notice of it; the same agent
+    /// receives everything.
+    #[spec("prompt/leftover-keys/008")]
+    #[test]
+    fn leftover_keys_008_keys_stay_with_the_agent_they_were_typed_at() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the test runtime");
+        for replaced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("replaced.sock");
+            let daemon = Daemon {
+                agent: Arc::new(Mutex::new("1")),
+                end: Arc::new(tokio::sync::watch::channel(false).0),
+                open: Arc::new(tokio::sync::watch::channel(false).0),
+                attaches: Arc::default(),
+                typed: Arc::default(),
+            };
+            let _guard = runtime.enter();
+            let listener = {
+                // `bind_attach_listener` flips the process umask around its
+                // `bind(2)`.
+                static BIND_LOCK: Mutex<()> = Mutex::new(());
+                let _g = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                bind_attach_listener(&path).expect("bind the scripted daemon")
+            };
+            let server = runtime.spawn({
+                let daemon = daemon.clone();
+                async move {
+                    while let Ok(stream) = listener.accept().await {
+                        tokio::spawn(daemon.clone().serve(stream));
+                    }
+                }
+            });
+            let controller = EmbeddedPaneController::new(path.clone(), runtime.handle().clone());
+            assert_eq!(controller.hydrate_from_daemon().expect("listed").len(), 1);
+
+            if replaced {
+                *daemon.agent.lock().unwrap() = "2";
+            }
+            daemon.end.send_replace(true);
+            wait_for("the pane to ask for its agent again", || {
+                daemon.attaches.load(Ordering::SeqCst) == 2
+            });
+            controller.write_raw_bytes("pane-1", b"queued ").unwrap();
+            daemon.open.send_replace(true);
+
+            if replaced {
+                wait_for("the pane to hold the new agent", || {
+                    controller.pane_agent_id("pane-1").as_deref() == Some("2")
+                });
+                controller.write_raw_bytes("pane-1", b"unnoticed ").unwrap();
+                assert_eq!(controller.take_replaced_panes(), ["pane-1"]);
+            }
+            assert!(controller.take_replaced_panes().is_empty());
+            controller.write_raw_bytes("pane-1", b"after").unwrap();
+            let expected: &[u8] = if replaced { b"after" } else { b"queued after" };
+            wait_for("what is typed to arrive", || {
+                daemon.typed.lock().unwrap().ends_with(b"after")
+            });
+            assert_eq!(
+                daemon.typed.lock().unwrap().as_slice(),
+                expected,
+                "replaced={replaced}"
+            );
+            server.abort();
         }
     }
 }

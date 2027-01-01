@@ -1754,7 +1754,7 @@ const LEFTOVER_KEYS_PAUSE: std::time::Duration = std::time::Duration::from_secs(
 const INPUT_BEFORE_DRAW_MAX: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// What the status line says while leftover keys are thrown away.
-const LEFTOVER_KEYS_MESSAGE: &str = "Pane closed to typing: keys ignored until you pause";
+const LEFTOVER_KEYS_MESSAGE: &str = "Screen changed: keys ignored until you pause";
 
 /// PRD #341 M3 (Decision 2) — how long the big `COMMAND MODE` banner stays up
 /// after entering command mode before it decays to the persistent bottom-bar
@@ -6398,9 +6398,10 @@ fn retire_slots_a_restart_left(
     }
 }
 
-/// Whether the keyboard belongs to a pane: the person is typing in one, or a
-/// prompt the deck opened over their typing will hand the keyboard back to it
-/// when it closes. A newly started agent must not take it then.
+/// Whether the keyboard belongs to a pane: the person is typing in one or is in
+/// copy mode on one, or a prompt the deck opened over their typing will hand
+/// the keyboard back to it when it closes. A newly started agent must not take
+/// it then.
 fn keyboard_is_with_a_pane(ui: &UiState) -> bool {
     let mut mode = ui.mode;
     // The quit and stop dialogs cancel back to the notice they opened over.
@@ -6435,7 +6436,7 @@ fn keyboard_is_with_a_pane(ui: &UiState) -> bool {
         UiMode::AntigravityNotice => Some(ui.antigravity_notice_resume),
         mode => Some(mode),
     };
-    resumes == Some(UiMode::PaneInput)
+    matches!(resumes, Some(UiMode::PaneInput | UiMode::CopyMode))
 }
 
 /// Build one live orchestration tab from a daemon [`OrchestrationSurface`].
@@ -8486,6 +8487,7 @@ fn reconcile_copy_mode(
             inner.width > 0 && inner.height > 0
         });
     let Some(rect) = rect.filter(|_| live) else {
+        take_typing_away(ui);
         leave_copy_mode(ui);
         return;
     };
@@ -10318,6 +10320,27 @@ fn take_typing_away(ui: &mut UiState) {
         ui.mode = UiMode::Normal;
     }
     ui.leftover_keys = LeftoverKeys::Waiting;
+}
+
+/// A deck question closed without the person answering it: a key they were
+/// answering it with is thrown away rather than sent to what was under it.
+fn drop_keys_for_closed_question(ui: &mut UiState) {
+    ui.leftover_keys = LeftoverKeys::Waiting;
+}
+
+/// End typing at a pane whose agent was replaced, also under a prompt that
+/// will hand the keyboard back to it: what is still being typed was meant for
+/// the agent that is gone.
+fn end_typing_at_replaced_agents(ui: &mut UiState, embedded: &EmbeddedPaneController) {
+    let replaced = embedded.take_replaced_panes();
+    let typed_at = embedded
+        .focused_pane_id()
+        .is_some_and(|focused| replaced.contains(&focused));
+    // Copy mode shows a frozen screen and sends the agent nothing.
+    if typed_at && ui.mode != UiMode::CopyMode && keyboard_is_with_a_pane(ui) {
+        take_typing_away(ui);
+        ui.status_message = Some((LEFTOVER_KEYS_MESSAGE.to_string(), std::time::Instant::now()));
+    }
 }
 
 /// Whether the key or paste being handled is thrown away as left over
@@ -20088,6 +20111,9 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
                 return;
             };
             if let TrustPromptPurpose::Request { return_to, .. } = prompt.purpose {
+                if ui.mode == UiMode::TrustPrompt {
+                    drop_keys_for_closed_question(ui);
+                }
                 ui.mode = return_to;
             }
             ui.status_message = Some((
@@ -20308,6 +20334,7 @@ fn poll_agent_permissions(ui: &mut UiState, snapshot: &AppState, pane: &dyn Pane
         if let Some(prompt) = ui.agent_permission_prompt.take()
             && ui.mode == UiMode::AgentPermissionPrompt
         {
+            drop_keys_for_closed_question(ui);
             ui.mode = prompt.return_to;
         }
         return;
@@ -20330,6 +20357,7 @@ fn poll_agent_permissions(ui: &mut UiState, snapshot: &AppState, pane: &dyn Pane
             let return_to = prompt.return_to;
             ui.agent_permission_prompt = None;
             if ui.mode == UiMode::AgentPermissionPrompt {
+                drop_keys_for_closed_question(ui);
                 ui.mode = return_to;
             }
         }
@@ -23067,6 +23095,7 @@ pub fn run_tui(
                 if let Some(text) = embedded.take_clipboard_copy() {
                     let _ = copy_to_clipboard_osc52(&text);
                 }
+                end_typing_at_replaced_agents(&mut ui, embedded);
                 let rejections = embedded.take_stream_rejections();
                 if !rejections.is_empty() {
                     let focused = embedded.focused_pane_id();
@@ -50186,6 +50215,103 @@ mod tests {
         assert_eq!(quitting.ui.mode, UiMode::QuitConfirm);
     }
 
+    /// Scenario: The agent in the pane being typed in is replaced by another,
+    /// directly and under a deck question. What is typed before and after the
+    /// deck notices is thrown away until a pause; the other pane's agent being
+    /// replaced changes nothing.
+    #[spec("prompt/leftover-keys/007")]
+    #[test]
+    fn leftover_keys_007_a_replaced_agent_gets_none_of_the_typing() {
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        deck.ui.mode = UiMode::PaneInput;
+        deck.ctrl.replace_agent_for_tests("p1");
+        end_typing_at_replaced_agents(&mut deck.ui, &deck.ctrl);
+        deck.draw_and_press(KeyCode::Char('f'), KeyModifiers::NONE);
+        assert_eq!(deck.sent(), [b"f".to_vec(), Vec::new()], "control");
+
+        deck.ctrl.replace_agent_for_tests("p0");
+        deck.draw_and_press(KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+
+        end_typing_at_replaced_agents(&mut deck.ui, &deck.ctrl);
+        assert_eq!(deck.status(), Some(LEFTOVER_KEYS_MESSAGE));
+        deck.ui.selected_index = Some(0);
+        deck.assert_leftovers_thrown_away();
+        deck.pause();
+        deck.draw_and_press(KeyCode::Char('1'), KeyModifiers::NONE);
+        deck.draw_and_press(KeyCode::Char('y'), KeyModifiers::NONE);
+        assert_eq!(deck.sent().concat(), b"y".to_vec());
+
+        let mut asked = TwoAgentDeck::new(SplitStage::Default, false);
+        asked.ui.mode = UiMode::PaneInput;
+        poll_agent_permissions(&mut asked.ui, &asking_to_stop("req-1", 3), &*asked.ctrl);
+        assert_eq!(asked.ui.mode, UiMode::AgentPermissionPrompt);
+        asked.ctrl.replace_agent_for_tests("p0");
+        end_typing_at_replaced_agents(&mut asked.ui, &asked.ctrl);
+        assert_eq!(asked.ui.leftover_keys, LeftoverKeys::Waiting);
+    }
+
+    /// Scenario: Copy mode is open on a pane and a frame no longer draws that
+    /// pane. Copy mode closes and the digit, `Enter`, letters and paste that
+    /// follow do nothing until a pause.
+    #[spec("prompt/leftover-keys/009")]
+    #[test]
+    fn leftover_keys_009_copy_mode_ending_by_itself_throws_keys_away() {
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        deck.ui.selected_index = Some(0);
+        enter_copy_mode(&mut deck.ui, &*deck.ctrl);
+        assert_eq!(deck.ui.mode, UiMode::CopyMode, "control");
+
+        reconcile_copy_mode(&mut deck.ui, Some(&*deck.ctrl), &[]);
+        assert_eq!(deck.ui.mode, UiMode::Normal);
+        deck.assert_leftovers_thrown_away();
+    }
+
+    /// Scenario: "Let agents stop the deck?" and a trust review open over
+    /// typing and close without an answer from the person. The `a` and `Enter`
+    /// that follow reach no agent; after a pause typing reaches it again.
+    #[spec("prompt/leftover-keys/010")]
+    #[test]
+    fn leftover_keys_010_a_question_closing_by_itself_keeps_its_answer() {
+        let mut listing_none = asking_to_stop("req-1", 3);
+        if let Some(list) = listing_none.agent_permissions.as_mut() {
+            list.requests.clear();
+        }
+        for closed in [listing_none, AppState::default()] {
+            let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+            deck.ui.mode = UiMode::PaneInput;
+            poll_agent_permissions(&mut deck.ui, &asking_to_stop("req-1", 3), &*deck.ctrl);
+            assert_eq!(deck.ui.mode, UiMode::AgentPermissionPrompt);
+            poll_agent_permissions(&mut deck.ui, &closed, &*deck.ctrl);
+            assert_eq!(deck.ui.mode, UiMode::PaneInput);
+
+            for code in [KeyCode::Char('a'), KeyCode::Enter] {
+                deck.draw_and_press(code, KeyModifiers::NONE);
+                assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()], "{code:?}");
+            }
+            deck.pause();
+            deck.draw_and_press(KeyCode::Char('y'), KeyModifiers::NONE);
+            assert_eq!(deck.sent(), [b"y".to_vec(), Vec::new()]);
+        }
+
+        let tmp = tempdir().expect("tempdir");
+        let config = make_orchestration("review");
+        let pc = TrustingPaneController::new(tmp.path(), &config);
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        deck.ui.mode = UiMode::PaneInput;
+        poll_trust_requests(&mut deck.ui, &requesting(&pc.view, 5, 1), &pc);
+        assert_eq!(deck.ui.mode, UiMode::TrustPrompt);
+        let mut answered = AppState::default();
+        answered.trust_requests = Some(crate::daemon_protocol::TrustRequestList {
+            revision: 2,
+            requests: Vec::new(),
+        });
+        poll_trust_requests(&mut deck.ui, &answered, &pc);
+        assert_eq!(deck.ui.mode, UiMode::PaneInput);
+        deck.draw_and_press(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+    }
+
     /// Scenario: With the sidebar hidden, then with the pane zoomed, press
     /// `Ctrl+W` with the other agent's card selected and see the status line say
     /// the selected agent is not on screen; press it with the card on screen
@@ -58061,6 +58187,10 @@ mod tests {
             },
         );
         assert_eq!(start(&mut tabs, &mut ui, 10), (lead.clone(), lead.clone()));
+
+        ui.mode = UiMode::CopyMode;
+        assert_eq!(start(&mut tabs, &mut ui, 14), (lead.clone(), lead.clone()));
+        assert_eq!(ui.mode, UiMode::CopyMode);
 
         // Typing on another tab: switching back lands on the lead.
         let snapshot = AppState::default();
