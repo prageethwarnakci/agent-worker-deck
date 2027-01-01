@@ -364,7 +364,7 @@ fn background_006_monitor_count_edges_no_idle_spam_and_replacement() {
     f.assert_successor_clean(before);
 }
 
-/// Scenario: Display a background subagent on an attached TUI, then let its parent stand-in exit naturally without a SessionEnd hook. The departed card's line clears via an explicit-zero revision-stamped frame, and a successor in the same pane retains its own background work even if that old clear is replayed.
+/// Scenario: Display a background subagent on an attached TUI, then let its parent stand-in exit naturally without a SessionEnd hook. The departed card's line clears via an explicit-zero revision-stamped frame, and a successor in the same pane, started after the pane is closed, retains its own background work even if that old clear is replayed.
 #[spec("status/background/014")]
 #[test]
 fn background_014_natural_exit_clears_the_attached_card_only() {
@@ -412,16 +412,26 @@ fn background_014_natural_exit_clears_the_attached_card_only() {
         })
         .cloned();
 
-    f.agent_id = f
-        .runtime
-        .block_on(f.client.start_agent(StartAgentOptions {
+    // The daemon keeps the pane's id until the pane is closed (issue #49), and
+    // lets it go only after the stop's reply.
+    f.runtime.block_on(f.client.stop_agent(&old_id)).unwrap();
+    let successor = std::cell::RefCell::new(None);
+    common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+        let attempt = f.runtime.block_on(f.client.start_agent(StartAgentOptions {
             command: Some(common::capability_export_command("cat")),
             cwd: Some(f.deck.workdir().to_string_lossy().into_owned()),
             display_name: Some("successor".into()),
             env: vec![(DOT_AGENT_DECK_PANE_ID.into(), PANE.into())],
             agent_type: Some(AgentType::ClaudeCode),
             ..Default::default()
-        }))
+        }));
+        let held = matches!(&attempt, Err(e) if e.to_string().contains("Duplicate pane id"));
+        *successor.borrow_mut() = Some(attempt);
+        !held
+    });
+    f.agent_id = successor
+        .into_inner()
+        .expect("a start was attempted")
         .unwrap();
     f.capability = f
         .runtime

@@ -4672,7 +4672,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### status/background/014 — Natural process exit clears only the departed attached card (#1678).
 - **Layer:** L2 synthetic, PTY-attached (`e2e_background_work.rs`, lane 1).
 - **Agent:** none; Python parent exits naturally on a fixture sentinel, with Claude-shaped subagent/Stop hooks.
-- **Asserts:** a visible background subagent clears after the parent exits without SessionEnd; subscribers receive an explicit-zero aggregate with a higher revision and the departed agent's identity. A successor in the same pane holds its own subagent, including after replaying the departed clear through the client fold.
+- **Asserts:** a visible background subagent clears after the parent exits without SessionEnd; subscribers receive an explicit-zero aggregate with a higher revision and the departed agent's identity. A successor in the same pane, started once the pane is closed, holds its own subagent, including after replaying the departed clear through the client fold.
 - **Does not assert:** retirement without valid command samples (013), real agent behavior, desktop rendering.
 - **Found and fixed (issue #2779, 2026-12-12):** red under load at its first barrier, a required `ShellIdle` after the SessionStart: the monitor broadcasts one only when its first reading of the pane comes after the SessionStart, so a reading taken first (the hook's delivery being the slower) left it waiting forever. Nothing the test asserts depends on that reading, so the barrier is gone; the visible `Background: 1 subagent` line is its precondition.
 - **Platform coverage:** mac+linux.
@@ -5136,6 +5136,144 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Test:** `config_gen_004_client_withholds_generation_from_older_daemon` in `tests/config_generation.rs`.
 - **Does not assert:** TUI status rendering (`dashboard/config-gen/001`).
 - **Platform coverage:** mac+linux+windows.
+
+#### daemon/pane-id
+
+##### daemon/pane-id/001 — An exited agent's pane keeps its id until the pane is closed (issue #49).
+- **Layer:** unit, in-module (real registry).
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a client's start on the pane of an exited agent is refused as `Duplicate pane id`, and is accepted once that pane is closed.
+- **Does not assert:** the wire reply (`daemon/pane-id/003`) or the daemon's own spawns, which mint fresh ids.
+- **Test:** `pane_id_001_an_exited_agents_pane_keeps_its_id_until_closed` in `src/agent_pty.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/002 — A respawn keeps its own pane (issue #49).
+- **Layer:** unit, in-module (real registry).
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a respawn starts a new agent in the pane of an exited one; while a second respawn is between the old record and the new one, a client's start on the pane id is refused and the respawn still publishes.
+- **Does not assert:** a `clear = true` delegate or `pane restart` through the CLI (`orchestration/delegate/*`).
+- **Test:** `pane_id_002_a_respawn_keeps_its_own_pane` in `src/agent_pty.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/003 — A new pane moves past an id another client holds (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a second client's start on an exited, unclosed pane's id is refused; a TUI controller whose counter begins at that id opens its pane under the next one with no error.
+- **Does not assert:** two TUIs drawn on screen.
+- **Test:** `pane_id_003_a_new_pane_moves_past_an_id_another_client_holds` in `src/embedded_pane.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/004 — A new pane stops after a bounded number of taken ids (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** with every id a new pane would try reserved, the daemon's refusal is reported; the next new pane takes the following id.
+- **Does not assert:** the message's rendering in the TUI.
+- **Test:** `pane_id_004_a_new_pane_stops_trying_after_a_bounded_number_of_ids` in `src/embedded_pane.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/005 — A role's pane keeps its id after a respawn that failed (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; shell stand-ins and an injected spawn failure.
+- **Asserts:** after a role's respawn fails and leaves no agent on its pane, a client's start of another orchestration, or with no membership, is refused as `Duplicate pane id` and the role stays registered; a start of the same orchestration is accepted.
+- **Does not assert:** what a TUI shows.
+- **Test:** `pane_id_005_a_role_pane_keeps_its_id_after_a_failed_respawn` in `src/daemon_protocol.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/006 — A role's pane keeps its id after a close that could not confirm the agent ended (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; a child whose exit the test controls.
+- **Asserts:** after such a close, a client's start of another orchestration, or with no membership, is refused as `Duplicate pane id` and the role stays registered; once a later close confirms the exit, the id is accepted.
+- **Does not assert:** a real process stuck in the kernel.
+- **Test:** `pane_id_006_a_role_pane_keeps_its_id_after_an_unconfirmed_close` in `src/daemon_protocol.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/007 — A start registers only its own role on its pane (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a role registered on a pane between a client start's agent and its registration does not stay: a start with no membership leaves the pane with no role, a start of another orchestration leaves only its own, and the new agent keeps running.
+- **Does not assert:** how such a registration would arise.
+- **Test:** `pane_id_007_a_start_registers_only_its_own_role_on_its_pane` in `src/daemon_protocol.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/008 — A plain pane keeps its id after a close that could not confirm the agent ended (issue #49).
+- **Layer:** in-module, real attach server and registry.
+- **Agent:** none; a child whose exit the test controls.
+- **Asserts:** after such a close, a client's start with no membership is refused as `Duplicate pane id`; once a later close confirms the exit, the id is accepted.
+- **Does not assert:** a start of an orchestration role (`daemon/pane-id/006`).
+- **Test:** `pane_id_008_a_plain_pane_keeps_its_id_after_an_unconfirmed_close` in `src/daemon_protocol.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/009 — A waiting restart acts only on its own orchestration's pane (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a `clear = true` delegate held before its restart neither restarts nor posts to an agent that took its pane meanwhile, and tells the orchestrator; a closed pane nobody took is re-created and gets the task.
+- **Does not assert:** the delegate request on the hook socket.
+- **Test:** `pane_id_009_a_waiting_restart_leaves_another_owners_pane_alone` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/010 — A restart starts nothing on a pane kept for another orchestration (issue #49).
+- **Layer:** in-module, real registry, daemon state and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** with no agent on the pane and a role registered to another orchestration, a `clear = true` delegate starts nothing and tells the orchestrator.
+- **Does not assert:** the client start refusal (`daemon/pane-id/005`).
+- **Test:** `pane_id_010_a_restart_leaves_a_pane_kept_for_another_role` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/011 — A waiting delegate leaves the new owner's task queued (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a delegate waiting for the pane's lock, whose pane another orchestration has taken, retires none of that orchestration's tasks, restarts nothing and posts nothing there.
+- **Does not assert:** tasks of the delegate's own orchestration.
+- **Test:** `pane_id_011_a_waiting_delegate_leaves_the_new_owners_task_queued` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/012 — A task is posted only to its own orchestration's pane (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a dispatch with no restart, whose pane is closed and taken by a new agent just before the post, posts nothing to it and tells the orchestrator.
+- **Does not assert:** a dispatch that restarts its worker (`daemon/pane-id/009`).
+- **Test:** `pane_id_012_a_task_is_not_posted_to_a_panes_new_owner` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/013 — A waiting `pane restart` acts only on its own orchestration's pane (issue #49).
+- **Layer:** in-module, real registry and daemon state.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** `pane restart --force` waiting for the pane's lock is refused when the pane has since been taken, and the new agent keeps running.
+- **Does not assert:** the CLI's rendering of the refusal.
+- **Test:** `pane_id_013_a_waiting_pane_restart_leaves_another_owners_pane_alone` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/014 — A restart goes only to an agent of its own orchestration (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a `clear = true` delegate sent for a pane with no agent restarts an agent of its own orchestration, or starts one on an empty pane, and posts the task; an agent of another orchestration or of none keeps running, receives nothing, and the orchestrator is told.
+- **Does not assert:** the delegate request on the hook socket.
+- **Test:** `pane_id_014_a_restart_goes_only_to_its_own_orchestrations_agent` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/015 — A post goes only to an agent of its own orchestration (issue #49).
+- **Layer:** in-module, real registry and inbox.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a dispatch with no restart posts nothing to an agent of another orchestration or of none on a pane that had no agent when the delegate was sent, and tells the orchestrator.
+- **Does not assert:** a dispatch that restarts its worker (`daemon/pane-id/014`).
+- **Test:** `pane_id_015_a_post_goes_only_to_its_own_orchestrations_agent` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/016 — `pane restart` acts only on an agent of its own orchestration (issue #49).
+- **Layer:** in-module, real registry and daemon state.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** `pane restart --force` for a role whose pane had no agent is refused when an agent of another orchestration or of none is there, and that agent keeps running.
+- **Does not assert:** the CLI's rendering of the refusal.
+- **Test:** `pane_id_016_pane_restart_goes_only_to_its_own_orchestrations_agent` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/017 — The registry restarts only an agent that is the work's own (issue #49).
+- **Layer:** in-module, real registry.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a restart for work of one orchestration refuses an agent of another or of none; the agent the pane held when the work was accepted is restarted, and its successor again.
+- **Does not assert:** dispatch or `pane restart` (`daemon/pane-id/014` to `016`).
+- **Test:** `pane_id_017_the_registry_restarts_only_the_works_own_agent` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
 
 #### daemon/status
 
@@ -8768,15 +8906,15 @@ without depending on the config struct API.
 - **Layer:** fast integration (`tests/work_done_reporting.rs`; real `handle_delegate` against daemon-owned PTYs, with the role maps populated as `StartAgent` populates them).
 - **Agent:** none (raw no-echo `cat` orchestrator observer; a shell-loop `coder` worker that exits on a trigger file; a `cat` successor spawned on the same pane id).
 - **Asserts:** control first — the first delegate is dispatched and its task is posted to the first worker's inbox, bound to that worker, and a second delegate WITHOUT `--supersede` is refused with `coder` in `busy` while that worker lives and owes it. Then the worker exits on its own without reporting, a successor takes the pane id, and a delegate WITHOUT `--supersede` comes back with `coder` in `delivered`, nothing in `busy` or `superseded`, and its task is posted to the successor's inbox, bound to the successor (PRD #1666 S5: a delegate posts, it does not type).
-- **Why it exists:** #1525 made `work-done` retire the commissions bound to an agent other than the pane's current occupant, but the busy check `delegate` runs when it arms a commission still counted them, so a live successor that owed nothing was refused as busy until `--supersede` or its own first `work-done`. Confirmed red on `main` at `e0b143e9` (`busy: [BusyWorker { role: "coder", outstanding: 1, … }]`). The same scenario through the real binary and CLI is `orchestration/delegate/051`.
+- **Why it exists:** #1525 made `work-done` retire the commissions bound to an agent other than the pane's current occupant, but the busy check `delegate` runs when it arms a commission still counted them, so a live successor that owed nothing was refused as busy until `--supersede` or its own first `work-done`. Confirmed red on `main` at `e0b143e9` (`busy: [BusyWorker { role: "coder", outstanding: 1, … }]`). The real-binary and CLI counterpart, which closes the pane first, is `orchestration/delegate/051`.
 - **Does not assert:** a pane with NO live occupant (a `clear = true` worker that exited owing a delegation, before anything has taken its pane): there is no current occupant to compare with, so the retirement keeps what was owed, exactly as crediting does, and that delegate is still refused as busy; a commission whose dispatch is still queued, which is kept (unit-tested on the ledger as `commission_ledger_keeps_the_queued_commission_by_arm_id`).
 - **Platform coverage:** mac+linux (unix-only — raw-mode shell observer).
 
-##### orchestration/delegate/051 — On the REAL binary, `dot-agent-deck delegate` to a role whose previous worker EXITED ON ITS OWN owing a delegation, and whose pane now holds a different, live agent, exits 0 without `--supersede` and the successor reads the task (issue #1531).
+##### orchestration/delegate/051 — On the REAL binary, `dot-agent-deck delegate` to a role whose previous worker EXITED ON ITS OWN owing a delegation, and whose pane was closed and now holds a different, live agent, exits 0 without `--supersede` and the successor reads the task (issue #1531).
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_delegate_exited_worker.rs`; the REAL `dot-agent-deck` binary through the vt100 `TuiDeck` harness with its lazy daemon, the REAL `delegate` CLI over the deck's hook socket, and the daemon's real `StartAgent` over the attach socket). Synthetic stand-ins.
-- **Agent:** none. The `delegate-exited-worker` fixture's `quitter` role (`clear = false`) runs `worker.py`, which exits on a trigger file WITHOUT reporting. The successor is `worker.py` too, started through `DaemonClient::start_agent` on the quitter's pane id and tab membership, and logs what it reads to `successor-received.log`.
-- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) control first — `delegate --to quitter` exits 0 and the worker reads its pointer, and a second `delegate --to quitter` exits non-zero saying the worker `still owes a work-done`. The worker exits on its own, the successor becomes the role's live agent, and `delegate --to quitter` WITHOUT `--supersede` exits 0 and the successor reads the `worker-task-quitter.md` pointer.
-- **Why it exists:** the L2 counterpart of `orchestration/delegate/050`, through the real CLI's exit code. Confirmed red on `main` at `e0b143e9` (`exit=Some(1)`, "every worker it reached still owes a work-done for an earlier delegation").
+- **Agent:** none. The `delegate-exited-worker` fixture's `quitter` role (`clear = false`) runs `worker.py`, which exits on a trigger file WITHOUT reporting. The successor is `worker.py` too, started through `DaemonClient::start_agent` on the quitter's pane id and tab membership after `StopAgent` closes that pane (issue #49: the daemon keeps a pane's id until then), and logs what it reads to `successor-received.log`.
+- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) control first — `delegate --to quitter` exits 0 and the worker reads its pointer, and a second `delegate --to quitter` exits non-zero saying the worker `still owes a work-done`. The worker exits on its own, its pane is closed, the successor becomes the role's live agent, and `delegate --to quitter` WITHOUT `--supersede` exits 0 and the successor reads the `worker-task-quitter.md` pointer.
+- **Why it exists:** shows through the real CLI's exit code that a successor on a closed pane is delegated to without `--supersede`. The close itself drops what the old worker owed, so this does not on its own pin issue #1531's retirement; `orchestration/delegate/050` does.
 - **Does not assert:** what the orchestrator's pane shows for the refusal; the TUI opening the successor's pane itself (the test sends the `StartAgent` a TUI would send).
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `python3` stand-in roles).
 
@@ -8908,17 +9046,17 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux (unix-only — raw-mode shell observer).
 
 ##### orchestration/work-done/014 — An agent that takes the pane id of a worker that EXITED ON ITS OWN does not inherit that worker's delegation commission: its `work-done` is reported as unsolicited and the last commissioned report stays filed (issue #507).
-- **Layer:** fast integration (`tests/work_done_reporting.rs`: real `handle_delegate` + `handle_work_done` against daemon-owned PTYs, and the registry's own `spawn_agent` for the successor — the spawn the daemon's `StartAgent` makes; no `e2e` feature gate).
+- **Layer:** fast integration (`tests/work_done_reporting.rs`: real `handle_delegate` + `handle_work_done` against daemon-owned PTYs, and the registry's own `spawn_agent` for the successor; no `e2e` feature gate).
 - **Agent:** none (raw no-echo `cat` orchestrator observer; the first worker is a shell loop that exits on a trigger file, the successor is `cat`). Both delegation watches are off (`worker_response_timeout_minutes = 0`) and `roles = []` keeps `clear` unresolved, so each delegate reaches the live worker without a respawn.
 - **Asserts:** control first — a delegate answered by the first worker is filed at `.dot-agent-deck/work-done-coder.md` (sentinel `commissioned-report-body-5e2c`) and named once in the orchestrator's inbox. A second delegate's task is then posted to the first worker's inbox and the ledger owes that commission to that agent. The worker's process exits on its own (no `StopAgent`, no `begin_pane_close`), a different agent takes the same pane id and reports `work-done`: the orchestrator's inbox still names the filed report exactly once, receives the successor's report labelled unsolicited with its sentinel, and `work-done-coder.md` still holds the commissioned report (PRD #1666 S5). PRD #1666 part 3, round 5 (plan D10, §8, rewritten on purpose): a report that names no task is a note, and its label is now `This report names no task, so the deck marked no task complete`.
-- **Why it exists:** the natural-exit sweep deliberately leaves commissions standing, so the predecessor's was still owed (its TTL is 7 days) and the successor's first `work-done` spent it: credited as delegated work and filed over the role's report. Confirmed red on `main` at `c7ef92f9` (a second "has completed their task" pointer, `left: 2`), and red again with only the crediting-time retire disabled. The keep-what-is-queued half and a successor that was itself delegated to are unit-tested (`agent_pty::spawn_tests::commission_ledger_retires_what_only_a_previous_occupant_owed`, `commission_ledger_keeps_the_queued_commission_by_arm_id`, `commission_ledger_retires_a_predecessor_s_commission_beside_the_successor_s_own`); the same scenario through the real binary is `orchestration/work-done/015`.
+- **Why it exists:** the natural-exit sweep deliberately leaves commissions standing, so the predecessor's was still owed (its TTL is 7 days) and the successor's first `work-done` spent it: credited as delegated work and filed over the role's report. Confirmed red on `main` at `c7ef92f9` (a second "has completed their task" pointer, `left: 2`), and red again with only the crediting-time retire disabled. The keep-what-is-queued half and a successor that was itself delegated to are unit-tested (`agent_pty::spawn_tests::commission_ledger_retires_what_only_a_previous_occupant_owed`, `commission_ledger_keeps_the_queued_commission_by_arm_id`, `commission_ledger_retires_a_predecessor_s_commission_beside_the_successor_s_own`); the real-binary counterpart, which closes the pane first, is `orchestration/work-done/015`.
 - **Does not assert:** a successor that arrives through `pane restart` or a `clear = true` respawn (those retire on replacement, issue #590); the idle-worker and silent-worker watches, which the exit sweep already retires; a successor reporting while a delegate to the pane is still queued, which is credited to that queued commission by design.
 - **Platform coverage:** mac+linux (unix-only — raw-mode shell observer).
 
-##### orchestration/work-done/015 — Complete a commissioned task, delegate again, then let the worker exit naturally and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
+##### orchestration/work-done/015 — Complete a commissioned task, delegate again, then let the worker exit naturally, close its pane and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
 - **Layer:** L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
-- **Asserts:** Complete a commissioned task, delegate again, then let the worker exit naturally and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
+- **Asserts:** Complete a commissioned task, delegate again, then let the worker exit naturally, close its pane (issue #49) and start a successor in the same pane. Its report, which names no task, reaches the orchestrator inbox as a note that completes no task and leaves the earlier commissioned report file intact.
 - **Test:** `work_done_015_a_successor_in_an_exited_worker_s_pane_is_not_credited_with_its_task` in `tests/e2e_delegate_exited_worker.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
 - **Platform coverage:** mac+linux.
@@ -9359,7 +9497,7 @@ without depending on the config struct API.
 ##### orchestration/identity/008 — A run title is keyed by the RESOLVED title plus the orchestration cwd, and a title whose every pane has exited can be claimed again (issue #555).
 - **Layer:** fast integration (as `orchestration/identity/007`).
 - **Agent:** none — `cat` stand-ins, plus a holder that exits when a marker file appears.
-- **Asserts:** a tab started with no typed name runs under its canonical orchestration name, and a second tab typing that name in the same directory is refused (the `unwrap_or(name)` fallback the tab label and the form's snapshot apply); the same resolved title in a different directory starts, while a SYMLINK to the holder's directory is the same key and is refused; a title carrying control bytes — which the registry drops, so the tab shows its canonical name — claims that canonical name and collides with the untitled tab in the other directory; and once the holder's only pane has exited — its role-map entry still standing, since only a pane close unregisters one — and an unrelated non-orchestration agent has reused its pane id, the refused tab's start succeeds. Verified load-bearing one change at a time (PR #1336 review): comparing the cwd uncanonicalised admits the alias; claiming the unvalidated title admits the control-byte tab; deciding liveness by joining `pane_orchestration_map` to the registry by pane id reads the successor as the holder and refuses the last start.
+- **Asserts:** a tab started with no typed name runs under its canonical orchestration name, and a second tab typing that name in the same directory is refused (the `unwrap_or(name)` fallback the tab label and the form's snapshot apply); the same resolved title in a different directory starts, while a SYMLINK to the holder's directory is the same key and is refused; a title carrying control bytes — which the registry drops, so the tab shows its canonical name — claims that canonical name and collides with the untitled tab in the other directory; and once the holder's only pane has exited — its role-map entry still standing, since only a pane close unregisters one — a client's start on its pane id is refused (issue #49), and an unrelated non-orchestration agent the registry itself spawns there has reused it, the refused tab's start succeeds. Verified load-bearing one change at a time (PR #1336 review): comparing the cwd uncanonicalised admits the alias; claiming the unvalidated title admits the control-byte tab; deciding liveness by joining `pane_orchestration_map` to the registry by pane id reads the successor as the holder and refuses the last start.
 - **Does not assert:** a daemon restart, which loses the title record with the role maps beside it; a directory that cannot be resolved, whose key falls back to the path as given; the TUI.
 - **Platform coverage:** mac+linux (unix-only — PTY stand-ins over a Unix socket).
 
@@ -16758,7 +16896,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_input_fence.rs`, `tests/support/input_fence.rs`), real daemon and attach sockets, no assumption variable or fence control.
 - **Agent:** a copy of the native test executable, in raw terminal mode; no real agent or credential.
-- **Asserts:** empty frames add no bytes; ordered frames preserve split terminal sequences, NUL, BEL and a paste larger than 1 MiB, plus byte-split OSC 10/11 replies, Ctrl+G key encodings (including key release) and candidates inside a paste; a reattached connection continues the same byte stream; a real resize reaches the slave's `TIOCGWINSZ`; after natural exit, the predecessor's stream ends or refuses and only the replacement's own sentinel reaches its terminal. Exact raw captures and a fixture-side drain plus a stability window detect loss, duplication and late leakage.
+- **Asserts:** empty frames add no bytes; ordered frames preserve split terminal sequences, NUL, BEL and a paste larger than 1 MiB, plus byte-split OSC 10/11 replies, Ctrl+G key encodings (including key release) and candidates inside a paste; a reattached connection continues the same byte stream; a real resize reaches the slave's `TIOCGWINSZ`; after natural exit and the pane's close (issue #49), the predecessor's stream ends or refuses and only the replacement's own sentinel reaches its terminal. Exact raw captures and a fixture-side drain plus a stability window detect loss, duplication and late leakage.
 - **Does not assert:** forced short `write(2)` returns or partial/error physical outcomes: the writer-replacement seam is private to unit tests, and no attach-level fault injection exists. The large paste drives the real writer but does not claim to force a short syscall. It does not assert rendering, logical ticket bookkeeping, a real agent, or C1. These are equivalence guards expected to be GREEN on the pre-Q35-15 base.
 - **Platform coverage:** Linux.
 
@@ -18895,6 +19033,27 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** a real Claude Code drawing such a form (`question/live/003` denies a real prompt the deck lists whole), more questions than `MAX_QUESTIONS` (`question/hold/027`), or the desktop tile (`question/hold/026` covers both clients folding the clear).
 - **Platform coverage:** mac+linux.
 
+##### question/hold/029 — A closed Pi dialog puts the card back on the status it had.
+- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop and the daemon's own ingest, with client `AppState`s fed what it fans out).
+- **Agent:** none (a `/bin/sh` stand-in pane and synthetic Pi reports).
+- **Asserts:** an Idle card and a Working one with an active `bash` tool each read Needs Input while a dialog is held; once its connection closes the daemon, a client attached all along and one seeded from the snapshot mid-dialog read the earlier status again, and the active tool is unchanged.
+- **Does not assert:** a real Pi (`question/live/006`), or a client from before this change, which keeps Needs Input until Pi next reports.
+- **Platform coverage:** mac+linux.
+
+##### question/hold/030 — A closed Pi dialog overrides nothing reported since.
+- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop and the daemon's own ingest).
+- **Agent:** none (a `/bin/sh` stand-in pane and synthetic Pi reports).
+- **Asserts:** a second dialog opened after the first has closed goes back to Idle; a tool started while a dialog is open leaves the card Working; a new turn and another wait reported while one is open are both kept.
+- **Does not assert:** a Blocked Pi card, or a dialog opened over one still open (`question/hold/031`).
+- **Platform coverage:** mac+linux.
+
+##### question/hold/031 — A Pi dialog opened over one still open keeps the card on Needs Input.
+- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop and the daemon's own ingest).
+- **Agent:** none (a `/bin/sh` stand-in pane and synthetic Pi reports).
+- **Asserts:** with a first dialog still held, answering a second one over it leaves an Idle card on Needs Input, as does a further dialog after that; once Pi reports Idle the next dialog closes back to Idle.
+- **Does not assert:** a real Pi drawing the covered dialog again.
+- **Platform coverage:** mac+linux.
+
 ##### question/live/001 — A real Haiku permission is answered once at the keyboard and the command completes.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Claude Code, pinned Haiku 4.5, imported developer credentials and pre-seeded project trust.
@@ -18933,7 +19092,7 @@ The desktop's question age and its notification. These tests live in the webview
 ##### question/live/006 — Another Pi extension's selector shows on the card and clears when answered at the keyboard, without a model or credential.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_pi_questions.rs`), offline and credential-free.
 - **Agent:** real Pi TUI with the deck's production extension and a stand-in slash-command extension; no model call.
-- **Asserts:** the select dialog's real labels and pending question; choosing Blue at the keyboard (Down, Down, Enter) resolves Blue to the asking extension, the dialog closes, Pi visibly reports the selected value, and the card's question clears.
+- **Asserts:** the select dialog's real labels and pending question; choosing Blue at the keyboard (Down, Down, Enter) resolves Blue to the asking extension, the dialog closes, Pi visibly reports the selected value, the card's question clears and the card reads Idle again, as before the dialog.
 - **Does not assert:** a live model, confirm/input dialogs or Pi's undocumented API stability beyond this installed version.
 - **Platform coverage:** mac+linux; runtime skip when Pi is absent (failure with `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`).
 

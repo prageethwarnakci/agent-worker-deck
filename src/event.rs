@@ -1226,9 +1226,18 @@ pub const QUESTION_RELEASED_BY_DECK_METADATA_VALUE: &str = "1";
 /// [`EventType::Unknown`] carrying [`QUESTION_RESOLVED_METADATA_KEY`], so a
 /// reader that knows the key drops the question and every reader leaves the
 /// status alone — an older client decodes `unknown` as the no-op it has always
-/// been. The daemon's alone: stripped from every producer frame, and
+/// been. The one exception is a release that also carries
+/// [`QUESTION_RESTORE_STATUS_METADATA_KEY`]. The daemon's alone: stripped from every producer frame, and
 /// [`AgentEvent::is_daemon_synthetic`] counts it.
 pub const QUESTION_RELEASED_BY_DECK_METADATA_KEY: &str = "question_released_by_deck";
+
+/// The status a card had before a Pi dialog put it on Needs Input, on the
+/// daemon's release event ([`QUESTION_RELEASED_BY_DECK_METADATA_KEY`]) once the
+/// dialog closes: a reader whose card still shows that Needs Input goes back to
+/// it. The value is the status's own wire name. A reader from before it ignores
+/// the key and keeps Needs Input until Pi next reports. The daemon's alone:
+/// stripped from every producer frame.
+pub const QUESTION_RESTORE_STATUS_METADATA_KEY: &str = "question_restore_status";
 
 /// Issue #1981 M8 (PR #2010 review): when the daemon received a producer's
 /// event, in Unix nanoseconds, set on every event admitted from a producer

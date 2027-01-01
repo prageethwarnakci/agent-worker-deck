@@ -192,6 +192,35 @@ pub fn observe(endpoint: &impl Endpoint, agent: &str) -> Pane {
     }
 }
 
+/// Close the pane of the exited agent `agent`, then [`start`] a successor under
+/// its pane id `name`, which the daemon keeps until then (issue #49).
+pub fn start_in_closed_pane(
+    endpoint: &impl Endpoint,
+    agent: &str,
+    name: &str,
+    extra: Value,
+) -> Pane {
+    let stopped = inbox::attach(endpoint, json!({"op":"stop-agent","id":agent}));
+    assert_eq!(stopped["ok"], true, "close the exited pane: {stopped}");
+    let mut req = json!({"op":"start-agent", "command":command(endpoint.cwd()),
+        "cwd":endpoint.cwd(), "rows":40, "cols":160,
+        "env":[["DOT_AGENT_DECK_PANE_ID",name]], "display_name":name});
+    req.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let reply = RefCell::new(Value::Null);
+    // The stop's reply comes before the daemon lets the pane id go.
+    common::wait_until(Duration::from_secs(10), || {
+        *reply.borrow_mut() = inbox::attach(endpoint, req.clone());
+        !reply.borrow()["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("Duplicate pane id"))
+    });
+    let reply = reply.into_inner();
+    assert_eq!(reply["ok"], true, "start routing stand-in: {reply}");
+    observe(endpoint, reply["id"].as_str().unwrap())
+}
+
 pub fn start(endpoint: &impl Endpoint, name: &str, extra: Value) -> Pane {
     let mut req = json!({"op":"start-agent", "command":command(endpoint.cwd()),
         "cwd":endpoint.cwd(), "rows":40, "cols":160,
@@ -1314,8 +1343,9 @@ pub fn successor_worker_report() {
         .status()
         .unwrap();
     notice(&daemon, &orch, "exited");
-    let new = start(
+    let new = start_in_closed_pane(
         &daemon,
+        &worker.agent,
         &worker.id,
         json!({"tab_membership":record.tab_membership}),
     );
