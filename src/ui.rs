@@ -6380,6 +6380,29 @@ fn retire_slots_a_restart_left(
     }
 }
 
+/// Whether the keyboard belongs to a pane: the person is typing in one, or a
+/// prompt the deck opened over their typing will hand the keyboard back to it
+/// when it closes. A newly started agent must not take it then.
+fn keyboard_is_with_a_pane(ui: &UiState) -> bool {
+    let resumes = match ui.mode {
+        UiMode::TrustPrompt => ui
+            .trust_prompt
+            .as_ref()
+            .and_then(|prompt| match prompt.purpose {
+                TrustPromptPurpose::Request { return_to, .. } => Some(return_to),
+                _ => None,
+            }),
+        UiMode::AgentPermissionPrompt => ui
+            .agent_permission_prompt
+            .as_ref()
+            .map(|prompt| prompt.return_to),
+        UiMode::AntigravityNotice => Some(ui.antigravity_notice_resume),
+        UiMode::StartupNotice => startup_notice_view::resume_mode(ui),
+        mode => Some(mode),
+    };
+    resumes == Some(UiMode::PaneInput)
+}
+
 /// Build one live orchestration tab from a daemon [`OrchestrationSurface`].
 /// Idempotent on the role pane ids, so a duplicate broadcast (or a race with a
 /// reconnect that already hydrated the tab) doesn't double-build.
@@ -6710,15 +6733,22 @@ fn surface_one_orchestration(
                 // tab itself so switching to it later lands on the role that
                 // was actually just spawned, rather than yanking focus away
                 // from whatever tab the operator is looking at right now.
-                if existing_tab_index == tab_manager.active_index() {
-                    let _ = embedded.focus_pane(&role.pane_id);
-                }
-                if let Some(Tab::Orchestration {
-                    focused_role_pane_id,
-                    ..
-                }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
-                {
-                    *focused_role_pane_id = Some(role.pane_id.clone());
+                //
+                // On screen with the keyboard in a pane, neither happens: the
+                // new role would receive the rest of what is being typed, and
+                // the tab's remembered pane is what is drawn.
+                let on_screen = existing_tab_index == tab_manager.active_index();
+                if !(on_screen && keyboard_is_with_a_pane(ui)) {
+                    if on_screen {
+                        let _ = embedded.focus_pane(&role.pane_id);
+                    }
+                    if let Some(Tab::Orchestration {
+                        focused_role_pane_id,
+                        ..
+                    }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
+                    {
+                        *focused_role_pane_id = Some(role.pane_id.clone());
+                    }
                 }
                 // Issue #868: the New-Pane-form-opened path
                 // (`open_orchestration_tab`) captures a `SavedPane {
@@ -57528,6 +57558,100 @@ mod tests {
         surface_one_orchestration(&state, &embedded, &mut tabs, surface, &deck, &mut ui);
         assert_eq!(tabs.tab_count(), 2, "the worker got a tab of its own");
         assert_eq!(cards_by_pane(&state), [AgentType::Codex]);
+    }
+
+    /// Scenario: a team that starts agents on demand is on screen with its lead
+    /// focused. A worker the deck starts while the person is typing to the lead,
+    /// also while a notice is open over that typing, joins the tab and leaves
+    /// the keyboard with the lead. In command mode the new worker takes focus.
+    #[spec("orchestration/on-demand/025")]
+    #[test]
+    fn on_demand_025_a_new_instance_leaves_the_keyboard_where_you_are_typing() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join(crate::project_config::CONFIG_FILE_NAME),
+            "[[orchestrations]]\nname = 'team'\non_demand = true\n\
+             [[orchestrations.roles]]\nname = 'lead'\ncommand = 'claude'\nstart = true\n\
+             [[orchestrations.roles]]\nname = 'worker'\ncommand = 'claude'\n",
+        )
+        .unwrap();
+        let mut team = load_project_config(project.path())
+            .unwrap()
+            .unwrap()
+            .orchestrations
+            .remove(0);
+        team.roles.truncate(1);
+        let cwd = project.path().to_str().unwrap().to_owned();
+        let deck = crate::daemon_client::Incarnation::from(Some("a".to_string()));
+        let embedded = Arc::new(EmbeddedPaneController::for_render_only_tests());
+        embedded.insert_attached_pane_for_tests("lead-pane", "1", Some(deck.clone()));
+        let mut tabs = TabManager::new(embedded.clone() as Arc<dyn PaneController>);
+        tabs.open_orchestration_tab_with_existing_role_panes(
+            &team,
+            &cwd,
+            vec![Some("lead-pane".into())],
+            None,
+            Some("unit"),
+        )
+        .unwrap();
+        if let Tab::Orchestration {
+            focused_role_pane_id,
+            ..
+        } = tabs.active_tab_mut()
+        {
+            *focused_role_pane_id = Some("lead-pane".into());
+        }
+        embedded.focus_pane("lead-pane").unwrap();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        state
+            .blocking_write()
+            .learn_stream_incarnation(deck.clone());
+        let mut ui = default_ui();
+        let mut start = |ui: &mut UiState, number: u32| {
+            let pane_id = format!("worker-pane-{number}");
+            embedded.insert_attached_pane_for_tests(
+                &pane_id,
+                &format!("{}", number + 1),
+                Some(deck.clone()),
+            );
+            let surface = OrchestrationSurface {
+                name: "team".into(),
+                cwd: cwd.clone(),
+                display_title: None,
+                orchestration_id: Some("unit".into()),
+                roles: vec![crate::event::OrchestrationSurfaceRole {
+                    pane_id: pane_id.clone(),
+                    role_index: 1,
+                    role_name: format!("worker-{number}"),
+                    is_start_role: false,
+                    on_demand_instance: true,
+                }],
+                context_path: None,
+            };
+            surface_one_orchestration(&state, &embedded, &mut tabs, surface, &deck, ui);
+            assert!(tabs.tab_index_for_pane(&pane_id).is_some(), "{pane_id}");
+            let Tab::Orchestration {
+                focused_role_pane_id,
+                ..
+            } = tabs.active_tab()
+            else {
+                panic!("the team's tab is on screen");
+            };
+            (embedded.focused_pane_id(), focused_role_pane_id.clone())
+        };
+        let lead = Some("lead-pane".to_string());
+
+        ui.mode = UiMode::PaneInput;
+        assert_eq!(start(&mut ui, 1), (lead.clone(), lead.clone()));
+        assert_eq!(ui.mode, UiMode::PaneInput);
+
+        ui.mode = UiMode::AntigravityNotice;
+        ui.antigravity_notice_resume = UiMode::PaneInput;
+        assert_eq!(start(&mut ui, 2), (lead.clone(), lead.clone()));
+
+        ui.mode = UiMode::Normal;
+        let third = Some("worker-pane-3".to_string());
+        assert_eq!(start(&mut ui, 3), (third.clone(), third));
     }
 
     /// Scenario: a saved, approved team's project is on a disk that suits no

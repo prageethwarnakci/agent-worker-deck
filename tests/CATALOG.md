@@ -9016,6 +9016,13 @@ without depending on the config struct API.
 
 ### Orchestration delegation
 
+##### orchestration/on-demand/025 — A newly started instance does not take the keyboard from the pane you are typing in.
+- **Layer:** L1 (`surface_one_orchestration` over seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none.
+- **Asserts:** with the team's tab on screen and its lead focused, a worker instance surfaced while typing, or while a notice is open over typing, joins the tab and leaves both the focused pane and the tab's remembered pane on the lead; in command mode both move to the new instance.
+- **Does not assert:** the live binary or a real delegate; an orchestration tab that is not on screen.
+- **Platform coverage:** mac+linux+windows.
+
 #### orchestration/start
 
 ##### orchestration/start/001 — A team whose instructions cannot be published is not started from the new-pane form.
