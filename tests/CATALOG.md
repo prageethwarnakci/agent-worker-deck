@@ -6368,7 +6368,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### prompt/leftover-keys/006 — A pause with no key pressed does not end the wait, and quitting still works.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** after the pause passes with no key, the next digit still opens nothing and a pause after it ends the wait; `Ctrl+C` is thrown away right after the close, and after a pause opens the quit dialog, which `Esc` closes with the wait still on.
+- **Asserts:** after the pause passes with no key, the next digit still opens nothing and a pause after it ends the wait; `Ctrl+C` is thrown away even once a pause has passed with no key, and opens the quit dialog after the pause that follows it.
 - **Test:** `leftover_keys_006_a_pause_before_the_first_key_ends_nothing` in `src/ui.rs`
 - **Does not assert:** the quit itself.
 - **Platform coverage:** mac+linux.

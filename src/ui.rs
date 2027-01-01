@@ -8552,7 +8552,7 @@ fn handle_copy_mode_key(key: KeyEvent, ui: &mut UiState) -> Action {
 /// them on; in any other mode it goes into the deck's own text field that has
 /// the keyboard, or nowhere ([`paste_into_own_field`]).
 fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
-    if ignore_leftover_key(ui, None) {
+    if ignore_leftover_key(ui) {
         return;
     }
     if ui.mode == UiMode::PaneInput
@@ -10303,7 +10303,7 @@ enum LeftoverKeys {
     Off,
     /// Typing was ended then, and no key or paste has been thrown away yet:
     /// the next one is, however long it takes to arrive.
-    Waiting(std::time::Instant),
+    Waiting,
     /// The last key or paste was thrown away then. [`LEFTOVER_KEYS_PAUSE`] of
     /// quiet after it ends this.
     Since(std::time::Instant),
@@ -10317,7 +10317,7 @@ fn take_typing_away(ui: &mut UiState) {
     if ui.mode == UiMode::PaneInput {
         ui.mode = UiMode::Normal;
     }
-    ui.leftover_keys = LeftoverKeys::Waiting(std::time::Instant::now());
+    ui.leftover_keys = LeftoverKeys::Waiting;
 }
 
 /// Whether the key or paste being handled is thrown away as left over
@@ -10326,22 +10326,12 @@ fn take_typing_away(ui: &mut UiState) {
 /// this, so keys that queued while a frame was slow to draw are thrown away
 /// however late they are read.
 ///
-/// Quitting stays possible: `Ctrl+C` passes when nothing has been thrown away
-/// and a pause has passed since typing ended, and the quit and stop dialogs
-/// take their keys.
-fn ignore_leftover_key(ui: &mut UiState, key: Option<&KeyEvent>) -> bool {
+/// `Ctrl+C` is thrown away like any other key and works again once the wait
+/// ends; the quit and stop dialogs take their keys.
+fn ignore_leftover_key(ui: &mut UiState) -> bool {
     let now = std::time::Instant::now();
-    let quit = key.is_some_and(|key| {
-        key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
-    });
-    match ui.leftover_keys {
-        LeftoverKeys::Off => return false,
-        LeftoverKeys::Waiting(at)
-            if quit && now.saturating_duration_since(at) >= LEFTOVER_KEYS_PAUSE =>
-        {
-            return false;
-        }
-        _ => {}
+    if ui.leftover_keys == LeftoverKeys::Off {
+        return false;
     }
     if matches!(ui.mode, UiMode::QuitConfirm | UiMode::StopConfirm) {
         return false;
@@ -20897,7 +20887,7 @@ fn handle_key_event(
 ) -> Flow {
     observe_command_mode_edge(ui, std::time::Instant::now());
     observe_key_press(ui, &key, std::time::Instant::now());
-    if ignore_leftover_key(ui, Some(&key)) {
+    if ignore_leftover_key(ui) {
         return Flow::Continue;
     }
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
@@ -50167,9 +50157,9 @@ mod tests {
 
     /// Scenario: The typed-in pane is closed elsewhere and the pause passes
     /// with no key pressed. The next digit still opens nothing and only then
-    /// does a pause end the wait. `Ctrl+C` right after a close is thrown away;
-    /// after a pause it opens the quit dialog, whose `Esc` works, and the keys
-    /// after that are still thrown away.
+    /// does a pause end the wait. `Ctrl+C` after a close is thrown away even
+    /// once a pause has passed with no key, and opens the quit dialog after
+    /// the pause that follows it.
     #[spec("prompt/leftover-keys/006")]
     #[test]
     fn leftover_keys_006_a_pause_before_the_first_key_ends_nothing() {
@@ -50186,17 +50176,14 @@ mod tests {
         let mut quitting = TwoAgentDeck::new(SplitStage::Default, false);
         quitting.ui.mode = UiMode::PaneInput;
         quitting.closed_elsewhere("p0");
-        let closed_a_pause_ago =
-            LeftoverKeys::Waiting(std::time::Instant::now() - LEFTOVER_KEYS_PAUSE);
+        quitting.pause();
         quitting.draw_and_press(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(quitting.ui.mode, UiMode::Normal, "right after the close");
+        assert_eq!(quitting.ui.mode, UiMode::Normal);
+        assert_eq!(quitting.status(), Some(LEFTOVER_KEYS_MESSAGE));
 
-        quitting.ui.leftover_keys = closed_a_pause_ago;
+        quitting.pause();
         quitting.draw_and_press(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(quitting.ui.mode, UiMode::QuitConfirm);
-        quitting.draw_and_press(KeyCode::Esc, KeyModifiers::NONE);
-        assert_eq!(quitting.ui.mode, UiMode::Normal);
-        quitting.assert_leftovers_thrown_away();
     }
 
     /// Scenario: With the sidebar hidden, then with the pane zoomed, press
