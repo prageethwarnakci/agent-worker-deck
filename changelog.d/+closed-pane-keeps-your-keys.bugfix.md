@@ -1,0 +1,1 @@
+When the agent you are typing to is closed or stops taking input without you closing it, the rest of what you type is now ignored until you pause for a second, and the status line says so. Before, those keys acted as commands, so a digit or Enter could open another agent and send it the rest of your sentence.

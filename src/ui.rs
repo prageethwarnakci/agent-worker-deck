@@ -1742,6 +1742,14 @@ impl NewPaneFormState {
 /// transient info messages don't linger past their usefulness.
 const STATUS_MESSAGE_TTL: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// How long the keyboard must be quiet after the deck itself took the person
+/// out of typing before keys act again ([`take_typing_away`]). Long enough to
+/// outlast the gaps inside a sentence and a held key's repeat delay.
+const LEFTOVER_KEYS_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What the status line says while leftover keys are thrown away.
+const LEFTOVER_KEYS_MESSAGE: &str = "Pane closed to typing: keys ignored until you pause";
+
 /// PRD #341 M3 (Decision 2) — how long the big `COMMAND MODE` banner stays up
 /// after entering command mode before it decays to the persistent bottom-bar
 /// chip.
@@ -2680,6 +2688,10 @@ struct UiState {
     /// ([`key_held_since_before_arming`]), and What's new ignores a closing key
     /// first pressed before it opened.
     key_press: Option<KeyPress>,
+    /// Set while keys are thrown away because the deck, not the person, ended
+    /// their typing ([`take_typing_away`]): when that happened, or when the
+    /// last such key arrived.
+    leftover_keys_since: Option<std::time::Instant>,
     /// PRD #211: this process's session over the notice's state file, shared
     /// with the desktop app ([`config::antigravity_notice_path`]). It holds
     /// what could not be saved, and says the first problem once.
@@ -3370,6 +3382,7 @@ impl UiState {
             antigravity_notice_pending: false,
             reminder_opened_at: None,
             key_press: None,
+            leftover_keys_since: None,
             antigravity_notice: config::AntigravityNoticeSession::new(
                 config::antigravity_notice_path(),
             ),
@@ -5959,7 +5972,7 @@ fn apply_pane_closure(
         .as_ref()
         .is_some_and(|o| o.tab_removed && o.was_active);
     if ui.mode == UiMode::PaneInput && (left_active_tab || was_focused) {
-        ui.mode = UiMode::Normal;
+        take_typing_away(ui);
     }
     if tab_outcome.as_ref().is_some_and(|o| o.tab_removed) {
         ui.status_message = Some((
@@ -6243,7 +6256,7 @@ fn process_restart_drops(
         ui.pane_names.remove(pane_id);
     }
     if ui.mode == UiMode::PaneInput && (left_active_tab || left_focused_pane) {
-        ui.mode = UiMode::Normal;
+        take_typing_away(ui);
     }
     if !stopped.agents.is_empty() {
         let notice = ui.restart_notice.get_or_insert_with(RestartNotice::default);
@@ -6374,7 +6387,7 @@ fn retire_slots_a_restart_left(
             }
         }
         if ui.mode == UiMode::PaneInput && outcome.tab_removed && outcome.was_active {
-            ui.mode = UiMode::Normal;
+            take_typing_away(ui);
         }
         ui.mark_session_dirty();
     }
@@ -8432,6 +8445,10 @@ fn leave_copy_mode_on_pane(ui: &mut UiState, pane_id: &str) {
         .as_ref()
         .is_some_and(|copy| copy.pane_id() == pane_id)
     {
+        // Its keys were meant for the pane as typing's are.
+        if ui.mode == UiMode::CopyMode {
+            take_typing_away(ui);
+        }
         leave_copy_mode(ui);
     }
 }
@@ -8530,6 +8547,9 @@ fn handle_copy_mode_key(key: KeyEvent, ui: &mut UiState) -> Action {
 /// them on; in any other mode it goes into the deck's own text field that has
 /// the keyboard, or nowhere ([`paste_into_own_field`]).
 fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
+    if ignore_leftover_key(ui) {
+        return;
+    }
     if ui.mode == UiMode::PaneInput
         && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
         && let Some(pane_id) = embedded.focused_pane_id()
@@ -10271,6 +10291,44 @@ fn observe_dropped_input(ui: &mut UiState, event: &Event, now: std::time::Instan
     }
 }
 
+/// End typing the person did not end: their pane closed, was lost or stopped
+/// taking input. What they are still typing was meant for that pane, so it is
+/// thrown away until they pause ([`ignore_leftover_key`]) rather than read as
+/// commands, where a digit or `Enter` would open another agent and send it the
+/// rest.
+fn take_typing_away(ui: &mut UiState) {
+    if ui.mode == UiMode::PaneInput {
+        ui.mode = UiMode::Normal;
+    }
+    ui.leftover_keys_since = Some(std::time::Instant::now());
+}
+
+/// Whether the key or paste being handled is thrown away as left over
+/// ([`take_typing_away`]). Each one restarts the pause and says why on the
+/// status line. Only [`end_leftover_keys_after_pause`] and a mouse press end
+/// this, so keys that queued while a frame was slow to draw are thrown away
+/// however late they are read.
+fn ignore_leftover_key(ui: &mut UiState) -> bool {
+    if ui.leftover_keys_since.is_none() {
+        return false;
+    }
+    let now = std::time::Instant::now();
+    ui.leftover_keys_since = Some(now);
+    ui.status_message = Some((LEFTOVER_KEYS_MESSAGE.to_string(), now));
+    true
+}
+
+/// Take keys again once [`LEFTOVER_KEYS_PAUSE`] has passed with none. The
+/// caller has found no input waiting to be read.
+fn end_leftover_keys_after_pause(ui: &mut UiState, now: std::time::Instant) {
+    if ui
+        .leftover_keys_since
+        .is_some_and(|since| now.saturating_duration_since(since) >= LEFTOVER_KEYS_PAUSE)
+    {
+        ui.leftover_keys_since = None;
+    }
+}
+
 /// Drop the input already queued ([`drop_input`]).
 fn drop_queued_input(ui: &mut UiState) -> std::io::Result<()> {
     let mut queued = crate::terminal_input::take_pending()?.into_iter();
@@ -10994,7 +11052,7 @@ fn apply_stream_rejection_feedback(
     // the agent live, and what the person types next goes to it, so the
     // pane keeps its input, as the desktop's tile keeps it.
     if !crate::inbox_display::input_rejection_keeps_typing(reason) {
-        ui.mode = UiMode::Normal;
+        take_typing_away(ui);
     }
     true
 }
@@ -11616,7 +11674,7 @@ fn reconcile_pane_input_scrollback(ui: &mut UiState, pane: &dyn PaneController) 
     // frame stores, so every later frame takes the early return until something
     // focuses a pane again.
     if ui.mode == UiMode::PaneInput && pane.focused_pane_id().is_none() {
-        ui.mode = UiMode::Normal;
+        take_typing_away(ui);
     }
     let typing_into = match ui.mode {
         UiMode::PaneInput => pane.focused_pane_id(),
@@ -20794,6 +20852,9 @@ fn handle_key_event(
 ) -> Flow {
     observe_command_mode_edge(ui, std::time::Instant::now());
     observe_key_press(ui, &key, std::time::Instant::now());
+    if ignore_leftover_key(ui) {
+        return Flow::Continue;
+    }
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
     // dismissal happens HERE, at the top of the funnel, before the key has been
     // classified and before any handler can return — so it is structurally
@@ -23009,6 +23070,12 @@ pub fn run_tui(
             // Drain all pending events before re-rendering. This avoids a full
             // render cycle between each keystroke, which eliminates perceived typing
             // latency in PaneInput mode.
+            if ui.leftover_keys_since.is_some()
+                && !crate::terminal_input::poll(std::time::Duration::ZERO)?
+            {
+                end_leftover_keys_after_pause(&mut ui, std::time::Instant::now());
+            }
+
             if !poll_terminal_input(std::time::Duration::from_millis(16))? {
                 continue;
             }
@@ -23142,7 +23209,7 @@ pub fn run_tui(
                     && let Some(msg) = non_live_input_feedback(snapshot.pane_writable(&focused_id))
                 {
                     ui.status_message = Some((msg.to_string(), std::time::Instant::now()));
-                    ui.mode = UiMode::Normal;
+                    take_typing_away(&mut ui);
                     observe_dropped_input(&mut ui, &ev, std::time::Instant::now());
                     drop_queued_input(&mut ui)?;
                     break;
@@ -23157,6 +23224,13 @@ pub fn run_tui(
                         break;
                     }
                     continue;
+                }
+
+                // A click is a deliberate act: what is typed after it is not
+                // left over from a pane that went away ([`take_typing_away`]).
+                if matches!(ev, Event::Mouse(m) if matches!(m.kind, crossterm::event::MouseEventKind::Down(_)))
+                {
+                    ui.leftover_keys_since = None;
                 }
 
                 // Handle mouse events: scroll, text selection, and copy.
@@ -49864,6 +49938,177 @@ mod tests {
     #[test]
     fn selection_023_deny_key_sends_nothing_to_any_pane() {
         assert_answer_key_sends_nothing('n');
+    }
+
+    impl TwoAgentDeck {
+        /// Another client closes `pane_id`: its card goes and the daemon's
+        /// report is applied as the live loop applies it.
+        fn closed_elsewhere(&mut self, pane_id: &str) {
+            self.snapshot
+                .sessions
+                .retain(|_, s| s.pane_id.as_deref() != Some(pane_id));
+            apply_pane_closure(
+                &self.state,
+                &*self.ctrl,
+                &mut self.tab_manager,
+                &mut self.ui,
+                &crate::state::PaneClosure {
+                    pane_id: pane_id.to_string(),
+                    agent_id: None,
+                    queued_at: Utc::now(),
+                },
+            );
+        }
+
+        /// The person stops typing for long enough, with nothing queued.
+        fn pause(&mut self) {
+            end_leftover_keys_after_pause(
+                &mut self.ui,
+                std::time::Instant::now() + LEFTOVER_KEYS_PAUSE,
+            );
+        }
+
+        /// Press `1`, `Enter` and a letter and paste, as the rest of a
+        /// sentence would: nothing is selected, focused or sent, and the
+        /// status line says why.
+        fn assert_leftovers_thrown_away(&mut self) {
+            let focused = self.ctrl.focused_pane_id();
+            let selected = self.ui.selected_index;
+            for code in [KeyCode::Char('1'), KeyCode::Char('b'), KeyCode::Enter] {
+                self.draw_and_press(code, KeyModifiers::NONE);
+                assert_eq!(self.ui.mode, UiMode::Normal, "{code:?}");
+                assert_eq!(self.ctrl.focused_pane_id(), focused, "{code:?}");
+                assert_eq!(self.ui.selected_index, selected, "{code:?}");
+                assert_eq!(self.status(), Some(LEFTOVER_KEYS_MESSAGE), "{code:?}");
+            }
+            forward_paste(&mut self.ui, &*self.ctrl, "2 bugs\n");
+            assert_eq!(self.sent(), [Vec::<u8>::new(), Vec::new()]);
+        }
+    }
+
+    /// Scenario: While the person types to one agent, another client closes
+    /// that agent's pane. A digit, `Enter`, letters and a paste that follow
+    /// do nothing and the status line says why; after a pause a digit opens a
+    /// card again.
+    #[spec("prompt/leftover-keys/001")]
+    #[test]
+    fn leftover_keys_001_the_rest_of_the_typing_does_nothing_until_a_pause() {
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        deck.ui.mode = UiMode::PaneInput;
+        deck.draw_and_press(KeyCode::Char('f'), KeyModifiers::NONE);
+        assert_eq!(deck.sent(), [b"f".to_vec(), Vec::new()], "control");
+
+        deck.closed_elsewhere("p0");
+        deck.ui.selected_index = Some(0);
+        deck.assert_leftovers_thrown_away();
+
+        // Less than the pause ends nothing.
+        end_leftover_keys_after_pause(&mut deck.ui, std::time::Instant::now());
+        deck.assert_leftovers_thrown_away();
+
+        deck.pause();
+        deck.draw_and_press(KeyCode::Char('1'), KeyModifiers::NONE);
+        assert_eq!(deck.ui.mode, UiMode::PaneInput);
+        assert_eq!(deck.ctrl.focused_pane_id().as_deref(), Some("p1"));
+    }
+
+    /// Scenario: The pane being typed in is closed elsewhere and a new pane
+    /// takes its id before the next key. Nothing typed reaches the new pane
+    /// until the person pauses and chooses it.
+    #[spec("prompt/leftover-keys/002")]
+    #[test]
+    fn leftover_keys_002_a_replacement_under_the_same_id_gets_nothing() {
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        deck.ui.mode = UiMode::PaneInput;
+        deck.closed_elsewhere("p0");
+        let mut successor = deck.ctrl.add_scroll_seam_pane("p0", 20, 60, b"");
+        deck.assert_leftovers_thrown_away();
+        assert!(successor.drain_bytes().is_empty());
+    }
+
+    /// Scenario: The typed-in pane goes away in each other way: a restart of
+    /// the deck, a pane that is simply gone at the next frame, a pane that
+    /// stops taking input, a team tab closed elsewhere, also while another
+    /// tab is on screen, and the pane copy mode is on. Each time the keys
+    /// that follow do nothing.
+    #[spec("prompt/leftover-keys/003")]
+    #[cfg(unix)]
+    #[test]
+    fn leftover_keys_003_every_way_the_pane_can_go_throws_the_rest_away() {
+        let typing = || {
+            let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+            deck.ui.mode = UiMode::PaneInput;
+            deck
+        };
+
+        let mut restarted = typing();
+        restarted
+            .ctrl
+            .mark_pane_lost_for_test("p0", crate::embedded_pane::PaneLostReason::DeckRestarted);
+        process_restart_drops(
+            &restarted.state,
+            &*restarted.ctrl,
+            &mut restarted.tab_manager,
+            &mut restarted.ui,
+        );
+        restarted.assert_leftovers_thrown_away();
+
+        let mut gone = typing();
+        gone.ctrl.forget_pane("p0");
+        reconcile_pane_input_scrollback(&mut gone.ui, &*gone.ctrl);
+        gone.assert_leftovers_thrown_away();
+
+        let mut refused = typing();
+        assert!(apply_stream_rejection_feedback(
+            &mut refused.ui,
+            Some("p0"),
+            "p0",
+            "exited",
+            std::time::Instant::now(),
+        ));
+        refused.assert_leftovers_thrown_away();
+
+        for on_screen in [true, false] {
+            let mut team = TwoAgentDeck::on_an_orchestration_tab(SplitStage::Default, false);
+            team.ui.mode = UiMode::PaneInput;
+            if !on_screen {
+                team.tab_manager.switch_to(0);
+                team.orchestration = false;
+            }
+            team.closed_elsewhere("p0");
+            team.closed_elsewhere("p1");
+            team.orchestration = false;
+            assert_eq!(team.tab_manager.tab_count(), 1, "the team tab closed");
+            team.assert_leftovers_thrown_away();
+        }
+
+        let mut copying = typing();
+        copying.ui.mode = UiMode::Normal;
+        enter_copy_mode(&mut copying.ui, &*copying.ctrl);
+        assert_eq!(copying.ui.mode, UiMode::CopyMode, "control");
+        copying.closed_elsewhere("p0");
+        copying.assert_leftovers_thrown_away();
+    }
+
+    /// Scenario: The person closes the pane they selected, through the close
+    /// confirmation, and the daemon then reports it closed. Nothing is thrown
+    /// away: their next digit opens the other card at once.
+    #[spec("prompt/leftover-keys/004")]
+    #[test]
+    fn leftover_keys_004_the_persons_own_close_swallows_nothing() {
+        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
+        deck.press(0, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(deck.ui.mode, UiMode::CloseConfirm);
+        deck.draw_and_press(KeyCode::Down, KeyModifiers::NONE);
+        deck.draw_and_press(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(deck.ui.mode, UiMode::Normal);
+        deck.closed_elsewhere("p0");
+        reconcile_pane_input_scrollback(&mut deck.ui, &*deck.ctrl);
+        assert!(deck.ui.leftover_keys_since.is_none());
+
+        deck.draw_and_press(KeyCode::Char('1'), KeyModifiers::NONE);
+        assert_eq!(deck.ui.mode, UiMode::PaneInput);
+        assert_eq!(deck.ctrl.focused_pane_id().as_deref(), Some("p1"));
     }
 
     /// Scenario: With the sidebar hidden, then with the pane zoomed, press

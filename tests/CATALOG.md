@@ -6323,6 +6323,48 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
 - **Platform coverage:** mac+linux.
 
+#### prompt/leftover-keys
+
+##### prompt/leftover-keys/001 — After another client closes the pane being typed in, the keys and pastes that follow do nothing until a pause.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** a digit, a letter, `Enter` and a paste select, focus and send nothing and the status line says why; a check before the pause has passed changes nothing; after it a digit opens a card.
+- **Test:** `leftover_keys_001_the_rest_of_the_typing_does_nothing_until_a_pause` in `src/ui.rs`
+- **Does not assert:** the live input loop (covered by `prompt/leftover-keys/005`).
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/002 — A new pane under the closed pane's id gets none of the leftover keys.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** the replacement receives no input and is not focused.
+- **Test:** `leftover_keys_002_a_replacement_under_the_same_id_gets_nothing` in `src/ui.rs`
+- **Does not assert:** an agent replaced inside a pane that stays open.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/003 — Every way the typed-in pane can go away throws the rest of the typing away.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** a deck restart, a pane gone at the next frame, a refused stream, a team tab closed while on screen or not, and a closed copy-mode pane each leave the next keys without effect.
+- **Test:** `leftover_keys_003_every_way_the_pane_can_go_throws_the_rest_away` in `src/ui.rs`
+- **Does not assert:** the daemon reports behind each of these.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/004 — The person's own close throws no keys away.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** after a confirmed `Ctrl+W` and the daemon's report of it, the next digit opens the other card.
+- **Test:** `leftover_keys_004_the_persons_own_close_swallows_nothing` in `src/ui.rs`
+- **Does not assert:** that the daemon stopped the agent.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/005 — Keys still arriving after another client stops the typed-in agent reach no agent in the real TUI.
+- **Layer:** L2 synthetic (real binary, isolated daemon, shell stand-ins).
+- **Agent:** none.
+- **Asserts:** `1` and `Enter` sent through the close leave the deck in command mode and the other agent with no input; after a pause `1` opens it and typing arrives.
+- **Test:** `leftover_keys_005_keys_still_arriving_after_a_remote_close_reach_no_agent` in `tests/e2e_leftover_keys.rs`
+- **Does not assert:** a mouse click ending the wait early.
+- **Platform coverage:** mac+linux.
+
 #### prompt/quit
 
 ##### prompt/quit/001 — `Ctrl+c` from command mode opens the quit confirmation dialog with three options: **Detach** (default), **Stop**, **Cancel**.
