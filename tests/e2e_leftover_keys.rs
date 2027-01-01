@@ -49,7 +49,7 @@ fn captured(path: &Path) -> String {
 }
 
 /// Scenario: Type to one of two agents in the real TUI and have another client
-/// stop it while the keys `1` and `Enter` keep arriving. The deck stays in
+/// stop it while the keys `1` and `Enter` keep arriving, faster than they are read. The deck stays in
 /// command mode, says the keys are ignored, and the other agent gets nothing;
 /// after a pause `1` opens the other agent and typing reaches it.
 #[spec("prompt/leftover-keys/005")]
@@ -100,6 +100,8 @@ fn leftover_keys_005_keys_still_arriving_after_a_remote_close_reach_no_agent() {
         .expect("stop the agent being typed to");
     assert!(stopped.ok, "stop: {:?}", stopped.error);
     // The person has not noticed: the keys keep coming, well inside the pause.
+    // Each `Enter` is held back while the pane has the keyboard, so this
+    // arrives faster than it is read: the deck must still notice the close.
     assert!(
         common::wait_until(WAIT, || {
             deck.send_keys(b"1\r");
@@ -110,7 +112,7 @@ fn leftover_keys_005_keys_still_arriving_after_a_remote_close_reach_no_agent() {
     );
     assert!(
         !common::wait_until(Duration::from_secs(2), || {
-            deck.send_keys(b"1\r");
+            deck.send_keys(b"\r");
             deck.snapshot_grid().contains(TYPING)
         }),
         "a leftover key opened an agent\n{}",

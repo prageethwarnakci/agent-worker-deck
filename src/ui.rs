@@ -1747,6 +1747,12 @@ const STATUS_MESSAGE_TTL: std::time::Duration = std::time::Duration::from_secs(1
 /// sentence and a held key's repeat delay.
 const LEFTOVER_KEYS_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How long the event loop goes on reading queued input in a pane before it
+/// draws a frame again. Input that arrives faster than it is handled, as a held
+/// `Enter` does ([`SUBMIT_DEBOUNCE`]), would otherwise keep the deck from
+/// drawing, or from noticing a closed pane, until it stops.
+const INPUT_BEFORE_DRAW_MAX: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// What the status line says while leftover keys are thrown away.
 const LEFTOVER_KEYS_MESSAGE: &str = "Pane closed to typing: keys ignored until you pause";
 
@@ -10351,7 +10357,20 @@ fn end_leftover_keys_after_pause(ui: &mut UiState, now: std::time::Instant) {
     if let LeftoverKeys::Since(last) = ui.leftover_keys
         && now.saturating_duration_since(last) >= LEFTOVER_KEYS_PAUSE
     {
-        ui.leftover_keys = LeftoverKeys::Off;
+        accept_keys_again(ui);
+    }
+}
+
+/// End the wait for leftover keys, and take down the status line saying they
+/// are ignored.
+fn accept_keys_again(ui: &mut UiState) {
+    ui.leftover_keys = LeftoverKeys::Off;
+    if ui
+        .status_message
+        .as_ref()
+        .is_some_and(|(msg, _)| msg == LEFTOVER_KEYS_MESSAGE)
+    {
+        ui.status_message = None;
     }
 }
 
@@ -23109,6 +23128,7 @@ pub fn run_tui(
             // Process events in a tight loop until the queue is empty.
             // G-fix7g: the mode the last frame drew, or the last event left.
             let mut seen_mode = ui.mode;
+            let reading_since = std::time::Instant::now();
             loop {
                 // PRD #1666 part 2 (G-fix7g): an event that changed the mode makes
                 // whatever the last frame drew of a confirmation another opening's,
@@ -23153,6 +23173,11 @@ pub fn run_tui(
                 // counts none of its choices as drawn.)
                 if confirmation_awaits_frame(&ui) {
                     drop_queued_input(&mut ui)?;
+                    break;
+                }
+
+                // What is still queued is read after the next frame.
+                if reading_since.elapsed() >= INPUT_BEFORE_DRAW_MAX {
                     break;
                 }
 
@@ -23258,7 +23283,7 @@ pub fn run_tui(
                 // left over from a pane that went away ([`take_typing_away`]).
                 if matches!(ev, Event::Mouse(m) if matches!(m.kind, crossterm::event::MouseEventKind::Down(_)))
                 {
-                    ui.leftover_keys = LeftoverKeys::Off;
+                    accept_keys_again(&mut ui);
                 }
 
                 // Handle mouse events: scroll, text selection, and copy.
@@ -50035,6 +50060,7 @@ mod tests {
         deck.assert_leftovers_thrown_away();
 
         deck.pause();
+        assert_eq!(deck.status(), None, "keys work, so nothing says otherwise");
         deck.draw_and_press(KeyCode::Char('1'), KeyModifiers::NONE);
         assert_eq!(deck.ui.mode, UiMode::PaneInput);
         assert_eq!(deck.ctrl.focused_pane_id().as_deref(), Some("p1"));
