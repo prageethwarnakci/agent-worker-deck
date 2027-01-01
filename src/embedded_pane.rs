@@ -205,8 +205,7 @@ enum StreamCmd {
 }
 
 /// Which agent a pane holds, counted per replacement, so that input typed at
-/// an agent that has since been replaced is thrown away rather than sent to
-/// its successor.
+/// an agent that has since been replaced is thrown away.
 #[derive(Default)]
 struct ChildGeneration {
     /// Replacements so far.

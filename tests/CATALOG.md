@@ -6432,7 +6432,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### prompt/leftover-keys/007 — When the agent in the typed-in pane is replaced, the replacement gets none of the typing.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** keys pressed before and after the deck notices are sent to no agent until a pause, also when a deck question is open over the typing; replacing the other pane's agent changes nothing.
+- **Asserts:** keys pressed before and after the deck notices are sent to no agent until a pause; a deck question or notice open over the typing returns to command mode when it closes, and a key pressed after the stop question is answered, by key or after a click, is sent to no agent; replacing the other pane's agent changes nothing.
 - **Test:** `leftover_keys_007_a_replaced_agent_gets_none_of_the_typing` in `src/ui.rs`
 - **Does not assert:** the reattach itself (covered by `prompt/leftover-keys/008`).
 - **Platform coverage:** mac+linux.
@@ -6456,9 +6456,17 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### prompt/leftover-keys/010 — A deck question that closes by itself passes no answering key on.
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** after the stop question or a trust review closes without an answer, `a` and `Enter` reach no agent; after a pause typing reaches it again.
+- **Asserts:** after the stop question or a trust review closes without an answer, `a` and `Enter` reach no agent; after a pause typing reaches it again, for the stop question also when no key was pressed before the pause.
 - **Test:** `leftover_keys_010_a_question_closing_by_itself_keeps_its_answer` in `src/ui.rs`
 - **Does not assert:** the daemon reports behind the closing.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/011 — An agent restarted in the typed-in pane gets none of the typing in the real TUI.
+- **Layer:** L2 synthetic (real binary and daemon, shell stand-ins).
+- **Agent:** none.
+- **Asserts:** after `pane restart` of the worker being typed to, keys still arriving reach no new agent, the deck returns to command mode and says the keys are ignored; after a pause `2` selects the worker again and typing reaches the new agent.
+- **Test:** `leftover_keys_011_a_restarted_agent_gets_none_of_the_typing` in `tests/e2e_leftover_keys.rs`
+- **Does not assert:** a restart under a deck question (covered by `prompt/leftover-keys/007`).
 - **Platform coverage:** mac+linux.
 
 #### prompt/quit
