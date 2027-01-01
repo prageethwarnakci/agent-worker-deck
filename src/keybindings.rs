@@ -571,7 +571,7 @@ fn removed_action_note(section: Section, name: &str) -> Option<&'static str> {
 /// The actions whose default `Ctrl+<letter>` chord also answers to the plain
 /// letter **in command mode** (PRD #1258): `d` (dashboard / back to the pane),
 /// `n` (new agent, unless the selected card is waiting for a permission answer,
-/// when `n` denies it as before), `w` (close, with its confirmation) and `z`
+/// when `n` sends nothing and says to answer in the pane), `w` (close, with its confirmation) and `z`
 /// (zoom). In a pane every letter still goes to the agent, and the chords keep
 /// working everywhere they did.
 ///
