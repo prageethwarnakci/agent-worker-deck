@@ -5737,8 +5737,29 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### daemon/service/022 — `daemon uninstall` does not call a drop-in's program the deck's daemon.
 - **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
 - **Agent:** none.
-- **Asserts:** with such a drop-in and the service active, the unit is removed, the drop-in stays, and the output names it and says what is running may not be the deck's daemon.
+- **Asserts:** with such a drop-in and the service active, the unit is removed, the drop-in stays, and the output names it, says what is running may not be the deck's daemon, and warns that `systemctl --user stop` ends the deck's agents if it is.
 - **Does not assert:** what a real systemd has running.
+- **Platform coverage:** linux.
+
+##### daemon/service/023 — `daemon install` says a program the service is still running has to be stopped.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with the service active, the drop-in refusal, and a second install with the drop-in gone and no daemon answering, both say what runs must be stopped, that `systemctl --user stop` ends the deck's agents if it is the deck's daemon, and name `daemon stop`.
+- **Does not assert:** what a real systemd has running.
+- **Platform coverage:** linux.
+
+##### daemon/service/024 — A failed drop-in query does not read as no drop-ins.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with the stand-in failing the `DropInPaths` query, `daemon install` fails without `enable`; `daemon uninstall` removes the unit and says the drop-ins could not be checked.
+- **Does not assert:** when a real `systemctl` fails this query.
+- **Platform coverage:** linux.
+
+##### daemon/service/025 — `daemon install` does not suggest a per-user unmask for a system-wide mask.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with the stand-in reporting a mask in `/etc/systemd/user`, the failure names that file and `sudo systemctl --global unmask`, not `systemctl --user unmask`.
+- **Does not assert:** the other mask locations (unit-tested in `daemon_service::tests`).
 - **Platform coverage:** linux.
 
 ##### daemon/service/004 — `dot-agent-deck daemon install` reports success only once the started daemon answers, and a second install beside it starts nothing.
