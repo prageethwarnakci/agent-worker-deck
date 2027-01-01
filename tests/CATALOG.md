@@ -9117,23 +9117,30 @@ without depending on the config struct API.
 ##### orchestration/sync/001 — A starting orchestrator is told to run the workspace sync check first, with or without a task.
 - **Layer:** pure-data (in-crate `#[cfg(test)]` unit test on `orchestrator_context::prepare_orchestrator_prompt`; no TUI harness, no daemon).
 - **Agent:** none.
-- **Asserts:** the startup line says to run the workspace sync check first, and the context file it names has one `## Workspace sync` section, ahead of `## Available agents`, with a non-interactive fetch and a merge of the default branch.
+- **Asserts:** the startup line says to run the workspace sync check first, and the context file it names has one `## Workspace sync` section, ahead of `## Available agents`, with a non-interactive fetch and a fast-forward-only update to the default branch.
 - **Does not assert:** that a real agent follows the text; the git commands' effect on a repository.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/sync/002 — The workspace sync section carries its safety conditions.
 - **Layer:** pure-data (in-crate unit test on `orchestrator_context::build_orchestrator_context`).
 - **Agent:** none.
-- **Asserts:** no fetch or merge on uncommitted, staged or untracked files, a detached HEAD or an operation in progress; no move of a branch with unpushed commits, checked before the merge; an ignored file in the way stops the merge; destructive commands are forbidden; a conflicting merge is aborted and not resolved.
+- **Asserts:** the section says when to skip (a named base, commit or pull request; a failed, refused or unanswered command), what stops it (not the repository's top folder, detached HEAD, work not committed, an operation in progress including `git am`, other agents in the folder), takes the default branch from `origin` and restricts its characters, changes nothing where the branch has commits of its own, and gives one update command, a fast-forward.
 - **Does not assert:** that a real agent follows the text.
 - **Platform coverage:** mac+linux+windows.
 
-##### orchestration/sync/003 — A re-armed orchestrator is told to skip the workspace sync.
-- **Layer:** pure-data (in-crate unit test on the context and `rearm_prompt_line`).
+##### orchestration/sync/003 — A re-armed or started-over orchestrator is told to skip the workspace sync.
+- **Layer:** pure-data (in-crate unit test on the context, `rearm_prompt_line` and `started_over_prompt_line`).
 - **Agent:** none.
-- **Asserts:** the section says to skip it when the context was just compacted or cleared, in the words both re-arm lines use.
-- **Does not assert:** an orchestrator restarted by `pane restart`, which receives the startup line.
+- **Asserts:** the section says to skip it in the words the two re-arm lines and the started-over lead's line use.
+- **Does not assert:** the restore path that sends the started-over line.
 - **Platform coverage:** mac+linux+windows.
+
+##### orchestration/sync/004 — The section's update command only fast-forwards.
+- **Layer:** in-crate unit test that takes the command from the composed section and runs it with real `git` in throwaway repositories.
+- **Agent:** none.
+- **Asserts:** a branch that is only behind is updated; an ignored file, an ignored folder where a file is incoming, or a commit of the branch's own leaves HEAD and the local files as they were; an incoming post-merge hook does not run.
+- **Does not assert:** that a real agent follows the text; the read-only checks ahead of the command.
+- **Platform coverage:** mac+linux.
 
 #### orchestration/delegate
 
