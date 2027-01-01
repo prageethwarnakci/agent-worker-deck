@@ -765,12 +765,20 @@ fn systemd_lines(unit: &str) -> Option<Vec<String>> {
     Some(lines)
 }
 
-/// The programs a systemd unit's `[Service]` section runs. An empty
-/// `ExecStart=` drops the ones before it, as systemd reads it.
-fn systemd_programs(unit: &str) -> Option<Vec<String>> {
+/// One `ExecStart=` line of a unit file or drop-in.
+enum ExecStart {
+    /// An empty value, which drops the commands before it.
+    Reset,
+    /// The program it runs, or `None` where [`systemd_program`] cannot read it.
+    Run(Option<String>),
+}
+
+/// The `ExecStart=` lines of a systemd file's `[Service]` section, in order.
+/// `None` for a file [`systemd_lines`] cannot read.
+fn systemd_exec_starts(unit: &str) -> Option<Vec<ExecStart>> {
     let lines = systemd_lines(unit)?;
     let mut in_service = false;
-    let mut programs = Vec::new();
+    let mut found = Vec::new();
     for line in lines.iter().map(|line| line.trim_matches(SYSTEMD_SPACE)) {
         if line.starts_with('[') {
             in_service = line == "[Service]";
@@ -782,12 +790,121 @@ fn systemd_programs(unit: &str) -> Option<Vec<String>> {
         if !in_service || key.trim_matches(SYSTEMD_SPACE) != "ExecStart" {
             continue;
         }
-        match value.trim_matches(SYSTEMD_SPACE) {
-            "" => programs.clear(),
-            command => programs.push(systemd_program(command)?),
+        found.push(match value.trim_matches(SYSTEMD_SPACE) {
+            "" => ExecStart::Reset,
+            command => ExecStart::Run(systemd_program(command)),
+        });
+    }
+    Some(found)
+}
+
+/// The programs a systemd unit's `[Service]` section runs. An empty
+/// `ExecStart=` drops the ones before it, as systemd reads it.
+fn systemd_programs(unit: &str) -> Option<Vec<String>> {
+    let mut programs = Vec::new();
+    for line in systemd_exec_starts(unit)? {
+        match line {
+            ExecStart::Reset => programs.clear(),
+            ExecStart::Run(program) => programs.push(program?),
         }
     }
     Some(programs)
+}
+
+/// The paths in `systemctl show -p DropInPaths --value`: separated by spaces,
+/// each ending in `.conf`, and quoted by some systemd versions when a path
+/// needs it.
+fn drop_in_paths(shown: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut rest = shown.trim();
+    while !rest.is_empty() {
+        let quoted = rest
+            .strip_prefix("$'")
+            .map(|r| (r, '\''))
+            .or_else(|| rest.strip_prefix('"').map(|r| (r, '"')));
+        let (path, after) = if let Some((body, quote)) = quoted {
+            let mut path = String::new();
+            let mut chars = body.chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    c if c == quote => break,
+                    '\\' => path.extend(chars.next()),
+                    c => path.push(c),
+                }
+            }
+            (path, chars.as_str())
+        } else {
+            let end = rest
+                .find(".conf ")
+                .map_or(rest.len(), |at| at + ".conf".len());
+            (rest[..end].to_string(), &rest[end..])
+        };
+        paths.push(PathBuf::from(path));
+        rest = after.trim_start();
+    }
+    paths
+}
+
+/// A drop-in that has the service start something other than this deck.
+#[derive(Debug, PartialEq, Eq)]
+struct DropInCommand {
+    file: PathBuf,
+    /// `None` where the program cannot be read.
+    program: Option<String>,
+}
+
+impl DropInCommand {
+    /// What the file does, as a sentence about `SYSTEMD_UNIT`.
+    fn describe(&self) -> String {
+        let file = self.file.display();
+        match &self.program {
+            Some(program) => {
+                format!("{file} makes {SYSTEMD_UNIT} start {program}, a different program")
+            }
+            None => format!("could not tell which program {file} makes {SYSTEMD_UNIT} start"),
+        }
+    }
+}
+
+/// The first command the drop-ins `files`, in the order systemd applies them,
+/// leave in the service which is not this deck ([`is_this_deck`]). A drop-in
+/// that sets no `ExecStart=` (environment, restart settings) changes nothing
+/// here. The `Err` is a drop-in that could not be read.
+fn other_programs_drop_in(
+    files: &[PathBuf],
+    ours: &[PathBuf],
+) -> Result<Option<DropInCommand>, String> {
+    let mut commands = Vec::new();
+    for file in files {
+        let content = std::fs::read(file)
+            .map_err(|e| format!("could not read the drop-in {} ({e})", file.display()))?;
+        match std::str::from_utf8(&content)
+            .ok()
+            .and_then(systemd_exec_starts)
+        {
+            Some(lines) => {
+                for line in lines {
+                    match line {
+                        ExecStart::Reset => commands.clear(),
+                        ExecStart::Run(program) => commands.push(DropInCommand {
+                            file: file.clone(),
+                            program,
+                        }),
+                    }
+                }
+            }
+            None => commands.push(DropInCommand {
+                file: file.clone(),
+                program: None,
+            }),
+        }
+    }
+    Ok(commands.into_iter().find(|command| {
+        command
+            .program
+            .as_ref()
+            .is_none_or(|program| !is_this_deck(Path::new(program), ours))
+    }))
 }
 
 /// The text of the `<string>` element `xml` starts with.
@@ -869,7 +986,8 @@ fn is_this_deck(program: &Path, ours: &[PathBuf]) -> bool {
 /// A file that runs this deck ([`is_this_deck`]) or a program that no longer
 /// exists, a blank file and no file are this deck's to change. A file with
 /// text in it where no program is found, or one cannot be read, is not, as it
-/// may be another program's. A systemd drop-in is not read. The Windows logon task has its own check
+/// may be another program's. Systemd drop-ins are checked apart
+/// ([`other_programs_drop_in`]). The Windows logon task has its own check
 /// ([`refuse_foreign_task`]).
 fn other_programs_service(
     manager: ServiceManager,
@@ -960,6 +1078,67 @@ pub fn refuse_removing_other_programs_service(
              If it is yours to remove, {by_hand}"
         )
     })
+}
+
+/// Why `file` is not a plain unit or plist this deck may write over or delete:
+/// it is a link, or an empty systemd unit, which systemd reads as a mask. The
+/// text says what it is and what to do about it.
+fn linked_or_masked(manager: ServiceManager, file: &Path) -> Option<(String, String)> {
+    if manager == ServiceManager::TaskScheduler {
+        return None;
+    }
+    let metadata = std::fs::symlink_metadata(file).ok()?;
+    let shown = file.display();
+    let systemd = manager == ServiceManager::Systemd;
+    if metadata.file_type().is_symlink() {
+        let target = std::fs::read_link(file).ok()?;
+        if systemd && target == Path::new("/dev/null") {
+            return Some((
+                format!("{SYSTEMD_UNIT} is masked ({shown} is a link to /dev/null)"),
+                format!("To allow the service again, run `systemctl --user unmask {SYSTEMD_UNIT}`"),
+            ));
+        }
+        return Some((
+            format!("{shown} is a link to {}", target.display()),
+            "To have this command manage the service, delete the link (what it points to \
+             stays)"
+                .to_string(),
+        ));
+    }
+    (systemd && metadata.is_file() && metadata.len() == 0).then(|| {
+        (
+            format!("{SYSTEMD_UNIT} is masked ({shown} is empty)"),
+            format!(
+                "To allow the service again, delete {shown} and run \
+                 `systemctl --user daemon-reload`"
+            ),
+        )
+    })
+}
+
+/// Refuse to write over a link or a masked unit ([`linked_or_masked`]).
+fn refuse_linked_or_masked_service(manager: ServiceManager, file: &Path) -> Result<(), String> {
+    match linked_or_masked(manager, file) {
+        None => Ok(()),
+        Some((found, remedy)) => Err(format!(
+            "{found}, so it was left alone: no file was written and no service was reloaded. \
+             {remedy}, then run `agent-worker-deck daemon install` again"
+        )),
+    }
+}
+
+/// Refuse to disable or remove a link or a masked unit ([`linked_or_masked`]).
+fn refuse_removing_linked_or_masked_service(
+    manager: ServiceManager,
+    file: &Path,
+) -> Result<(), String> {
+    match linked_or_masked(manager, file) {
+        None => Ok(()),
+        Some((found, remedy)) => Err(format!(
+            "{found}, so it was left alone: nothing was disabled or removed. {remedy}, then run \
+             `agent-worker-deck daemon uninstall` again if anything is left to remove"
+        )),
+    }
 }
 
 /// Write `content` to `path`, creating its directory, through a temporary
@@ -1141,20 +1320,104 @@ async fn wait_until_unloaded(target: &str) {
     }
 }
 
-/// The unit file systemd reports loading `SYSTEMD_UNIT` from, or empty.
-fn systemd_fragment_path() -> Result<String, String> {
+/// One property of `SYSTEMD_UNIT` as systemd reports it, or empty.
+fn systemd_property(name: &str) -> Result<String, String> {
     let output = run_tool(
+        "systemctl",
+        &["--user", "show", "-p", name, "--value", SYSTEMD_UNIT],
+    )?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// [`other_programs_drop_in`] over the drop-ins systemd has loaded for the unit.
+/// A `systemctl` that fails to list them is an `Err`, not an empty list.
+fn loaded_other_programs_drop_in(ours: &[PathBuf]) -> Result<Option<DropInCommand>, String> {
+    let shown = run_tool_ok(
         "systemctl",
         &[
             "--user",
             "show",
             "-p",
-            "FragmentPath",
+            "DropInPaths",
             "--value",
             SYSTEMD_UNIT,
         ],
     )?;
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    other_programs_drop_in(&drop_in_paths(&shown), ours)
+}
+
+/// Whether systemd says the unit is running.
+fn systemd_active() -> Result<bool, String> {
+    let output = run_tool(
+        "systemctl",
+        &["--user", "is-active", "--quiet", SYSTEMD_UNIT],
+    )?;
+    Ok(output.status.success())
+}
+
+/// How to stop what the unit runs, where that may or may not be the deck.
+fn systemd_stop_advice() -> String {
+    format!(
+        "`systemctl --user stop {SYSTEMD_UNIT}` stops what the service runs. If that is the \
+         deck's daemon, this ends the deck's agents: use `agent-worker-deck daemon stop` for \
+         it instead"
+    )
+}
+
+/// How to remove the mask systemd reports at `fragment`, where `written` is the
+/// unit file `install` writes. A `systemctl unmask` is suggested for the
+/// directory it removes masks from.
+fn unmask_advice(fragment: &str, written: &Path) -> String {
+    let mask = Path::new(fragment);
+    let user = format!("`systemctl --user unmask {SYSTEMD_UNIT}`");
+    let global = format!("`sudo systemctl --global unmask {SYSTEMD_UNIT}`");
+    if fragment.is_empty() || mask == Path::new("/dev/null") {
+        return format!(
+            "To allow the service again, remove the mask: {user} removes one of yours (add \
+             `--runtime` for one made with it), and a system-wide one needs an administrator \
+             ({global})"
+        );
+    }
+    let dir = mask.parent();
+    let remedy = if dir == written.parent() {
+        format!("run {user}")
+    } else if dir.is_some_and(|d| d.starts_with("/run/user") && d.ends_with("systemd/user")) {
+        format!("run `systemctl --user unmask --runtime {SYSTEMD_UNIT}`")
+    } else if dir == Some(Path::new("/etc/systemd/user")) {
+        format!("it is system-wide, so an administrator has to run {global}")
+    } else if dir == Some(Path::new("/run/systemd/user")) {
+        format!(
+            "it is system-wide, so an administrator has to run \
+             `sudo systemctl --global --runtime unmask {SYSTEMD_UNIT}`"
+        )
+    } else {
+        "remove that file (as an administrator if it is not yours), then run \
+         `systemctl --user daemon-reload`"
+            .to_string()
+    };
+    format!("The mask is {fragment}. To allow the service again, {remedy}")
+}
+
+/// Refuse to write over a unit masked somewhere other than the file `install`
+/// writes (a `mask --runtime`, or a system-wide mask), which that file would
+/// override. A `systemctl` that cannot answer is left for `daemon-reload` to
+/// report.
+fn refuse_masked_unit(written: &Path) -> Result<(), String> {
+    if !systemd_property("LoadState").is_ok_and(|state| state == "masked") {
+        return Ok(());
+    }
+    let fragment = systemd_fragment_path().unwrap_or_default();
+    Err(format!(
+        "{SYSTEMD_UNIT} is masked, so it was left alone: no file was written and no service was \
+         reloaded. {}, then run `agent-worker-deck daemon install` again",
+        unmask_advice(&fragment, written)
+    ))
+}
+
+/// The unit file systemd reports loading `SYSTEMD_UNIT` from, or empty.
+fn systemd_fragment_path() -> Result<String, String> {
+    systemd_property("FragmentPath")
 }
 
 /// `dot-agent-deck daemon install`. Prints what it did on stdout; an `Err`
@@ -1177,6 +1440,7 @@ pub async fn run_install() -> Result<(), String> {
     let file = manager.service_file(&home, crate::platform::paths::xdg_config_home().as_deref());
     let mut ours = vec![PathBuf::from(&spec.binary)];
     ours.extend(std::env::current_exe());
+    refuse_linked_or_masked_service(manager, &file)?;
     refuse_other_programs_service(manager, &file, &ours)?;
     let content = match manager {
         ServiceManager::Systemd => render_systemd_unit(&spec)?,
@@ -1188,6 +1452,9 @@ pub async fn run_install() -> Result<(), String> {
             return install_task_scheduler(&file, &xml, &task_name(&sid), &spec.binary).await;
         }
     };
+    if manager == ServiceManager::Systemd {
+        refuse_masked_unit(&file)?;
+    }
     let changed = write_service_file(&file, &content)
         .map_err(|e| format!("could not write {}: {e}", file.display()))?;
     println!(
@@ -1198,7 +1465,7 @@ pub async fn run_install() -> Result<(), String> {
     );
 
     match manager {
-        ServiceManager::Systemd => install_systemd(&file, changed).await?,
+        ServiceManager::Systemd => install_systemd(&file, changed, &ours).await?,
         ServiceManager::Launchd => install_launchd(&file, changed).await?,
         ServiceManager::TaskScheduler => unreachable!("returned above"),
     }
@@ -1425,7 +1692,7 @@ async fn install_task_scheduler(
     Ok(())
 }
 
-async fn install_systemd(file: &Path, changed: bool) -> Result<(), String> {
+async fn install_systemd(file: &Path, changed: bool, ours: &[PathBuf]) -> Result<(), String> {
     run_tool_ok("systemctl", &["--user", "daemon-reload"])?;
     let fragment = systemd_fragment_path()?;
     if !systemd_loads(&fragment, file) {
@@ -1441,12 +1708,26 @@ async fn install_systemd(file: &Path, changed: bool) -> Result<(), String> {
             }
         ));
     }
-    let service_running = run_tool(
-        "systemctl",
-        &["--user", "is-active", "--quiet", SYSTEMD_UNIT],
-    )?
-    .status
-    .success();
+    // After the reload, so that systemd lists the drop-ins it will apply.
+    if let Some(drop_in) = loaded_other_programs_drop_in(ours)? {
+        let running = if systemd_active().unwrap_or(false) {
+            format!(
+                ". {SYSTEMD_UNIT} is running now, and a reload does not stop what it runs, so \
+                 stop that before installing again: {}",
+                systemd_stop_advice()
+            )
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "{}, so this command did not enable or start it; if it was enabled before, that \
+             program still starts at your next login. Remove the `ExecStart=` lines from that \
+             file, run `systemctl --user daemon-reload`, and run \
+             `agent-worker-deck daemon install` again{running}",
+            drop_in.describe()
+        ));
+    }
+    let service_running = systemd_active()?;
     let daemon_live = endpoint_occupied().await;
     match plan_install(InstallObservation {
         service_running,
@@ -1477,6 +1758,17 @@ async fn install_systemd(file: &Path, changed: bool) -> Result<(), String> {
                 );
             } else {
                 println!("{SYSTEMD_UNIT} is already running");
+            }
+            // A reload leaves the old process running, so an active unit can
+            // still be running what a drop-in named before.
+            if !daemon_live {
+                println!(
+                    "warning: no daemon answers at {}, so what {SYSTEMD_UNIT} is running may \
+                     not be the deck's daemon (`systemctl --user status {SYSTEMD_UNIT}` shows \
+                     it). Stop it, then run `agent-worker-deck daemon install` again: {}",
+                    crate::endpoint_resolve::client_attach_socket_path().display(),
+                    systemd_stop_advice()
+                );
             }
         }
         InstallPlan::EnableOnly => {
@@ -1580,7 +1872,11 @@ pub async fn run_uninstall() -> Result<(), String> {
         .ok()
         .map(PathBuf::from),
     );
+    refuse_removing_linked_or_masked_service(manager, &file)?;
     refuse_removing_other_programs_service(manager, &file, &ours)?;
+    // A drop-in that has the service run something other than this deck, or
+    // why the drop-ins could not be checked.
+    let mut drop_in = Ok(None);
     let still_running = match manager {
         ServiceManager::TaskScheduler => {
             let name = task_name(&windows_user()?);
@@ -1625,17 +1921,15 @@ pub async fn run_uninstall() -> Result<(), String> {
                      does not remove"
                 );
             }
+            // Read while the unit is still there. One that cannot be read
+            // does not stop the removal, which leaves drop-ins in place.
+            drop_in = loaded_other_programs_drop_in(&ours).inspect_err(|e| println!("note: {e}"));
             // `disable` without `--now` never stops the unit. A unit that was
             // never installed fails here, which is not an error to report.
             let _ = run_tool("systemctl", &["--user", "disable", SYSTEMD_UNIT])?;
             remove_service_file(&file)?;
             run_tool_ok("systemctl", &["--user", "daemon-reload"])?;
-            run_tool(
-                "systemctl",
-                &["--user", "is-active", "--quiet", SYSTEMD_UNIT],
-            )?
-            .status
-            .success()
+            systemd_active()?
         }
         ServiceManager::Launchd => {
             let target = launchd_target();
@@ -1648,7 +1942,22 @@ pub async fn run_uninstall() -> Result<(), String> {
             plan == UninstallPlan::LeaveLoaded
         }
     };
-    if still_running {
+    if !still_running {
+        return Ok(());
+    }
+    let doubt = match drop_in {
+        Ok(None) => None,
+        Ok(Some(drop_in)) => Some(drop_in.describe()),
+        Err(_) => Some("Its drop-ins could not be checked".to_string()),
+    };
+    if let Some(doubt) = doubt {
+        println!(
+            "{SYSTEMD_UNIT} is still running and will not start again at login. {doubt}, so what \
+             is running may not be the deck's daemon: `systemctl --user status {SYSTEMD_UNIT}` \
+             shows it. {}",
+            systemd_stop_advice()
+        );
+    } else {
         println!(
             "the daemon the service started is still running, with its agents, and will not \
              start again at login. Until it stops, the service manager still restarts it if it \
@@ -1974,6 +2283,128 @@ mod tests {
             std::fs::write(&file, " \n\n").unwrap();
             assert_eq!(refuse_other_programs_service(manager, &file, &[]), Ok(()));
         }
+    }
+
+    // Unix only: links, and Unix program paths.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_or_masked_service_file_is_left_alone() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let target = dir.path().join("target");
+        std::fs::write(&target, "x").unwrap();
+        let file = dir.path().join("service");
+        for manager in [ServiceManager::Systemd, ServiceManager::Launchd] {
+            for (link_to, named) in [
+                (target.clone(), "is a link to"),
+                (dir.path().join("gone"), "is a link to"),
+                (
+                    PathBuf::from("/dev/null"),
+                    if manager == ServiceManager::Systemd {
+                        "is masked"
+                    } else {
+                        "is a link to"
+                    },
+                ),
+            ] {
+                std::os::unix::fs::symlink(&link_to, &file).unwrap();
+                for refusal in [
+                    refuse_linked_or_masked_service(manager, &file),
+                    refuse_removing_linked_or_masked_service(manager, &file),
+                ] {
+                    let refusal = refusal.unwrap_err();
+                    assert!(refusal.contains(named), "{manager:?}: {refusal}");
+                }
+                std::fs::remove_file(&file).unwrap();
+            }
+            assert_eq!(refuse_linked_or_masked_service(manager, &file), Ok(()));
+            std::fs::write(&file, "x").unwrap();
+            assert_eq!(refuse_linked_or_masked_service(manager, &file), Ok(()));
+            std::fs::write(&file, "").unwrap();
+            assert_eq!(
+                refuse_linked_or_masked_service(manager, &file).is_err(),
+                manager == ServiceManager::Systemd,
+                "{manager:?}: an empty file"
+            );
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+
+    // Unix only, as systemd is.
+    #[cfg(unix)]
+    #[test]
+    fn a_drop_in_counts_only_for_the_command_it_leaves_in_the_service() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let write = |name: &str, content: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            path
+        };
+        let env = write("env.conf", "[Service]\nEnvironment=A=1\nRestart=always\n");
+        let other = write(
+            "other.conf",
+            "[Service]\nExecStart=\nExecStart=/opt/other\n",
+        );
+        let own = write(
+            "own.conf",
+            "[Service]\nExecStart=\nExecStart=/opt/agent-worker-deck daemon serve\n",
+        );
+        let unread = write("unread.conf", "[Service]\nExecStart=%h/other\n");
+        let found = |files: &[&PathBuf]| {
+            let files: Vec<PathBuf> = files.iter().map(|f| (*f).clone()).collect();
+            other_programs_drop_in(&files, &[]).unwrap()
+        };
+        assert_eq!(found(&[&env]), None);
+        assert_eq!(found(&[&own]), None);
+        assert_eq!(found(&[&other, &own]), None, "a later file replaces it");
+        assert_eq!(
+            found(&[&env, &own, &other]),
+            Some(DropInCommand {
+                file: other.clone(),
+                program: Some("/opt/other".into()),
+            })
+        );
+        assert_eq!(
+            found(&[&unread]),
+            Some(DropInCommand {
+                file: unread.clone(),
+                program: None,
+            })
+        );
+        assert!(other_programs_drop_in(&[dir.path().join("no.conf")], &[]).is_err());
+
+        let paths = |shown: &str| drop_in_paths(shown);
+        assert_eq!(paths("\n"), Vec::<PathBuf>::new());
+        assert_eq!(
+            paths("/a b/x.conf /c/y.conf\n"),
+            [PathBuf::from("/a b/x.conf"), PathBuf::from("/c/y.conf")]
+        );
+        assert_eq!(
+            paths("\"/a b/x.conf\" /c/y.conf"),
+            [PathBuf::from("/a b/x.conf"), PathBuf::from("/c/y.conf")]
+        );
+    }
+
+    // Unix only, as systemd is.
+    #[cfg(unix)]
+    #[test]
+    fn unmask_advice_names_a_command_that_can_remove_that_mask() {
+        let written = Path::new("/home/u/.config/systemd/user/dot-agent-deck.service");
+        let advice = |dir: &str| unmask_advice(&format!("{dir}/dot-agent-deck.service"), written);
+        assert!(advice("/home/u/.config/systemd/user").contains("systemctl --user unmask dot"));
+        assert!(advice("/run/user/1000/systemd/user").contains("--user unmask --runtime"));
+        assert!(advice("/etc/systemd/user").contains("sudo systemctl --global unmask"));
+        assert!(advice("/run/systemd/user").contains("--global --runtime unmask"));
+        for dir in [
+            "/etc/systemd/user",
+            "/run/systemd/user",
+            "/usr/lib/systemd/user",
+        ] {
+            let advice = advice(dir);
+            assert!(advice.contains(dir), "{advice}");
+            assert!(!advice.contains("systemctl --user unmask"), "{advice}");
+        }
+        assert!(!advice("/usr/lib/systemd/user").contains("unmask"));
+        assert!(unmask_advice("", written).contains("--global unmask"));
     }
 
     #[test]

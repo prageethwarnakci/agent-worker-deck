@@ -1547,6 +1547,22 @@ fn dashboard_tab_is_active(deck: &TuiDeck) -> bool {
         .is_some_and(|cells| cells.iter().all(|c| c.inverse))
 }
 
+/// From command mode, open the Stop confirmation, require that it counts three
+/// agents, and back out of both dialogs. The count leaves out the placeholder of
+/// a role with no agent, so it says all three roles are there, which the
+/// Dashboard's own count cannot when every pane is on an orchestration tab.
+fn assert_stop_would_end_three_agents(deck: &TuiDeck) {
+    deck.send_bytes(b"\x03"); // Ctrl+C -> quit-confirm modal
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_bytes(b"\x1b[B"); // Down -> Stop
+    deck.send_bytes(b"\r");
+    deck.wait_for_string("3 managed agents will be terminated");
+    deck.send_bytes(b"\x1b"); // Esc -> back to the quit dialog
+    deck.wait_for_absence("3 managed agents will be terminated");
+    deck.send_bytes(b"\x1b"); // Esc -> close it
+    deck.wait_for_absence("Quit dot-agent-deck?");
+}
+
 /// Scenario: Start one external daemon and open the `orch-reattach-focus`
 /// fixture's 3-role orchestration (`lead` start role, plus `helper` and
 /// `scout`) in a real PTY deck. Put the deck where a user would actually leave
@@ -1660,17 +1676,14 @@ fn restore_016_reattach_restores_active_tab_and_focused_pane() {
     // Half 1 — the ACTIVE TAB. The remembered Dashboard is a real position, so
     // it wins over PRD #111's land-on-the-orchestration-tab default.
     //
-    // The header's `N/M agent(s)` count is the precondition, not the claim:
-    // it says all three roles hydrated (M == 3) before anything is asserted
-    // about which tab is highlighted. The Dashboard filters out panes that
-    // belong to a mode/orchestration tab, so `0/3` is what a faithfully
-    // restored Dashboard looks like on a deck whose every pane lives in the
-    // orchestration tab — the same empty overview the user was looking at when
-    // they detached, which is exactly the position being restored.
+    // The Dashboard filters out panes that belong to a mode/orchestration tab,
+    // so an empty overview is what a faithfully restored Dashboard looks like on
+    // a deck whose every pane lives in the orchestration tab — the same one the
+    // user was looking at when they detached.
     assert!(
         common::wait_until(Duration::from_secs(15), || {
             let grid = second.snapshot_grid();
-            grid.contains("3 agent(s)")
+            grid.contains("All agents are in orchestration tabs.")
                 && dashboard_tab_is_active(&second)
                 && focused_role_pane(&grid).is_none()
         }),
@@ -1679,6 +1692,9 @@ fn restore_016_reattach_restores_active_tab_and_focused_pane() {
          here.\nGrid:\n{}",
         second.snapshot_grid()
     );
+
+    // All three roles hydrated, not just the tab.
+    assert_stop_would_end_three_agents(&second);
 
     // Half 2 — the PER-TAB focused pane. Stepping onto the orchestration tab
     // must restore `scout`, not the start role the fallback would pick. This is
@@ -1766,14 +1782,13 @@ fn restore_019_cold_start_honours_the_remembered_tab_but_not_a_rebuilt_pane_id()
     // Read from the TAB STRIP (`Dashboard │ tdd-cycle [×]`) rather than from a
     // role card, because the role cards live on that tab and the Dashboard
     // filters out panes belonging to one — the same reason the restored
-    // overview here reads `0/3 agent(s)`, which the predicate below also
-    // requires so the count proves all three roles came back.
+    // overview here is empty and says so, which the predicate below requires.
     deck.wait_for_string("tdd-cycle");
 
     assert!(
         common::wait_until(Duration::from_secs(15), || {
             let grid = deck.snapshot_grid();
-            grid.contains("3 agent(s)")
+            grid.contains("All agents are in orchestration tabs.")
                 && dashboard_tab_is_active(&deck)
                 // No role pane is expanded: the Dashboard is what is drawn.
                 && common::role_pane_left_edge(&grid, "orchestrator").is_none()
@@ -1787,6 +1802,8 @@ fn restore_019_cold_start_honours_the_remembered_tab_but_not_a_rebuilt_pane_id()
          come up in command mode.\nGrid:\n{}",
         deck.snapshot_grid()
     );
+    // All three roles came back, not just the tab.
+    assert_stop_would_end_three_agents(&deck);
 }
 
 /// Detach through the quit dialog and return the complete terminal stream,

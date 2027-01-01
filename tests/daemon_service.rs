@@ -29,6 +29,10 @@ case "$*" in
   *is-active*) exit "${STUB_ACTIVE:-3}" ;;
   *FragmentPath*)
     printf '%s\n' "${STUB_FRAGMENT-$XDG_CONFIG_HOME/systemd/user/dot-agent-deck.service}" ;;
+  *LoadState*) printf '%s\n' "${STUB_LOAD_STATE-}" ;;
+  *DropInPaths*)
+    [ -z "${STUB_DROP_INS_FAIL-}" ] || exit 1
+    printf '%s\n' "${STUB_DROP_INS-}" ;;
 esac
 exit 0
 "#;
@@ -129,6 +133,13 @@ fn assert_never_stops(calls: &[String]) {
             );
         }
     }
+}
+
+/// A suggestion to stop the unit must say what that costs the deck.
+fn assert_warns_before_stopping(output: &str) {
+    assert!(output.contains("systemctl --user stop"), "{output}");
+    assert!(output.contains("ends the deck's agents"), "{output}");
+    assert!(output.contains("agent-worker-deck daemon stop"), "{output}");
 }
 
 fn unit_line<'a>(unit: &'a str, prefix: &str) -> Vec<&'a str> {
@@ -524,4 +535,230 @@ fn daemon_service_017_uninstall_does_not_disable_a_unit_loaded_from_elsewhere() 
         !calls.iter().any(|c| c.contains("disable")),
         "systemctl was asked to disable: {calls:?}"
     );
+}
+
+/// Scenario: In an isolated home, mask the deck's service with a link to `/dev/null` at the unit's path, then run `dot-agent-deck daemon install` and `daemon uninstall`. Each fails saying the service is masked and naming `systemctl --user unmask`, the link stays and `systemctl` is never called.
+#[spec("daemon/service/018")]
+#[test]
+fn daemon_service_018_a_masked_unit_is_left_masked() {
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.unit().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/dev/null", sandbox.unit()).unwrap();
+    for subcommand in ["install", "uninstall"] {
+        let out = sandbox.run(subcommand, false, &[]);
+        let stderr = text(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{subcommand} went ahead: {}",
+            text(&out.stdout)
+        );
+        assert!(stderr.contains("is masked"), "{stderr}");
+        assert!(stderr.contains("systemctl --user unmask"), "{stderr}");
+        assert_eq!(
+            std::fs::read_link(sandbox.unit()).unwrap(),
+            PathBuf::from("/dev/null")
+        );
+    }
+    assert!(sandbox.calls().is_empty(), "{:?}", sandbox.calls());
+}
+
+/// Scenario: In an isolated home, make the unit's path a link to a unit file kept elsewhere, then run `dot-agent-deck daemon install` and `daemon uninstall`. Each fails naming the link's target, the link and the target stay as they were and `systemctl` is never called.
+#[spec("daemon/service/019")]
+#[test]
+fn daemon_service_019_a_linked_unit_file_is_left_alone() {
+    let sandbox = Sandbox::new();
+    let target = sandbox.root.join("dotfiles/dot-agent-deck.service");
+    let before = write_unit(&target, &sandbox.installed_binary());
+    std::fs::create_dir_all(sandbox.unit().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, sandbox.unit()).unwrap();
+    for subcommand in ["install", "uninstall"] {
+        let out = sandbox.run(subcommand, false, &[]);
+        let stderr = text(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{subcommand} went ahead: {}",
+            text(&out.stdout)
+        );
+        assert!(stderr.contains(&target.display().to_string()), "{stderr}");
+        assert_eq!(std::fs::read_link(sandbox.unit()).unwrap(), target);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), before);
+    }
+    assert!(sandbox.calls().is_empty(), "{:?}", sandbox.calls());
+}
+
+/// Scenario: In an isolated home with no unit at the deck's path, have the stand-in `systemctl` report the service as masked, then run `dot-agent-deck daemon install`. It fails saying the service is masked, writes no unit and asks `systemctl` to enable nothing.
+#[spec("daemon/service/020")]
+#[test]
+fn daemon_service_020_install_leaves_a_mask_held_elsewhere() {
+    let sandbox = Sandbox::new();
+    let out = sandbox.run("install", false, &[("STUB_LOAD_STATE", "masked")]);
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    assert!(stderr.contains("is masked"), "{stderr}");
+    assert!(!sandbox.unit().exists(), "a unit was written anyway");
+    let calls = sandbox.calls();
+    assert!(!calls.iter().any(|c| c.contains("enable")), "{calls:?}");
+}
+
+/// A drop-in named `name` holding `body`, and its path.
+fn write_drop_in(sandbox: &Sandbox, name: &str, body: &str) -> PathBuf {
+    let dir = sandbox.unit().with_extension("service.d");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+/// Scenario: In an isolated home, have the stand-in `systemctl` report a drop-in that only sets environment and restart settings, and run `dot-agent-deck daemon install`, which enables the service. Then add a drop-in whose `ExecStart` runs another program and install again: it fails naming that file and program, without enabling or starting anything.
+#[spec("daemon/service/021")]
+#[test]
+fn daemon_service_021_install_does_not_start_a_drop_ins_other_program() {
+    let sandbox = Sandbox::new();
+    let harmless = write_drop_in(
+        &sandbox,
+        "env.conf",
+        "[Service]\nEnvironment=A=1\nRestart=always\n",
+    );
+    let out = sandbox.run(
+        "install",
+        true,
+        &[("STUB_DROP_INS", harmless.to_str().unwrap())],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    let other = another_program(&sandbox);
+    let replacing = write_drop_in(
+        &sandbox,
+        "run.conf",
+        &format!("[Service]\nExecStart=\nExecStart={}\n", other.display()),
+    );
+    let before = sandbox.calls().len();
+    let drop_ins = format!("{} {}", harmless.display(), replacing.display());
+    let out = sandbox.run("install", false, &[("STUB_DROP_INS", &drop_ins)]);
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    assert!(
+        stderr.contains(&replacing.display().to_string()),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&other.display().to_string()), "{stderr}");
+    let calls = sandbox.calls().split_off(before);
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("enable") || c.contains("--user start")),
+        "{calls:?}"
+    );
+}
+
+/// Scenario: Install the unit, have the stand-in `systemctl` report a drop-in whose `ExecStart` runs another program and the service as active, then run `dot-agent-deck daemon uninstall`. The unit is removed, the drop-in stays, and the output names the drop-in and says what is running may not be the deck's daemon instead of calling it that.
+#[spec("daemon/service/022")]
+#[test]
+fn daemon_service_022_uninstall_does_not_call_a_drop_ins_program_the_daemon() {
+    let sandbox = Sandbox::new();
+    assert!(sandbox.run("install", true, &[]).status.success());
+    let other = another_program(&sandbox);
+    let replacing = write_drop_in(
+        &sandbox,
+        "run.conf",
+        &format!("[Service]\nExecStart=\nExecStart={}\n", other.display()),
+    );
+    let out = sandbox.run(
+        "uninstall",
+        true,
+        &[("STUB_DROP_INS", replacing.to_str().unwrap())],
+    );
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!sandbox.unit().exists(), "the unit file is still there");
+    assert!(replacing.exists());
+    assert!(
+        stdout.contains(&replacing.display().to_string()),
+        "{stdout}"
+    );
+    assert!(stdout.contains("may not be the deck's daemon"), "{stdout}");
+    assert_warns_before_stopping(&stdout);
+    assert!(
+        !stdout.contains("the daemon the service started"),
+        "{stdout}"
+    );
+    assert_never_stops(&sandbox.calls());
+}
+
+/// Scenario: In an isolated home, have the stand-in `systemctl` report the service as active and a drop-in whose `ExecStart` runs another program, and run `dot-agent-deck daemon install`: it fails saying what is running has to be stopped, and what stopping costs. Take the drop-in away and install again while the service is still active and no daemon answers: the output says so and that it has to be stopped.
+#[spec("daemon/service/023")]
+#[test]
+fn daemon_service_023_install_says_the_running_program_must_be_stopped() {
+    let sandbox = Sandbox::new();
+    let other = another_program(&sandbox);
+    let replacing = write_drop_in(
+        &sandbox,
+        "run.conf",
+        &format!("[Service]\nExecStart=\nExecStart={}\n", other.display()),
+    );
+    let out = sandbox.run(
+        "install",
+        true,
+        &[("STUB_DROP_INS", replacing.to_str().unwrap())],
+    );
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    assert!(stderr.contains("is running now"), "{stderr}");
+    assert_warns_before_stopping(&stderr);
+
+    std::fs::remove_file(&replacing).unwrap();
+    let out = sandbox.run("install", true, &[]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(stdout.contains("no daemon answers"), "{stdout}");
+    assert_warns_before_stopping(&stdout);
+    assert_never_stops(&sandbox.calls());
+}
+
+/// Scenario: In an isolated home, have the stand-in `systemctl` fail the query for the service's drop-ins. `dot-agent-deck daemon install` fails without enabling anything; `daemon uninstall`, with the service active, removes the unit and says what is running may not be the deck's daemon.
+#[spec("daemon/service/024")]
+#[test]
+fn daemon_service_024_a_failed_drop_in_query_is_not_no_drop_ins() {
+    let sandbox = Sandbox::new();
+    let failing = [("STUB_DROP_INS_FAIL", "1")];
+    let out = sandbox.run("install", false, &failing);
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    assert!(stderr.contains("DropInPaths"), "{stderr}");
+    let calls = sandbox.calls();
+    assert!(!calls.iter().any(|c| c.contains("enable")), "{calls:?}");
+
+    let out = sandbox.run("uninstall", true, &failing);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!sandbox.unit().exists(), "the unit file is still there");
+    assert!(stdout.contains("could not be checked"), "{stdout}");
+    assert!(
+        !stdout.contains("the daemon the service started"),
+        "{stdout}"
+    );
+    assert_warns_before_stopping(&stdout);
+    assert_never_stops(&sandbox.calls());
+}
+
+/// Scenario: Have the stand-in `systemctl` report the service as masked by a file in `/etc/systemd/user`, then run `dot-agent-deck daemon install`. It fails naming that file and the `--global` command, and does not suggest `systemctl --user unmask`, which cannot remove it.
+#[spec("daemon/service/025")]
+#[test]
+fn daemon_service_025_a_system_wide_mask_is_named_with_a_command_that_removes_it() {
+    let sandbox = Sandbox::new();
+    let mask = "/etc/systemd/user/dot-agent-deck.service";
+    let out = sandbox.run(
+        "install",
+        false,
+        &[("STUB_LOAD_STATE", "masked"), ("STUB_FRAGMENT", mask)],
+    );
+    let stderr = text(&out.stderr);
+    assert!(!out.status.success(), "{}", text(&out.stdout));
+    assert!(stderr.contains(mask), "{stderr}");
+    assert!(
+        stderr.contains("sudo systemctl --global unmask"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("systemctl --user unmask"), "{stderr}");
+    assert!(!sandbox.unit().exists(), "a unit was written anyway");
 }
