@@ -13550,9 +13550,9 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
 /// [`crate::keybindings::PLAIN_LETTER_ALIASES`] documents. Keyboard only, so it
 /// stays out of [`global_action`], which the mouse and the button bar share.
 ///
-/// `n` is not here: it denies a pending permission when the selected card is
-/// waiting for one, which only the dashboard handler knows, so
-/// [`handle_normal_key`] resolves it after the deny check. The actions this
+/// `n` is not here: on a card that is waiting for a permission it only says to
+/// answer in the pane, which only the dashboard handler knows, so
+/// [`handle_normal_key`] resolves it after that check. The actions this
 /// returns are the chords' own, so the orchestration and zoom scoping at the
 /// live call site narrows a letter exactly as it narrows its chord.
 fn command_mode_alias_action(kb: &KeybindingConfig, key: &KeyEvent) -> Option<Action> {

@@ -39,7 +39,7 @@ In command mode a letter alone does what its chord does, and some letter command
 | Key | Same as |
 |---|---|
 | `d`, `w`, `z` | `Ctrl+D`, `Ctrl+W`, `Ctrl+Z` |
-| `n` | `Ctrl+N`, except that it denies a permission request when the selected card shows **Needs Input** |
+| `n` | `Ctrl+N`, except that when the selected card shows **Needs Input** it sends nothing and says to answer in the agent's pane |
 | `Ctrl+M`, `Ctrl+S`, `Ctrl+G`, `Ctrl+U`, `Ctrl+R` | `m` (Host of this deck), `s` (Schedules), `g` (Generate config), `u` (Upgrade), `r` (Rename) |
 
 `l` stays **next tab** (the split keeps only `Ctrl+L`), and quitting is always `Ctrl+C`. While typing in a pane, letters and these chords go to the program. In a terminal that sends `Ctrl+M` as `Enter` (such as macOS Terminal.app) it opens the selected pane instead; Ghostty, kitty, WezTerm and iTerm2 with CSI u reporting tell them apart.

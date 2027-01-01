@@ -4296,7 +4296,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### status/transition/005 — Session status transitions to WaitingForInput on `PermissionRequest`.
 - **Layer:** L2.
 - **Agent:** none.
-- **Asserts:** badge reads WaitingForInput; the card surfaces a `y`/`n` affordance.
+- **Asserts:** badge reads WaitingForInput.
 - **Does not assert:** tool-detail of the permission (covered under `prompt/permission/*`).
 - **Platform coverage:** mac+linux.
 
@@ -8895,7 +8895,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** bare synthetic `pi` executables, which the daemon is told to treat as unable to resume, run the shell orchestrator and reviewer command loops, exercising the supported non-resumable fresh-start policy; no genuine agent binary or credential.
-- **Asserts:** with reviewer-1 idle after its report, reviewer-2 owing its report and reviewer-3 closed, a restart brings back the orchestrator and reviewer-2 (listed as reviewer/busy); reviewer-1 has no agent and no card and is the one outcome reported not brought back, with reason `idle-instance` (issue #2951); reviewer-3 and never-started coder stay absent, and the next delegate creates reviewer-4.
+- **Asserts:** with reviewer-1 idle after its report, reviewer-2 owing its report and reviewer-3 closed (closing it leaves the deck typing in the orchestrator, whose pane stays drawn), a restart brings back the orchestrator and reviewer-2 (listed as reviewer/busy); reviewer-1 has no agent and no card and is the one outcome reported not brought back, with reason `idle-instance` (issue #2951); reviewer-3 and never-started coder stay absent, and the next delegate creates reviewer-4.
 - **Test:** `on_demand_011_restart_restores_working_instances_and_leaves_idle_ones`.
 - **Does not assert:** real-agent conversation resumption, a crash rather than a stop, or desktop rendering; which statuses count as idle (orchestration/on-demand/022) and the plan and forecast (024) are unit-tested.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -8922,7 +8922,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** bare synthetic `pi` executables, which the daemon is told to treat as unable to resume, run the shell orchestrator and reviewer command loops, as in orchestration/on-demand/011; no genuine agent binary or credential.
-- **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number) and leave reviewer-1 on its task; after automatic restore reports that it has settled, with no `instance list` run, a `--supersede` follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears. The public Interrupted Work restore status gates readiness because a registry record appears before its role registration finishes; listing Interrupted Work does not adopt instances.
+- **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number; the deck stays typing in the orchestrator, whose pane stays drawn) and leave reviewer-1 on its task; after automatic restore reports that it has settled, with no `instance list` run, a `--supersede` follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears. The public Interrupted Work restore status gates readiness because a registry record appears before its role registration finishes; listing Interrupted Work does not adopt instances.
 - **Test:** `on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it`.
 - **Does not assert:** a delegate sent while the restore is still bringing agents back (the daemon's reservation of those names is unit-tested in `src/state_on_demand.rs`), real-agent conversation resumption or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -9014,14 +9014,14 @@ without depending on the config struct API.
 - **Test:** `on_demand_024_a_restart_leaves_idle_instances_and_brings_back_the_rest`.
 - **Does not assert:** the spawns (orchestration/on-demand/011).
 
-### Orchestration delegation
-
 ##### orchestration/on-demand/025 — A newly started instance does not take the keyboard from the pane you are typing in.
 - **Layer:** L1 (`surface_one_orchestration` over seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none.
 - **Asserts:** with the team's tab on screen and its lead focused, a worker instance surfaced while typing, or while the Antigravity notice, the startup notice (also with the quit or stop dialog over it), the stop question or a trust review is open over typing, joins the tab and leaves both the focused pane and the tab's remembered pane on the lead; surfaced while typing on another tab, it leaves the remembered lead, which switching back focuses; in command mode both move to the new instance.
 - **Does not assert:** the live binary or a real delegate; an off-screen tab that remembers no live pane.
 - **Platform coverage:** mac+linux+windows.
+
+### Orchestration delegation
 
 #### orchestration/start
 
@@ -13495,7 +13495,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 ##### pane/spawn/005 — Spawning a role into an orchestration that already has an ATTACHED tab open makes the new role's card join that SAME tab, not a duplicate second tab (issue #868).
 - **Layer:** L2 (PTY-attached, real `dot-agent-deck` binary via `TuiDeck` — the `e2e` tier). Uses the `pane-spawn-live` fixture (`orchestrator` [start] + `coder`).
 - **Agent:** none (`cat` role stand-ins; the real binary and daemon are what's under test).
-- **Asserts:** after opening the orchestration tab (both configured roles visible, exactly Dashboard + 1 orchestration tab), rewriting the running orchestration's own `.dot-agent-deck.toml` to INSERT a `reviewer` role between `orchestrator` and `coder` (issue #1096's shape — the fixture used to append it) and invoking the real `dot-agent-deck pane spawn reviewer` CLI subprocess, reviewer's card joins the SAME already-open tab (visible without any tab switch), the tab bar still shows exactly 2 tabs (not a duplicate orchestration tab), and reviewer renders as its own bordered role pane box.
+- **Asserts:** after opening the orchestration tab (both configured roles visible, exactly Dashboard + 1 orchestration tab), rewriting the running orchestration's own `.dot-agent-deck.toml` to INSERT a `reviewer` role between `orchestrator` and `coder` (issue #1096's shape — the fixture used to append it) and invoking the real `dot-agent-deck pane spawn reviewer` CLI subprocess, reviewer's card joins the SAME already-open tab (visible without any tab switch), the tab bar still shows exactly 2 tabs (not a duplicate orchestration tab), the orchestrator pane being typed in stays drawn, and opening reviewer's card renders it as its own bordered role pane box.
 - **Does not assert:** the daemon-side handler contract itself (`pane/spawn/001`-`004`/`007`/`008`/`011` pin that at the L1 level).
 - **Platform coverage:** mac+linux (unix-only — spawns a real daemon/TUI subprocess).
 

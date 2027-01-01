@@ -199,7 +199,8 @@ fn run_pane_spawn_reviewer(deck: &TuiDeck, orchestrator_pane_id: &str) {
 /// `reviewer`, between the two, then invoke the real `dot-agent-deck pane
 /// spawn reviewer` CLI subcommand. Reviewer's card must join the SAME
 /// orchestration tab that is still active — this test never switches tabs —
-/// as its own bordered role-pane box, with the tab bar still showing exactly
+/// while the orchestrator being typed in stays drawn. Opening reviewer's card
+/// shows its own bordered role-pane box, with the tab bar still showing exactly
 /// one Dashboard tab plus one orchestration tab rather than a duplicate.
 // The config edit goes in the MIDDLE rather than at the end because that is
 // issue #1096's shape; an end-of-list role appends into the correct slot
@@ -278,9 +279,27 @@ fn spawn_005_pane_spawn_joins_the_already_open_orchestration_tab() {
          {tab_bar_row_after:?}.\nFull grid:\n{grid_after}"
     );
 
+    // The user was typing to the orchestrator, so its pane stays drawn.
+    assert!(
+        grid_after.contains("[Command Mode Ctrl+D]")
+            && role_pane_border_title(&grid_after, "orchestrator").is_some(),
+        "spawning `reviewer` must leave the user typing in the orchestrator's \
+         pane.\nGrid:\n{grid_after}"
+    );
+
     // And reviewer's card specifically lives inside the role-pane box
     // structure of that tab (its own bordered box titled "reviewer"), not
-    // merely as stray text somewhere on screen.
+    // merely as stray text somewhere on screen: open its card to draw it.
+    let (col, row) = deck.wait_for_in_grid("reviewer");
+    deck.click(col, row);
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(10), |grid| {
+            role_pane_border_title(grid, "reviewer").is_some()
+        }),
+        "opening reviewer's card must draw its pane.\nGrid:\n{}",
+        deck.snapshot_grid()
+    );
+    let grid_after = deck.snapshot_grid();
     assert_eq!(
         role_pane_border_title(&grid_after, "reviewer").as_deref(),
         Some("reviewer"),
