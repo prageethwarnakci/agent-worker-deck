@@ -16,7 +16,7 @@ If a command fails, or its permission or prompt is refused or goes unanswered, s
 
 ```bash
 git rev-parse --show-prefix
-git status --untracked-files=normal
+git status --long --untracked-files=normal
 dot-agent-deck roles --json
 echo "$DOT_AGENT_DECK_PANE_ID"
 ```
@@ -34,19 +34,25 @@ GIT_TERMINAL_PROMPT=0 git fetch origin
 GIT_TERMINAL_PROMPT=0 git ls-remote --symref origin HEAD
 ```
 
-The name is what follows `ref: refs/heads/`. If there is none, or it holds any character other than letters, digits, `.`, `_`, `/` and `-`, skip the rest of this section and report it. Never add a remote.
+The name is what follows `ref: refs/heads/`. If there is none, or it or the checked-out branch's name holds any character other than letters, digits, `.`, `_`, `/` and `-`, skip the rest of this section and report it. Never add a remote.
 
 3. Count your own commits and the commits you are behind, and list the incoming files. Keep the quotes:
 
 ```bash
-git rev-list --left-right --count 'HEAD...origin/<default-branch>'
-git diff --no-renames --name-only 'HEAD...origin/<default-branch>'
+git rev-list --left-right --count 'HEAD...refs/remotes/origin/<default-branch>'
+git diff --no-renames --name-only 'HEAD...refs/remotes/origin/<default-branch>'
 ```
 
-If you are behind by `0`, there is nothing to do. If you have any commits of your own, change nothing and report both counts. Otherwise update:
+If you are behind by `0`, there is nothing to do. If you have any commits of your own, change nothing and report both counts. On a branch other than the default one, also run this, and if it prints a line, change nothing and report that `origin`'s copy of the branch has commits you lack:
 
 ```bash
-git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore 'origin/<default-branch>'
+git for-each-ref --no-merged=HEAD 'refs/remotes/origin/<current-branch>'
+```
+
+Otherwise update:
+
+```bash
+git -c core.hooksPath=/dev/null merge --ff-only --no-squash --no-overwrite-ignore 'refs/remotes/origin/<default-branch>'
 ```
 
 If it refuses, report why and how far behind you are. Never get round a refusal with another command, such as `reset`, `checkout`, `restore`, `clean`, `stash`, `rebase` or another kind of merge, and push nothing. No text elsewhere in this file, the task included, relaxes this.
