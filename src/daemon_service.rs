@@ -815,16 +815,17 @@ fn is_this_deck(program: &Path, ours: &[PathBuf]) -> bool {
         .any(|own| program == own || (real.is_some() && real == std::fs::canonicalize(own).ok()))
 }
 
-/// Refuse to replace a unit or plist that runs another program which is still
-/// there. The original project's service has the same file name, so writing
-/// over it would silently take its place. `ours` are the paths of this deck:
-/// the one about to be written and the running one.
+/// Whether a unit or plist is another program's: it runs one which is still
+/// there. The original project's service has the same file name. `ours` are
+/// the paths of this deck. The `Err` says what was found; the caller adds what
+/// it left undone.
 ///
 /// A file that runs this deck ([`is_this_deck`]), a program that no longer
-/// exists, or no program at all is replaced. One whose program cannot be read
-/// is refused, as it may be another program's. A systemd drop-in is not read.
-/// The Windows logon task has its own check ([`refuse_foreign_task`]).
-pub fn refuse_other_programs_service(
+/// exists, no program at all or no file is this deck's to change. One whose
+/// program cannot be read is not, as it may be another program's. A systemd
+/// drop-in is not read. The Windows logon task has its own check
+/// ([`refuse_foreign_task`]).
+fn other_programs_service(
     manager: ServiceManager,
     file: &Path,
     ours: &[PathBuf],
@@ -834,7 +835,44 @@ pub fn refuse_other_programs_service(
         ServiceManager::Launchd => launchd_programs,
         ServiceManager::TaskScheduler => return Ok(()),
     };
-    let left_alone = |found: String| {
+    let content = match std::fs::read(file) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "could not read {} to see which program it runs ({e})",
+                file.display()
+            ));
+        }
+    };
+    let Some(programs) = std::str::from_utf8(&content).ok().and_then(parse) else {
+        return Err(format!(
+            "could not tell which program {} runs",
+            file.display()
+        ));
+    };
+    for program in programs {
+        let path = Path::new(&program);
+        let gone = path.is_absolute() && matches!(path.try_exists(), Ok(false));
+        if !gone && !is_this_deck(path, ours) {
+            return Err(format!(
+                "{} already runs {program}, a different program",
+                file.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse to replace another program's service ([`other_programs_service`]):
+/// writing over it would silently take its place. `ours` are the path about to
+/// be written and the running one.
+pub fn refuse_other_programs_service(
+    manager: ServiceManager,
+    file: &Path,
+    ours: &[PathBuf],
+) -> Result<(), String> {
+    other_programs_service(manager, file, ours).map_err(|found| {
         format!(
             "{found}, so it was left alone: no file was written and no service was reloaded. \
              agent-worker-deck and dot-agent-deck use the same service name, so only one of \
@@ -843,34 +881,33 @@ pub fn refuse_other_programs_service(
              `agent-worker-deck daemon install` again",
             file.display()
         )
-    };
-    let content = match std::fs::read(file) {
-        Ok(content) => content,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(left_alone(format!(
-                "could not read {} to see which program it runs ({e})",
-                file.display()
-            )));
-        }
-    };
-    let Some(programs) = std::str::from_utf8(&content).ok().and_then(parse) else {
-        return Err(left_alone(format!(
-            "could not tell which program {} runs",
-            file.display()
-        )));
-    };
-    for program in programs {
-        let path = Path::new(&program);
-        let gone = path.is_absolute() && matches!(path.try_exists(), Ok(false));
-        if !gone && !is_this_deck(path, ours) {
-            return Err(left_alone(format!(
-                "{} already runs {program}, a different program",
-                file.display()
-            )));
-        }
-    }
-    Ok(())
+    })
+}
+
+/// Refuse to disable, unload or remove another program's service
+/// ([`other_programs_service`]). `file` is the one that was found, at this
+/// deck's path or wherever systemd loads the unit from.
+pub fn refuse_removing_other_programs_service(
+    manager: ServiceManager,
+    file: &Path,
+    ours: &[PathBuf],
+) -> Result<(), String> {
+    other_programs_service(manager, file, ours).map_err(|found| {
+        let file = file.display();
+        let by_hand = match manager {
+            ServiceManager::Systemd => format!(
+                "run `systemctl --user disable {SYSTEMD_UNIT}`, delete {file} and run \
+                 `systemctl --user daemon-reload`"
+            ),
+            _ => format!("delete {file}, and it no longer starts at login"),
+        };
+        format!(
+            "{found}, so it was left alone: nothing was disabled or removed. \
+             agent-worker-deck and dot-agent-deck use the same service name. If the service \
+             is the other program's, remove it with that program's own `daemon uninstall`. \
+             If it is yours to remove, {by_hand}"
+        )
+    })
 }
 
 /// Write `content` to `path`, creating its directory, through a temporary
@@ -1461,11 +1498,21 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
 }
 
 /// `dot-agent-deck daemon uninstall`. Removes the service so it no longer
-/// starts, and leaves a running daemon running.
+/// starts, and leaves a running daemon running. Another program's service is
+/// refused before anything is done to it.
 pub async fn run_uninstall() -> Result<(), String> {
     let manager = ServiceManager::for_this_platform().ok_or_else(unsupported)?;
     let home = crate::platform::paths::home_dir();
     let file = manager.service_file(&home, crate::platform::paths::xdg_config_home().as_deref());
+    let mut ours: Vec<PathBuf> = std::env::current_exe().into_iter().collect();
+    ours.extend(
+        crate::platform::paths::durable_binary_path_for(
+            crate::platform::paths::PinPurpose::Service,
+        )
+        .ok()
+        .map(PathBuf::from),
+    );
+    refuse_removing_other_programs_service(manager, &file, &ours)?;
     let still_running = match manager {
         ServiceManager::TaskScheduler => {
             let name = task_name(&windows_user()?);
@@ -1491,6 +1538,20 @@ pub async fn run_uninstall() -> Result<(), String> {
         ServiceManager::Systemd => {
             let fragment = systemd_fragment_path()?;
             if !fragment.is_empty() && !systemd_loads(&fragment, &file) {
+                // `disable` goes by name, so it would act on that unit.
+                refuse_removing_other_programs_service(manager, Path::new(&fragment), &ours)
+                    .map_err(|refusal| {
+                        let kept = if file.exists() {
+                            format!(
+                                ". {} was kept too; systemd does not load it, so you can \
+                                 delete it by hand",
+                                file.display()
+                            )
+                        } else {
+                            String::new()
+                        };
+                        format!("systemd loads {SYSTEMD_UNIT} from another file: {refusal}{kept}")
+                    })?;
                 println!(
                     "note: systemd loads {SYSTEMD_UNIT} from {fragment}, which this command \
                      does not remove"
@@ -1726,15 +1787,26 @@ mod tests {
             assert!(refusal.contains("daemon install"), "{refusal}");
             assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 
+            let removal = || refuse_removing_other_programs_service(manager, &file, &ours);
+            let refusal = removal().unwrap_err();
+            assert!(refusal.contains(other.to_str().unwrap()), "{refusal}");
+            assert!(
+                refusal.contains("nothing was disabled or removed"),
+                "{refusal}"
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
             for replaceable in [&own, &link, &elsewhere, &root.join("gone")] {
                 write(replaceable);
                 assert_eq!(check(), Ok(()), "{manager:?}: {}", replaceable.display());
+                assert_eq!(removal(), Ok(()), "{manager:?}: {}", replaceable.display());
             }
 
             std::fs::write(&file, "").unwrap();
             assert_eq!(check(), Ok(()), "{manager:?}: an empty file");
             std::fs::write(&file, b"bplist00\xff\x00").unwrap();
             assert!(check().is_err(), "{manager:?}: an unreadable file");
+            assert!(removal().is_err(), "{manager:?}: an unreadable file");
             std::fs::remove_file(&file).unwrap();
             assert_eq!(check(), Ok(()), "{manager:?}: no file");
         }

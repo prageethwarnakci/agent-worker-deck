@@ -82,7 +82,7 @@ The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent
 dot-agent-deck daemon uninstall
 ```
 
-It removes the unit or plist, so the daemon no longer starts at login or boot. It does not stop a running daemon or its agents; `dot-agent-deck daemon stop` does. A drop-in you added stays in `~/.config/systemd/user/dot-agent-deck.service.d/`; delete it yourself.
+It removes the unit or plist, so the daemon no longer starts at login or boot. If the service runs a different program that is still there, such as `dot-agent-deck`, it changes nothing, names that program and tells you what to do. It does not stop a running daemon or its agents; `dot-agent-deck daemon stop` does. A drop-in you added stays in `~/.config/systemd/user/dot-agent-deck.service.d/`; delete it yourself.
 
 ## When it goes wrong
 

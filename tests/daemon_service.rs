@@ -440,3 +440,88 @@ fn daemon_service_015_install_replaces_its_own_or_a_dead_service() {
         );
     }
 }
+
+/// A unit at `path` that runs `program`, as its text.
+fn write_unit(path: &std::path::Path, program: &std::path::Path) -> String {
+    let unit = format!(
+        "[Service]\nExecStart=\"{}\" daemon serve\n",
+        program.display()
+    );
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, &unit).unwrap();
+    unit
+}
+
+/// A program that exists and is not this deck.
+fn another_program(sandbox: &Sandbox) -> PathBuf {
+    let other = sandbox.root.join("other/dot-agent-deck");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "#!/bin/sh\n").unwrap();
+    other
+}
+
+/// Scenario: In an isolated home, leave a unit under the deck's service name that runs another program which exists, then run `dot-agent-deck daemon uninstall`. It fails, naming that program, the unit stays byte for byte and `systemctl` is never called; once the program is gone the same command removes the unit.
+#[spec("daemon/service/016")]
+#[test]
+fn daemon_service_016_uninstall_leaves_another_programs_service_alone() {
+    let sandbox = Sandbox::new();
+    let other = another_program(&sandbox);
+    let before = write_unit(&sandbox.unit(), &other);
+
+    let out = sandbox.run("uninstall", false, &[]);
+    let stderr = text(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "uninstall removed another program's service: {}",
+        text(&out.stdout)
+    );
+    assert!(stderr.contains(&other.display().to_string()), "{stderr}");
+    assert!(
+        stderr.contains("nothing was disabled or removed"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(sandbox.unit()).unwrap(), before);
+    assert!(
+        sandbox.calls().is_empty(),
+        "systemctl was called: {:?}",
+        sandbox.calls()
+    );
+
+    std::fs::remove_file(&other).unwrap();
+    let out = sandbox.run("uninstall", false, &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!sandbox.unit().exists(), "the unit file is still there");
+}
+
+/// Scenario: In an isolated home with no unit at the deck's path, have the stand-in `systemctl` report loading `dot-agent-deck.service` from another directory, where it runs another program which exists, then run `dot-agent-deck daemon uninstall`. It fails, naming that file and program, without asking `systemctl` to disable anything.
+#[spec("daemon/service/017")]
+#[test]
+fn daemon_service_017_uninstall_does_not_disable_a_unit_loaded_from_elsewhere() {
+    let sandbox = Sandbox::new();
+    let other = another_program(&sandbox);
+    let elsewhere = sandbox.root.join("elsewhere/dot-agent-deck.service");
+    let before = write_unit(&elsewhere, &other);
+
+    let out = sandbox.run(
+        "uninstall",
+        false,
+        &[("STUB_FRAGMENT", elsewhere.to_str().unwrap())],
+    );
+    let stderr = text(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "uninstall went ahead: {}",
+        text(&out.stdout)
+    );
+    assert!(
+        stderr.contains(&elsewhere.display().to_string()),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&other.display().to_string()), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), before);
+    let calls = sandbox.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("disable")),
+        "systemctl was asked to disable: {calls:?}"
+    );
+}

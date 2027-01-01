@@ -5232,6 +5232,20 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** another copy named `agent-worker-deck`, or launchd (unit-tested in `daemon_service::tests`).
 - **Platform coverage:** linux.
 
+##### daemon/service/016 — `daemon uninstall` leaves alone a unit that runs another existing program.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with a unit under the deck's service name running another program that exists, the command fails naming that program and saying nothing was disabled or removed, leaves the unit byte for byte and never calls `systemctl`; with the program gone, it removes the unit.
+- **Does not assert:** the launchd plist and the unreadable form (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
+##### daemon/service/017 — `daemon uninstall` does not disable a unit systemd loads from elsewhere that runs another existing program.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`, with the stand-in reporting a different `FragmentPath`).
+- **Agent:** none.
+- **Asserts:** with no unit at the deck's path, the command fails naming the other file and its program, leaves that file as it was and never asks `systemctl` to `disable`.
+- **Does not assert:** which directories a real systemd searches; a LaunchAgent loaded from elsewhere.
+- **Platform coverage:** linux.
+
 ##### daemon/service/004 — `dot-agent-deck daemon install` reports success only once the started daemon answers, and a second install beside it starts nothing.
 - **Layer:** L2 headless, lane 1 (deterministic): the REAL CLI as a subprocess, with a stand-in `systemctl` whose `enable --now` starts the `daemon serve` the generated unit describes (its `ExecStart`, `Environment` and `WorkingDirectory`); no PTY, no LLM.
 - **Agent:** none.
