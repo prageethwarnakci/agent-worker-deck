@@ -9714,6 +9714,22 @@ fn mode_after_quit_flow(ui: &UiState) -> UiMode {
     }
 }
 
+/// How many agents Stop would terminate: the pane-backed sessions, less the
+/// dead-slot placeholders of roles that are not running and the roles the
+/// daemon reported exited.
+fn stop_agent_count(ui: &UiState, state: &AppState) -> usize {
+    state
+        .sessions
+        .values()
+        .filter(|s| {
+            s.pane_id.as_deref().is_some_and(|pane| {
+                !is_dead_slot_pane_id(pane)
+                    && ended_role_for(ui, pane, s.agent_id.as_deref(), &s.incarnation).is_none()
+            })
+        })
+        .count()
+}
+
 /// PRD #92 F1: secondary y/n confirmation when the user picks Stop in
 /// the QuitConfirm dialog AND there is at least one managed agent that
 /// would be terminated. Default selection is No (the safer option for a
@@ -15552,11 +15568,7 @@ fn dispatch_action(
         // quit-confirm [Stop]: resolve like Enter-on-Stop — straight to
         // shutdown with no managed agents, else the secondary Stop dialog.
         Action::RequestStop => {
-            let count = snapshot
-                .sessions
-                .values()
-                .filter(|s| s.pane_id.is_some())
-                .count();
+            let count = stop_agent_count(ui, snapshot);
             if count == 0 {
                 return perform_stop_and_quit(ui, pane);
             }
@@ -20985,18 +20997,11 @@ fn handle_key_event(
                 // PRD #92 F1: the dialog needs to know the
                 // managed-agent count to decide whether picking
                 // Stop should go straight to shutdown or step
-                // through the secondary y/n confirmation. We
-                // count pane-backed sessions in the current
-                // snapshot (every dashboard card is a pane, so
-                // this is also "how many cards would lose their
-                // PTY"). Filter is irrelevant here — the user is
-                // about to terminate every agent on the daemon,
-                // not just the visible ones.
-                let managed_agents_count = snapshot
-                    .sessions
-                    .values()
-                    .filter(|s| s.pane_id.is_some())
-                    .count();
+                // through the secondary y/n confirmation. Filter
+                // is irrelevant here — the user is about to
+                // terminate every agent on the daemon, not just
+                // the visible ones.
+                let managed_agents_count = stop_agent_count(ui, snapshot);
                 handle_quit_confirm_key(key, ui, managed_agents_count)
             }
             UiMode::StopConfirm => handle_stop_confirm_key(key, ui),
@@ -24544,20 +24549,23 @@ fn deck_stats(ui: &UiState, state: &AppState) -> DashboardStats {
 /// and has not started, and [`shown_role_pane_ids`] leaves those out of the
 /// tab, so counting them made the title read `1/3 agent(s)` over the one agent
 /// running. A dead slot the active tab does draw, such as a fixed team's exited
-/// role, is still counted, so the title never counts fewer than it shows.
+/// role, is still counted, so the title never counts fewer than it shows. The
+/// Dashboard also leaves out the panes it excludes, as [`tab_scoped_cards`]
+/// does: their cards are on the orchestration tabs.
 fn title_session_total(state: &AppState, tab_view: &ActiveTabView) -> usize {
-    let shown: &[String] = match tab_view {
-        ActiveTabView::Orchestration { role_pane_ids, .. } => role_pane_ids,
-        ActiveTabView::Dashboard { .. } => &[],
+    let (shown, excluded): (&[String], &[String]) = match tab_view {
+        ActiveTabView::Orchestration { role_pane_ids, .. } => (role_pane_ids, &[]),
+        ActiveTabView::Dashboard {
+            exclude_pane_ids, ..
+        } => (&[], exclude_pane_ids),
     };
     state
         .sessions
         .values()
         .filter(|session| {
-            session
-                .pane_id
-                .as_ref()
-                .is_none_or(|pane| !is_dead_slot_pane_id(pane) || shown.contains(pane))
+            session.pane_id.as_ref().is_none_or(|pane| {
+                !excluded.contains(pane) && (!is_dead_slot_pane_id(pane) || shown.contains(pane))
+            })
         })
         .count()
 }
@@ -26391,9 +26399,14 @@ fn render_frame(
             frame.render_widget(title, vertical[0]);
             record_attention_hits(ui, frame.buffer_mut(), vertical[0]);
 
-            let msg = Paragraph::new("No agents match filter.")
-                .style(text_primary())
-                .centered();
+            // With nothing to count, no filter hid anything.
+            let empty = match tab_view {
+                ActiveTabView::Dashboard { .. } if total_sessions == 0 => {
+                    "All agents are in orchestration tabs."
+                }
+                _ => "No agents match filter.",
+            };
+            let msg = Paragraph::new(empty).style(text_primary()).centered();
             let inner = Layout::vertical([
                 Constraint::Fill(1),
                 Constraint::Length(1),
@@ -29350,10 +29363,6 @@ const CLOSE_CONFIRM: ConfirmLayout = ConfirmLayout {
     rows: 9,
     first_choice: 3,
 };
-const STOP_CONFIRM: ConfirmLayout = ConfirmLayout {
-    rows: 10,
-    first_choice: 4,
-};
 const CONFIG_GEN_CONFIRM: ConfirmLayout = ConfirmLayout {
     rows: 12,
     first_choice: 5,
@@ -29941,33 +29950,55 @@ fn render_stop_confirm(
     selected: usize,
     agent_count: usize,
 ) -> ConfirmChoices {
-    let popup_width = 68u16.min(area.width.saturating_sub(4));
-    let popup_height = STOP_CONFIRM.popup_height(0, area);
-    let x = (area.width.saturating_sub(popup_width)) / 2;
-    let y = (area.height.saturating_sub(popup_height)) / 2;
-    let popup_area = Rect::new(x, y, popup_width, popup_height);
-
-    frame.render_widget(Clear, popup_area);
-
     let header = if agent_count == 1 {
-        "  1 managed agent will be terminated and the daemon will shut down.".to_string()
+        "1 managed agent will be terminated and the daemon will shut down.".to_string()
     } else {
-        format!("  {agent_count} managed agents will be terminated and the daemon will shut down.")
+        format!("{agent_count} managed agents will be terminated and the daemon will shut down.")
     };
+    let hint = [
+        "y / Enter on Yes confirms",
+        "n / Esc / Enter on No returns to Quit dialog",
+    ];
+
+    // Wide enough for the sentence on one row where the terminal allows, and
+    // wrapped by words where it does not. 4 is the borders and the indent.
+    let popup_width = u16::try_from(header.len() + 4)
+        .unwrap_or(u16::MAX)
+        .max(68)
+        .min(area.width.saturating_sub(4));
+    let text_width = usize::from(popup_width.saturating_sub(4)).max(1);
+    let header = wrap_words(&header, text_width);
+    let one_row_hint = hint.join("  \u{b7}  ");
+    let hint = if one_row_hint.chars().count() <= text_width {
+        vec![one_row_hint]
+    } else {
+        hint.iter()
+            .flat_map(|part| wrap_words(part, text_width))
+            .collect()
+    };
+    // A short terminal gives up the blank rows above the choices, so that a
+    // wrapped sentence does not push them out of the popup.
+    let spaced = header.len() + 5 <= usize::from(area.height.saturating_sub(6));
 
     let options = [("No", "return to the previous dialog"), ("Yes", "confirm")];
 
-    let mut text = vec![
-        Line::from(""),
+    let mut text = Vec::new();
+    if spaced {
+        text.push(Line::from(""));
+    }
+    text.extend(header.iter().map(|line| {
         Line::styled(
-            header,
+            format!("  {line}"),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
-        ),
-        Line::from("  Continue?"),
-        Line::from(""),
-    ];
+        )
+    }));
+    text.push(Line::from("  Continue?"));
+    if spaced {
+        text.push(Line::from(""));
+    }
+    let first_choice = u16::try_from(text.len()).unwrap_or(u16::MAX);
 
     for (i, (label, desc)) in options.iter().enumerate() {
         let cursor = if i == selected { ">" } else { " " };
@@ -29985,10 +30016,23 @@ fn render_stop_confirm(
     }
 
     text.push(Line::from(""));
-    text.push(Line::styled(
-        "  y / Enter on Yes confirms  ·  n / Esc / Enter on No returns to Quit dialog",
-        text_primary(),
-    ));
+    text.extend(
+        hint.iter()
+            .map(|line| Line::styled(format!("  {line}"), text_primary())),
+    );
+
+    let layout = ConfirmLayout {
+        rows: u16::try_from(text.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(2),
+        first_choice,
+    };
+    let popup_height = layout.popup_height(0, area);
+    let x = (area.width.saturating_sub(popup_width)) / 2;
+    let y = (area.height.saturating_sub(popup_height)) / 2;
+    let popup_area = Rect::new(x, y, popup_width, popup_height);
+
+    frame.render_widget(Clear, popup_area);
 
     let block = Block::default()
         .title(" Stop ")
@@ -29997,7 +30041,7 @@ fn render_stop_confirm(
         .border_style(Style::default().fg(Color::Red));
     let paragraph = Paragraph::new(text).block(block);
     frame.render_widget(paragraph, popup_area);
-    STOP_CONFIRM.choices(popup_area, 0, options.map(|(label, _)| label), selected)
+    layout.choices(popup_area, 0, options.map(|(label, _)| label), selected)
 }
 
 /// PRD #1790 review R10: the daemon's refusal of Stop, built in
@@ -62922,6 +62966,155 @@ mod tests {
             No agents match filter.
             "
         );
+    }
+
+    /// Scenario: Draw the Dashboard with three agents whose panes all belong to
+    /// an orchestration tab and no filter, then again with one of the three left
+    /// on the Dashboard. The first frame counts `0 agent(s)` and says where the
+    /// agents are, and the second counts the one card it lists.
+    #[spec("dashboard/filter/006")]
+    #[test]
+    fn filter_006_the_dashboard_counts_only_the_agents_it_lists() {
+        let state = dashboard_snapshot(3);
+        let rows = |excluded: &[&str]| {
+            let mut ui = default_ui();
+            let tab_view = ActiveTabView::Dashboard {
+                exclude_pane_ids: excluded.iter().map(|id| id.to_string()).collect(),
+                zoomed: false,
+            };
+            let filtered: Vec<_> = filter_sessions(&state, &ui)
+                .into_iter()
+                .filter(|(_, s)| {
+                    s.pane_id
+                        .as_deref()
+                        .is_none_or(|pane| !excluded.contains(&pane))
+                })
+                .collect();
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let noop =
+                        crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
+                    let tab_bar = TabBarInfo {
+                        show: false,
+                        labels: vec!["Dashboard".into()],
+                        active_index: 0,
+                        orchestration_statuses: vec![],
+                    };
+                    let layout =
+                        compute_frame_layout(frame.area(), &tab_view, &tab_bar, &[], None, 1);
+                    render_frame(
+                        frame,
+                        &state,
+                        &mut ui,
+                        &filtered,
+                        0,
+                        false,
+                        &noop,
+                        &tab_view,
+                        &tab_bar,
+                        &layout,
+                        Utc::now(),
+                    )
+                })
+                .unwrap();
+            buffer_to_string(terminal.backend().buffer())
+        };
+
+        let all_in_tabs = rows(&["p0", "p1", "p2"]);
+        assert!(
+            all_in_tabs.contains("agent-worker-deck — 0 agent(s)"),
+            "{all_in_tabs}"
+        );
+        assert!(
+            all_in_tabs.contains("All agents are in orchestration tabs."),
+            "{all_in_tabs}"
+        );
+        assert!(!all_in_tabs.contains("match filter"), "{all_in_tabs}");
+
+        let one_listed = rows(&["p0", "p1"]);
+        assert!(
+            one_listed.contains("agent-worker-deck — 1 agent(s)"),
+            "{one_listed}"
+        );
+    }
+
+    /// Scenario: Choose Stop, by the key and by the button, on a deck holding
+    /// one running agent, one placeholder for a role that was never started and
+    /// one role the daemon reported exited. The confirmation counts one agent.
+    #[spec("prompt/quit/010")]
+    #[test]
+    fn quit_010_stop_counts_only_agents_it_will_terminate() {
+        use tokio::sync::RwLock;
+        let mut snapshot = dashboard_snapshot(1);
+        let mut exited = make_session(SessionStatus::Idle);
+        exited.session_id = "exited".into();
+        exited.pane_id = Some("7".into());
+        exited.agent_id = Some("7".into());
+        snapshot.sessions.insert("exited".into(), exited);
+        snapshot.insert_placeholder_session(
+            dead_slot_pane_id(&test_identity("orch-1965", "mixed"), 2),
+            None,
+            None,
+            None,
+        );
+        let mut ui = default_ui();
+        remember_ended_role(
+            &mut ui,
+            "7".into(),
+            ended_reviewer(),
+            crate::daemon_client::Incarnation::UNNAMED,
+        );
+        assert_eq!(snapshot.sessions.len(), 3, "precondition");
+        assert_eq!(stop_agent_count(&ui, &snapshot), 1);
+
+        let pc = Arc::new(OpenTabPC::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        dispatch_action(
+            Action::RequestStop,
+            &mut ui,
+            &*pc,
+            &state,
+            &mut tab_manager,
+            &snapshot,
+            &[],
+            None,
+            Rect::new(0, 0, 80, 24),
+        );
+        assert_eq!(ui.mode, UiMode::StopConfirm);
+        assert_eq!(ui.stop_confirm_agent_count, 1);
+    }
+
+    /// Scenario: Draw the Stop confirmation for one, three and a very large
+    /// number of agents on wide, ordinary, narrow and short terminals. The
+    /// whole sentence and both choices are on screen every time.
+    #[spec("prompt/quit/011")]
+    #[test]
+    fn quit_011_the_stop_sentence_reads_in_full_at_any_size() {
+        for (width, height) in [(200, 50), (80, 24), (50, 24), (40, 20), (44, 13)] {
+            for count in [1usize, 3, 1_000_000] {
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal
+                    .draw(|frame| {
+                        render_stop_confirm(frame, frame.area(), 0, count);
+                    })
+                    .unwrap();
+                let screen = buffer_to_string(terminal.backend().buffer());
+                let words = screen
+                    .replace('│', " ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let noun = if count == 1 { "agent" } else { "agents" };
+                let sentence = format!(
+                    "{count} managed {noun} will be terminated and the daemon will shut down."
+                );
+                assert!(words.contains(&sentence), "{width}x{height}:\n{screen}");
+                assert!(words.contains("> No"), "{width}x{height}:\n{screen}");
+                assert!(words.contains("Yes —"), "{width}x{height}:\n{screen}");
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

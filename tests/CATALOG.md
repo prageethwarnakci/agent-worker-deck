@@ -3974,6 +3974,13 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** how the filter is typed or applied (covered by `dashboard/filter/001`-`004`); the zero-agent empty state.
 - **Platform coverage:** mac+linux+windows.
 
+##### dashboard/filter/006 — The Dashboard tab counts only the agents it lists, and says so when all are in orchestration tabs.
+- **Layer:** L1 (in-module `src/ui.rs` test: `render_frame` into a ratatui `TestBackend`).
+- **Agent:** none (three synthetic cards).
+- **Asserts:** with every pane owned by an orchestration tab and no filter, the title reads `agent-worker-deck — 0 agent(s)` and the message reads `All agents are in orchestration tabs.`, not a filter message; with one pane left on the Dashboard the title reads `1 agent(s)`.
+- **Does not assert:** the footer's counts, which cover the whole deck.
+- **Platform coverage:** mac+linux+windows.
+
 #### dashboard/status-message
 
 The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a later terminology regression fails a test (issue #1369).
@@ -6387,6 +6394,20 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Asserts:** `quit_009_a_stuck_daemon_shows_whole_how_to_end_it` (`tests/render_quit_forecast.rs`): at 180×40, 80×24 and 44×20 the Stop dialog shows the whole of `STOP_UNCHECKED` and `STOP_UNCHECKED_HINT`, and OK, with the side borders intact. `quit_009_a_stop_that_was_not_answered_opens_the_dialog` (`src/ui.rs`): that answer to Stop keeps the TUI open in this dialog, and Enter returns to the deck.
 - **Does not assert:** that a stuck daemon gives that answer (`src/daemon_stop.rs`), or the desktop's dialog (`desktop/src/components/AgentOverviewStop.test.tsx`).
 - **Platform coverage:** every platform.
+
+##### prompt/quit/010 — The Stop confirmation counts only agents it will terminate.
+- **Layer:** L1 (in-module `src/ui.rs` test: `dispatch_action`).
+- **Agent:** none (one synthetic running card, one never-started role's placeholder, one exited role).
+- **Asserts:** the count behind both Stop paths is 1, and choosing the `[Stop]` button opens the confirmation with 1.
+- **Does not assert:** the keyboard path's dialog, which takes the same count.
+- **Platform coverage:** mac+linux+windows.
+
+##### prompt/quit/011 — The Stop confirmation's sentence reads in full at any terminal size.
+- **Layer:** L1 (in-module `src/ui.rs` test: `render_stop_confirm` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** for 1, 3 and 1000000 agents at 200×50, 80×24, 50×24, 40×20 and 44×13, the whole sentence and both choices are drawn.
+- **Does not assert:** terminals too small to show the choices (`lifecycle/handshake/013`).
+- **Platform coverage:** mac+linux+windows.
 
 #### prompt/dir-picker
 
