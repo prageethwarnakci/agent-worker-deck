@@ -18877,8 +18877,15 @@ The desktop's question age and its notification. These tests live in the webview
 ##### question/hold/030 — A closed Pi dialog overrides nothing reported since.
 - **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop and the daemon's own ingest).
 - **Agent:** none (a `/bin/sh` stand-in pane and synthetic Pi reports).
-- **Asserts:** a second dialog replacing the first goes back to Idle, not Needs Input; a tool started while a dialog is open leaves the card Working; a new turn and another wait reported while one is open are both kept.
-- **Does not assert:** a Blocked Pi card.
+- **Asserts:** a second dialog opened after the first has closed goes back to Idle; a tool started while a dialog is open leaves the card Working; a new turn and another wait reported while one is open are both kept.
+- **Does not assert:** a Blocked Pi card, or a dialog opened over one still open (`question/hold/031`).
+- **Platform coverage:** mac+linux.
+
+##### question/hold/031 — A Pi dialog opened over one still open keeps the card on Needs Input.
+- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop and the daemon's own ingest).
+- **Agent:** none (a `/bin/sh` stand-in pane and synthetic Pi reports).
+- **Asserts:** with a first dialog still held, answering a second one over it leaves an Idle card on Needs Input, as does a further dialog after that; once Pi reports Idle the next dialog closes back to Idle.
+- **Does not assert:** a real Pi drawing the covered dialog again.
 - **Platform coverage:** mac+linux.
 
 ##### question/live/001 — A real Haiku permission is answered once at the keyboard and the command completes.

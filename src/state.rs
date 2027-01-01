@@ -2939,9 +2939,12 @@ struct DialogPrior {
 
 /// Keep `priors` in step with one event applied to `session`, whose status was
 /// `before` it. Only a Pi dialog that takes the card to Needs Input is
-/// remembered; a dialog following or replacing one keeps the first answer, so
-/// Needs Input is never the status to go back to. Any other status asserted
-/// since, another Needs Input included, forgets it. Pi starting a tool while
+/// remembered, so Needs Input is never the status to go back to. Pi stacks
+/// dialogs: `covers_dialog` says this one arrived while a different one was
+/// still pending, which Pi shows again once this one closes, unreported, so the
+/// status is forgotten and the card stays on Needs Input until Pi next reports.
+/// Any other status asserted since, another Needs Input included, forgets it
+/// too. Pi starting a tool while
 /// the dialog is open asserts nothing, and means the card goes back to Working.
 fn note_dialog_prior(
     priors: &mut HashMap<String, DialogPrior>,
@@ -2949,6 +2952,7 @@ fn note_dialog_prior(
     event: &AgentEvent,
     before: SessionStatus,
     asserted: bool,
+    covers_dialog: bool,
 ) {
     let card = &event.session_id;
     let dialog = (event.agent_type == AgentType::Pi)
@@ -2960,15 +2964,13 @@ fn note_dialog_prior(
                 .as_ref()
                 .is_some_and(|pending| pending.id == q.id)
         });
-    if session.status != SessionStatus::WaitingForInput {
+    if covers_dialog || session.status != SessionStatus::WaitingForInput {
         priors.remove(card);
     } else if let Some(question) = dialog {
         match before {
-            SessionStatus::WaitingForInput => {
-                if let Some(prior) = priors.get_mut(card) {
-                    prior.question_id = question.id;
-                }
-            }
+            // Nothing new to remember: the same dialog reported again, or a
+            // card that was already waiting.
+            SessionStatus::WaitingForInput => {}
             // A Blocked card lifted by this frame has no status to go back to.
             SessionStatus::Blocked => {
                 priors.remove(card);
@@ -17673,6 +17675,12 @@ impl AppState {
         }
 
         let status_before = session.status.clone();
+        let covers_dialog = event.agent_type == AgentType::Pi
+            && session
+                .pending_question
+                .as_ref()
+                .zip(event.question())
+                .is_some_and(|(open, new)| open.id != new.id);
         let asserted_status =
             Self::apply_status_transition(session, &event, newest_before, shell_status_owned);
         note_dialog_prior(
@@ -17681,6 +17689,7 @@ impl AppState {
             &event,
             status_before,
             asserted_status,
+            covers_dialog,
         );
 
         // Issue #1678: the post-transition aggregate, computed here under the

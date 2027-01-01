@@ -23867,9 +23867,9 @@ mod question_hold_tests {
     }
 
     /// Scenario: A Pi card's dialogs close after other things happened. A second
-    /// dialog replacing the first still goes back to Idle; a tool Pi starts
-    /// while one is open leaves the card Working; and a status reported since,
-    /// a new turn or another wait, is kept.
+    /// dialog opened after the first has closed still goes back to Idle; a tool
+    /// Pi starts while one is open leaves the card Working; and a status
+    /// reported since, a new turn or another wait, is kept.
     #[spec("question/hold/030")]
     #[tokio::test]
     async fn question_hold_030_a_closed_pi_dialog_never_overrides_later_news() {
@@ -23879,8 +23879,8 @@ mod question_hold_tests {
 
         report(&deck, pi_event(&a, EventType::Idle)).await;
         let first = hold_pi_dialog(&deck, &a, "q-first").await;
+        assert_eq!(close_dialog(&deck, &a, first).await, SessionStatus::Idle);
         let second = hold_pi_dialog(&deck, &a, "q-second").await;
-        drop(first);
         assert_eq!(close_dialog(&deck, &a, second).await, SessionStatus::Idle);
 
         let stream = hold_pi_dialog(&deck, &a, "q-tool").await;
@@ -23905,6 +23905,35 @@ mod question_hold_tests {
             close_dialog(&deck, &a, stream).await,
             SessionStatus::WaitingForInput
         );
+    }
+
+    /// Scenario: A second dialog opens on an Idle Pi card while the first is
+    /// still open, and is answered; the card stays on Needs Input, since Pi
+    /// shows the first one again. A third dialog over it changes nothing, and
+    /// once Pi reports Idle the next dialog closes back to Idle.
+    #[spec("question/hold/031")]
+    #[tokio::test]
+    async fn question_hold_031_a_covered_pi_dialog_keeps_needs_input() {
+        use crate::state::SessionStatus;
+        let deck = Deck::start(limits()).await;
+        let a = deck.agent("pane-pi-stacked").await;
+
+        report(&deck, pi_event(&a, EventType::Idle)).await;
+        let _first = hold_pi_dialog(&deck, &a, "q-under").await;
+        let second = hold_pi_dialog(&deck, &a, "q-over").await;
+        assert_eq!(
+            close_dialog(&deck, &a, second).await,
+            SessionStatus::WaitingForInput
+        );
+        let third = hold_pi_dialog(&deck, &a, "q-again").await;
+        assert_eq!(
+            close_dialog(&deck, &a, third).await,
+            SessionStatus::WaitingForInput
+        );
+
+        report(&deck, pi_event(&a, EventType::Idle)).await;
+        let next = hold_pi_dialog(&deck, &a, "q-next").await;
+        assert_eq!(close_dialog(&deck, &a, next).await, SessionStatus::Idle);
     }
 
     /// A hook loop with chosen bounds, and agents on panes of their own.
