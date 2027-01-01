@@ -6338,7 +6338,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** none.
 - **Asserts:** the replacement receives no input and is not focused.
 - **Test:** `leftover_keys_002_a_replacement_under_the_same_id_gets_nothing` in `src/ui.rs`
-- **Does not assert:** an agent replaced inside a pane that stays open.
+- **Does not assert:** typing after the person opens the new pane.
 - **Platform coverage:** mac+linux.
 
 ##### prompt/leftover-keys/003 — Every way the typed-in pane can go away throws the rest of the typing away.
@@ -6363,6 +6363,14 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Asserts:** `1` and `Enter` sent through the close leave the deck in command mode and the other agent with no input; after a pause `1` opens it and typing arrives.
 - **Test:** `leftover_keys_005_keys_still_arriving_after_a_remote_close_reach_no_agent` in `tests/e2e_leftover_keys.rs`
 - **Does not assert:** a mouse click ending the wait early.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/006 — A pause with no key pressed does not end the wait, and quitting still works.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** after the pause passes with no key, the next digit still opens nothing and a pause after it ends the wait; `Ctrl+C` is thrown away right after the close, and after a pause opens the quit dialog, which `Esc` closes with the wait still on.
+- **Test:** `leftover_keys_006_a_pause_before_the_first_key_ends_nothing` in `src/ui.rs`
+- **Does not assert:** the quit itself.
 - **Platform coverage:** mac+linux.
 
 #### prompt/quit
