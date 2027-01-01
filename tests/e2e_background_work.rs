@@ -6,8 +6,6 @@ mod background_work;
 dot_agent_deck_test_harness::link!();
 
 use background_work::{Fixture, PANE};
-use dot_agent_deck::agent_pty::DOT_AGENT_DECK_PANE_ID;
-use dot_agent_deck::daemon_client::StartAgentOptions;
 use dot_agent_deck::event::{AgentType, EventType};
 use serde_json::json;
 use spec::spec;
@@ -341,17 +339,7 @@ fn background_006_monitor_count_edges_no_idle_spam_and_replacement() {
         .block_on(f.client.stop_agent(&f.agent_id))
         .unwrap();
     let before = f.events.snapshot().len();
-    f.agent_id = f
-        .runtime
-        .block_on(f.client.start_agent(StartAgentOptions {
-            command: Some(common::capability_export_command("cat")),
-            cwd: Some(f.deck.workdir().to_string_lossy().into_owned()),
-            display_name: Some("successor".into()),
-            env: vec![(DOT_AGENT_DECK_PANE_ID.into(), PANE.into())],
-            agent_type: Some(AgentType::ClaudeCode),
-            ..Default::default()
-        }))
-        .unwrap();
+    f.start_successor();
     f.capability = f
         .runtime
         .block_on(common::recorded_hook_capability(
@@ -412,27 +400,8 @@ fn background_014_natural_exit_clears_the_attached_card_only() {
         })
         .cloned();
 
-    // The daemon keeps the pane's id until the pane is closed (issue #49), and
-    // lets it go only after the stop's reply.
     f.runtime.block_on(f.client.stop_agent(&old_id)).unwrap();
-    let successor = std::cell::RefCell::new(None);
-    common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
-        let attempt = f.runtime.block_on(f.client.start_agent(StartAgentOptions {
-            command: Some(common::capability_export_command("cat")),
-            cwd: Some(f.deck.workdir().to_string_lossy().into_owned()),
-            display_name: Some("successor".into()),
-            env: vec![(DOT_AGENT_DECK_PANE_ID.into(), PANE.into())],
-            agent_type: Some(AgentType::ClaudeCode),
-            ..Default::default()
-        }));
-        let held = matches!(&attempt, Err(e) if e.to_string().contains("Duplicate pane id"));
-        *successor.borrow_mut() = Some(attempt);
-        !held
-    });
-    f.agent_id = successor
-        .into_inner()
-        .expect("a start was attempted")
-        .unwrap();
+    f.start_successor();
     f.capability = f
         .runtime
         .block_on(common::recorded_hook_capability(

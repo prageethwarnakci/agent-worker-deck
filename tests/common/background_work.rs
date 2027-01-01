@@ -96,6 +96,37 @@ finally:
         }
     }
 
+    /// Start a `cat` successor in [`PANE`], once the stopped agent's pane id is
+    /// free. The daemon keeps the id until the pane is closed (issue #49) and
+    /// lets it go only after the stop's reply, with no event for it, so a
+    /// start refused `Duplicate pane id` is asked again.
+    pub fn start_successor(&mut self) {
+        let deadline = Instant::now() + common::load_scaled(Duration::from_secs(10));
+        loop {
+            let attempt = self
+                .runtime
+                .block_on(self.client.start_agent(StartAgentOptions {
+                    command: Some(common::capability_export_command("cat")),
+                    cwd: Some(self.deck.workdir().to_string_lossy().into_owned()),
+                    display_name: Some("successor".into()),
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.into(), PANE.into())],
+                    agent_type: Some(AgentType::ClaudeCode),
+                    ..Default::default()
+                }));
+            match attempt {
+                Ok(agent_id) => {
+                    self.agent_id = agent_id;
+                    return;
+                }
+                Err(error) => assert!(
+                    error.to_string().contains("Duplicate pane id") && Instant::now() < deadline,
+                    "the successor did not start: {error}"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn hook(&self, agent: &str, name: &str, extra: Value) -> Value {
         let mut payload =
             json!({"session_id": SESSION, "hook_event_name": name, "cwd": self.deck.workdir()});
