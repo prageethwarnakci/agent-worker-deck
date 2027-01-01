@@ -1,0 +1,1 @@
+`agent-worker-deck daemon install` no longer replaces a service you have masked or a service file that is a link; it leaves it as it is and tells you what to do. If one of your drop-in files makes the service start a different program, `daemon install` no longer starts it and names the file, and `daemon uninstall` no longer calls what is running the deck's daemon.

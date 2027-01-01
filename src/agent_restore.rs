@@ -302,7 +302,10 @@ fn seed_post_refused_for_test(reason: &str) -> bool {
 /// meanwhile, to show a request prepared before another acted reads
 /// everything again (audit F1). With `DOT_AGENT_DECK_TEST_RESTORE_LOCK_BARRIER`
 /// instead, a restore or start over that acts waits the same way just after
-/// it took the restore lock (round 5, `journal/restore/033`).
+/// it took the restore lock (round 5, `journal/restore/033`). With
+/// `DOT_AGENT_DECK_TEST_RESTORE_SPAWN_BARRIER`, a start waits the same way
+/// after its folder and Git reads, before it looks at the excused shells
+/// again (`journal/restore/318`).
 #[cfg(feature = "e2e")]
 async fn test_barrier(var: &str) {
     let Some(path) = std::env::var_os(var) else {
@@ -897,6 +900,10 @@ struct Target {
     /// request's read found it: it has no task to do again beside an open
     /// pull request.
     between_tasks: bool,
+    /// The shells in the agent's folder not counted as newer work
+    /// ([`Sessions::excused_shells`]), checked again just before the spawn
+    /// ([`still_untouched`]).
+    excused_shells: HashSet<AttemptId>,
 }
 
 /// What the journal checks found for a request.
@@ -934,6 +941,10 @@ struct Sessions<'a> {
     /// ([`Sessions::origin`]), does not count as newer work in that folder
     /// ([`Sessions::folder_in_use`]).
     restored_from: HashMap<&'a AttemptId, &'a AttemptId>,
+    /// The shells a saved workspace brought back that are still untouched
+    /// ([`untouched_shells`]), which [`Sessions::folder_in_use`] does not
+    /// count.
+    untouched_shells: HashSet<AttemptId>,
     /// How long to wait for another agent that may be ending ([`launch_gone`]).
     wait: Duration,
 }
@@ -991,6 +1002,7 @@ impl<'a> Sessions<'a> {
             edges,
             fences,
             restored_from,
+            untouched_shells: HashSet::new(),
             wait: ENDING_FOR,
         }
     }
@@ -1141,6 +1153,10 @@ impl<'a> Sessions<'a> {
     /// [`same_recorded_folder`]). An
     /// agent's own live successor, a first run that cannot be told, and
     /// anything else live in the folder still count.
+    ///
+    /// Nor does an untouched shell ([`Self::untouched_shells`]) whose launch
+    /// record names no command, agent, role or orchestration, and which has
+    /// reported no conversation.
     fn folder_in_use(
         &self,
         attempt: &AttemptId,
@@ -1199,25 +1215,67 @@ impl<'a> Sessions<'a> {
                 || self.ended.contains(&other.attempt)
                 || !live(other.attempt.run())
                 || sibling(other)
+                || self.is_untouched_shell(other)
             {
                 return false;
             }
-            // Round-4 S1: nothing says it is somewhere else.
-            let in_folder = match other.cwd.as_deref() {
-                None => true,
-                Some(other_cwd) if other_cwd == cwd => true,
-                Some(other_cwd) => match (&target, DirKey::of(Path::new(other_cwd))) {
-                    (Some(target), Some(other)) => target.same(&other),
-                    // The agent's own folder that cannot be read is refused
-                    // later (`folder-missing`, `folder-unsafe`); another's is
-                    // taken to be this one.
-                    (None, _) => false,
-                    (Some(_), None) => true,
-                },
-            };
             // Issue #2880: and still running, unless that cannot be told.
-            in_folder && launch_gone(other, self.wait).is_err()
+            launch_in_folder(target.as_ref(), cwd, other) && launch_gone(other, self.wait).is_err()
         })
+    }
+
+    /// Whether `other` is a shell [`Self::folder_in_use`] does not count.
+    fn is_untouched_shell(&self, other: &LaunchRecord) -> bool {
+        self.untouched_shells.contains(&other.attempt)
+            && other.command.is_none()
+            && other
+                .agent_type
+                .as_ref()
+                .is_none_or(|kind| *kind == AgentType::None)
+            && other.role.is_none()
+            && other.orchestration.is_none()
+            && !self.latest.contains_key(&other.attempt)
+    }
+
+    /// The shells in `cwd` that [`Self::folder_in_use`] did not count for
+    /// `attempt` because they are untouched.
+    fn excused_shells(
+        &self,
+        attempt: &AttemptId,
+        cwd: &str,
+        launches: &[LaunchRecord],
+        live: &dyn Fn(&str) -> bool,
+    ) -> HashSet<AttemptId> {
+        let target = DirKey::of(Path::new(cwd));
+        launches
+            .iter()
+            .filter(|other| {
+                other.attempt != *attempt
+                    && !self.ended.contains(&other.attempt)
+                    && live(other.attempt.run())
+                    && self.is_untouched_shell(other)
+                    && launch_in_folder(target.as_ref(), cwd, other)
+            })
+            .map(|other| other.attempt.clone())
+            .collect()
+    }
+}
+
+/// Whether the launch `other` may have started in the folder `cwd`, which is
+/// `target` when it can be read.
+fn launch_in_folder(target: Option<&DirKey>, cwd: &str, other: &LaunchRecord) -> bool {
+    // Round-4 S1: nothing says it is somewhere else.
+    match other.cwd.as_deref() {
+        None => true,
+        Some(other_cwd) if other_cwd == cwd => true,
+        Some(other_cwd) => match (target, DirKey::of(Path::new(other_cwd))) {
+            (Some(target), Some(other)) => target.same(&other),
+            // The agent's own folder that cannot be read is refused later
+            // (`folder-missing`, `folder-unsafe`); another's is taken to be
+            // this one.
+            (None, _) => false,
+            (Some(_), None) => true,
+        },
     }
 }
 
@@ -1358,6 +1416,66 @@ fn check_selection(id: &str, attempts: &[String], most: usize) -> Result<(), Res
     Ok(())
 }
 
+/// The attempts of `shells` ([`AgentPtyRegistry::unwritten_replayed_shells`])
+/// whose process runs the default shell's program and is, when looked at, the
+/// one process of the session it leads. One that cannot be checked is left
+/// out, and so counts as newer work. Not seen: a process its startup files
+/// detached into a session of its own, and that it is still running those
+/// files, when it is between two commands of them. Blocking.
+fn untouched_shells(journal: &WorkJournal, shells: Vec<(String, u32)>) -> HashSet<AttemptId> {
+    let shell = crate::platform::shell::default_shell(None);
+    shells
+        .into_iter()
+        .filter(|(_, pid)| runs_only_the_shell(*pid, &shell))
+        .filter_map(|(agent, _)| journal.attempt_id(agent.parse().ok()?))
+        .collect()
+}
+
+/// Whether each of the `excused` shells ([`Sessions::excused_shells`]) is
+/// still unwritten and untouched ([`untouched_shells`]).
+async fn still_untouched(
+    registry: &AgentPtyRegistry,
+    journal: &WorkJournal,
+    excused: &HashSet<AttemptId>,
+) -> bool {
+    if excused.is_empty() {
+        return true;
+    }
+    let shells = registry.unwritten_replayed_shells();
+    let reader = journal.clone();
+    let Ok(alone) = tokio::task::spawn_blocking(move || untouched_shells(&reader, shells)).await
+    else {
+        return false;
+    };
+    // Read again after the scan, so what was written during it counts.
+    let unwritten: HashSet<AttemptId> = registry
+        .unwritten_replayed_shells()
+        .into_iter()
+        .filter_map(|(agent, _)| journal.attempt_id(agent.parse().ok()?))
+        .collect();
+    excused
+        .iter()
+        .all(|shell| alone.contains(shell) && unwritten.contains(shell))
+}
+
+/// Whether process `pid` runs the program `shell` names and is the one process
+/// of the session it leads.
+#[cfg(unix)]
+fn runs_only_the_shell(pid: u32, shell: &str) -> bool {
+    use crate::platform::proc::{executable_of, session_members};
+    executable_of(pid)
+        .zip(std::fs::canonicalize(shell).ok())
+        .is_some_and(|(running, shell)| running == shell)
+        && session_members(pid)
+            .is_some_and(|members| matches!(members.as_slice(), [only] if only.pid == pid))
+}
+
+/// Windows has no session to read, so no shell is taken to be untouched.
+#[cfg(not(unix))]
+fn runs_only_the_shell(_pid: u32, _shell: &str) -> bool {
+    false
+}
+
 /// The journal checks of a request: 1–4, 6, 7 and 11 of the module docs (8
 /// and 5 in [`start`], 10 in [`restore`] and [`start_over`]). Blocking.
 fn prepare(
@@ -1366,6 +1484,7 @@ fn prepare(
     id: &str,
     attempts: &[String],
     want: Want,
+    shells: Vec<(String, u32)>,
 ) -> Result<Prepared, RestoreRefused> {
     let refuse = |reason| RestoreRefused::new(None, reason);
     let snap = crate::interrupted_work_daemon::snapshot(&journal, retained)
@@ -1395,6 +1514,7 @@ fn prepare(
     let works = CloseSets::build(&snap.read).works_under(&item.id);
     let waiting = waiting_successors();
     let mut sessions = Sessions::of(&snap.read);
+    sessions.untouched_shells = untouched_shells(&journal, shells);
     // Issue #3029: an agent waiting at its own question took the place of the
     // one it was started for, as its successor link will say, so a teammate
     // that worked beside that one is not refused for it.
@@ -1674,6 +1794,7 @@ fn check_agent(
     if sessions.folder_in_use(&agent.attempt, &cwd, launches, live) {
         return Err(RestoreRefusal::DirectoryInUse);
     }
+    let excused_shells = sessions.excused_shells(&agent.attempt, &cwd, launches, live);
     match launch_gone(&record, ENDING_FOR) {
         Ok(()) => {}
         Err(ProcessNotGone::StillRunning) => return Err(RestoreRefusal::StillRunning),
@@ -1722,6 +1843,7 @@ fn check_agent(
         wants_task,
         unit: None,
         between_tasks: false,
+        excused_shells,
     })
 }
 
@@ -1999,7 +2121,8 @@ impl LeadBrief {
         if !there {
             return Err("the agent's folder was replaced while it was being started".to_string());
         }
-        Ok((brief, prepared.prompt))
+        let line = crate::orchestrator_context::started_over_prompt_line(&prepared.context_path);
+        Ok((brief, line))
     }
 
     fn keep(mut self) -> Option<std::path::PathBuf> {
@@ -2195,9 +2318,12 @@ async fn prepared(
 ) -> Result<Prepared, RestoreRefused> {
     let (journal, retained) = crate::interrupted_work_daemon::sources(registry)
         .map_err(|_| RestoreRefused::new(None, RestoreRefusal::Unreadable))?;
-    tokio::task::spawn_blocking(move || prepare(journal, retained.as_deref(), &id, &attempts, want))
-        .await
-        .unwrap_or_else(|_| Err(RestoreRefused::new(None, RestoreRefusal::Unreadable)))
+    let shells = registry.unwritten_replayed_shells();
+    tokio::task::spawn_blocking(move || {
+        prepare(journal, retained.as_deref(), &id, &attempts, want, shells)
+    })
+    .await
+    .unwrap_or_else(|_| Err(RestoreRefused::new(None, RestoreRefusal::Unreadable)))
 }
 
 /// Audit F1: every check of [`prepare`] again for one agent, from a fresh
@@ -3282,6 +3408,14 @@ async fn start(
     }
     if daemon.registry.is_shutting_down() || daemon.registry.is_admission_frozen() {
         return refuse(RestoreRefusal::ShuttingDown);
+    }
+
+    // A shell not counted as newer work may have been used since the checks
+    // read it, so look again with nothing slow left before the spawn.
+    #[cfg(feature = "e2e")]
+    test_barrier("DOT_AGENT_DECK_TEST_RESTORE_SPAWN_BARRIER").await;
+    if !still_untouched(daemon.registry, journal, &target.excused_shells).await {
+        return refuse(RestoreRefusal::DirectoryInUse);
     }
 
     let record = &target.record;
@@ -5167,6 +5301,7 @@ mod tests {
         link_folder(&own, &link);
         let (brief, told) = LeadBrief::write(&config, &link, &held, "task").unwrap();
         assert!(told.starts_with("Read .dot-agent-deck/"), "{told}");
+        assert!(told.contains("skip the workspace sync check"), "{told}");
         assert_eq!((written(&own), written(&other)), (1, 0));
         drop(brief);
         assert_eq!(written(&own), 0);
@@ -7912,6 +8047,102 @@ mod tests {
         assert!(
             sessions.folder_in_use(&target, &a_cwd, &[untold, member(&b1, &a_cwd)], &live),
             "a target whose record names no folder proves no shared folder"
+        );
+    }
+
+    /// Scenario: a live launch in the agent's folder is a shell a saved
+    /// workspace brought back and nothing has touched. It is not newer work;
+    /// the same launch is newer work when it was not found untouched, when its
+    /// record names a command, an agent, a role or an orchestration, or when
+    /// it reported a conversation, and an untouched shell does not excuse
+    /// another live launch beside it.
+    #[test]
+    fn only_an_untouched_replayed_shell_is_not_newer_work() {
+        use crate::work_journal::{JournalRead, Line};
+        let root = crate::test_temp::tempdir().unwrap();
+        let w = root.path().to_str().unwrap().to_string();
+        let work = WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id");
+        let target = AttemptId::parse("r-old/1").expect("an attempt id");
+        let shell = AttemptId::parse("r-live/2").expect("an attempt id");
+        let beside = AttemptId::parse("r-live/3").expect("an attempt id");
+        let record = |attempt: &AttemptId| LaunchRecord {
+            pane_kind: None,
+            authoring_kind: None,
+            v: crate::launch_records::SCHEMA_VERSION,
+            work: work.clone(),
+            attempt: attempt.clone(),
+            command: None,
+            shell: None,
+            agent_type: None,
+            cwd: Some(w.clone()),
+            cwd_moved_from: None,
+            cwd_identity: None,
+            name: None,
+            role: None,
+            orchestration: None,
+            orchestration_id: None,
+            ts_ms: 1,
+            pid: None,
+            pid_start: None,
+            job: None,
+            boot: None,
+            elevated: None,
+            launch_nonce: None,
+            restore_of: None,
+            outside_launcher: false,
+            seat: None,
+        };
+        let live = |run: &str| run == "r-live";
+        let untouched = |read: &JournalRead, launches: &[LaunchRecord]| {
+            let mut sessions = Sessions::of(read);
+            sessions.untouched_shells.insert(shell.clone());
+            sessions.folder_in_use(&target, &w, launches, &live)
+        };
+        let none = JournalRead::default();
+        let launches = [record(&target), record(&shell)];
+        assert!(
+            Sessions::of(&none).folder_in_use(&target, &w, &launches, &live),
+            "a shell not found untouched"
+        );
+        assert!(!untouched(&none, &launches), "an untouched shell");
+
+        type Change = fn(&mut LaunchRecord);
+        let changes: [(&str, Change); 4] = [
+            ("a command", |r| r.command = Some("bash".into())),
+            ("an agent", |r| {
+                r.agent_type = Some(crate::event::AgentType::ClaudeCode)
+            }),
+            ("a role", |r| r.role = Some("coder".into())),
+            ("an orchestration", |r| {
+                r.orchestration = Some("team".into())
+            }),
+        ];
+        for (what, change) in changes {
+            let mut other = record(&shell);
+            change(&mut other);
+            assert!(untouched(&none, &[record(&target), other]), "{what}");
+        }
+
+        let reported = JournalRead {
+            lines: vec![Line {
+                v: 1,
+                ts_ms: 1,
+                run: "r-live".into(),
+                seq: 1,
+                event: Event::AttemptSession {
+                    work: work.clone(),
+                    attempt: shell.clone(),
+                    agent: crate::event::AgentType::ClaudeCode,
+                    session: "11111111-1111-4111-8111-111111111111".into(),
+                    own: true,
+                },
+            }],
+            ..JournalRead::default()
+        };
+        assert!(untouched(&reported, &launches), "a reported conversation");
+        assert!(
+            untouched(&none, &[record(&target), record(&shell), record(&beside)]),
+            "another live launch beside it"
         );
     }
 

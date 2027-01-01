@@ -1,0 +1,1 @@
+Restoring an agent after the deck was stopped no longer fails with `newer work is running in this agent's folder now` because of the empty shells the deck itself reopened there. A shell you have typed into, one that is running something, or one you opened yourself still blocks the restore. The empty shells stay open.

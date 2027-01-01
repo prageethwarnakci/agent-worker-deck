@@ -9439,6 +9439,10 @@ pub struct AgentPtyRegistry {
     /// registry with no owning daemon (in-process unit tests), in which case
     /// no injection happens and children resolve the endpoint the old way.
     hook_socket: Mutex<Option<PathBuf>>,
+    /// The agents that are plain shells a client's saved workspace brought
+    /// back ([`AgentPtyRegistry::mark_replayed_shell`]). Registry agent ids
+    /// are not reused, so an entry left by a closed one names nothing.
+    replayed_shells: Mutex<HashSet<String>>,
     /// Issue #1965: where an orchestration role's exit is announced
     /// ([`crate::event::BroadcastMsg::RoleEnded`]). `None` for a registry with
     /// no owning daemon (in-process unit tests), where nothing is announced.
@@ -12257,6 +12261,7 @@ impl AgentPtyRegistry {
             focus_applied: tokio::sync::watch::Sender::new(0),
             codex_rollout_arms: crate::codex_rollout_tail::CodexRolloutArms::default(),
             claude_turns: crate::claude_interrupt::ClaudeTurns::default(),
+            replayed_shells: Mutex::default(),
             inbox: std::sync::OnceLock::new(),
             work: crate::work_tracking::WorkTracker::default(),
             permissions: crate::agent_permissions::AgentPermissions::default(),
@@ -14794,6 +14799,48 @@ impl AgentPtyRegistry {
     /// generation.
     pub fn note_user_input(&self, pane_id_env: &str) {
         self.pane_input.lock().unwrap().note_user_input(pane_id_env);
+    }
+
+    /// Record that `agent_id` is the default shell, started with no command
+    /// and no agent, by a client replaying its saved workspace.
+    pub(crate) fn mark_replayed_shell(&self, agent_id: &str) {
+        self.replayed_shells
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(agent_id.to_string());
+    }
+
+    /// The running [`Self::mark_replayed_shell`] agents that nothing has been
+    /// written to since they started, by a person or by the deck, each with
+    /// its child's process id. Says nothing about what the shell's own startup
+    /// files run.
+    pub(crate) fn unwritten_replayed_shells(&self) -> Vec<(String, u32)> {
+        let marked: Vec<String> = self
+            .replayed_shells
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
+        let candidates: Vec<_> = {
+            let inner = self.inner.lock();
+            marked
+                .into_iter()
+                .filter_map(|id| {
+                    let agent = inner.agents.get(&id)?;
+                    if agent.exited.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    let pid = agent.child.process_id()?;
+                    Some((id, pid, Arc::clone(agent.bus.input())))
+                })
+                .collect()
+        };
+        candidates
+            .into_iter()
+            .filter(|(_, _, input)| input.epoch().epoch() == 0)
+            .map(|(id, pid, _)| (id, pid))
+            .collect()
     }
 
     /// PRD #1666 part 3 (Q35-21, R3 §3.6): whether generation `agent_id`'s

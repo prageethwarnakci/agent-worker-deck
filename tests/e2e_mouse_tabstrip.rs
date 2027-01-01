@@ -156,7 +156,7 @@ fn tabstrip_004_a_digit_in_the_burst_of_a_tab_click_focuses_that_tabs_card() {
         .find_in_grid("Dashboard")
         .expect("tab strip should render a Dashboard header");
     deck.click(col + 1, row);
-    deck.wait_for_string("agent-worker-deck \u{2014} 0/");
+    deck.wait_for_string("agent-worker-deck \u{2014} 0 agent(s)");
     if !deck.snapshot_grid().contains(" COMMAND ") {
         deck.send_bytes(b"\x04");
     }
