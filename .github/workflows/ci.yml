@@ -981,10 +981,10 @@ jobs:
       # whose build embeds them where they are installed. `--prod` as they are
       # dependencies of the app; pnpm's cache is left to the jobs that build it.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-        # Desktop only; the desktop crates are not built here.
-        if: github.repository == 'vfarcic/dot-agent-deck'
         with:
           version: 12.9.0
+        # Desktop only; the desktop crates are not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
       - run: pnpm install --frozen-lockfile --prod --ignore-scripts
         # Desktop only; the desktop crates are not built here.
         if: github.repository == 'vfarcic/dot-agent-deck'
@@ -2037,10 +2037,10 @@ jobs:
         run: cargo clippy -- -D warnings
       # PRD #3038: as in the Linux `test` job.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-        # Desktop only; the desktop crates are not built here.
-        if: github.repository == 'vfarcic/dot-agent-deck'
         with:
           version: 12.9.0
+        # Desktop only; the desktop crates are not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
       - run: pnpm install --frozen-lockfile --prod --ignore-scripts
         # Desktop only; the desktop crates are not built here.
         if: github.repository == 'vfarcic/dot-agent-deck'

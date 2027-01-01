@@ -2,7 +2,7 @@
 
 Your Brief is the page you, the agent that composes it, show the user about your work and what needs them. You choose the components and arrange them; nothing inside the view is predefined. Above it the deck keeps one line you do not control: who composed it, when, and whether you have stopped answering.
 
-Send it with `dot-agent-deck brief send --file <path>` (or `--file -` for stdin). The deck refuses a view outside this catalog and says why.
+Send it with `agent-worker-deck brief send --file <path>` (or `--file -` for stdin). The deck refuses a view outside this catalog and says why.
 
 ## Composing a useful Brief
 
@@ -12,7 +12,7 @@ Send it with `dot-agent-deck brief send --file <path>` (or `--file -` for stdin)
 - With nothing running, your Brief is still useful: show what your conversation with the user is about, such as the work you discussed and what is ready to start.
 - Name pull requests, issues, CI and agents with the deck-checked components rather than describing them yourself.
 - When something can only be shown by the app (a terminal, a diff, a live log), say so in a sentence rather than imitating it with `Text`.
-- After the user presses one of your controls, before you do what it asks, acknowledge it: send your Brief again with a short line beside the control, such as "Working on it", and the control itself unchanged, because the deck shows the press's state on it. Then do the work, read what the deck holds again (`dot-agent-deck brief get`), and send it with the outcome. Update everything that the outcome changed, not only the part with the pressed control: other parts may show the same thing, and would now be wrong. Only then may you change or remove the control.
+- After the user presses one of your controls, before you do what it asks, acknowledge it: send your Brief again with a short line beside the control, such as "Working on it", and the control itself unchanged, because the deck shows the press's state on it. Then do the work, read what the deck holds again (`agent-worker-deck brief get`), and send it with the outcome. Update everything that the outcome changed, not only the part with the pressed control: other parts may show the same thing, and would now be wrong. Only then may you change or remove the control.
 - A button's text reaches you as the user's own turn when they press it, exactly as the button showed it (where the deck cannot type into you, as a deck message instead), so it must not start with `/`, `!` or `#` (after any spaces, with its placeholders filled, including an option a placeholder can pick and a text box's starting text): in your input box those run a command. The deck refuses a Brief with such a button.
 - When the user gives you feedback about your Brief, act on it by sending a new one; there is nothing to save. If what they ask for is something only the app can change, say so and offer to file an issue for it, rather than faking it with `Text`.
 

@@ -1367,7 +1367,9 @@ fn a_refused_start_over_of_a_teams_lead_says_why() {
         assert_eq!(out.code, EXIT_REFUSED);
         out.stderr
     };
-    let folder = std::path::Path::new("/home/dev/code/shop-dispatch-login");
+    // Upstream's folder here ends in `login`. Ours is three characters
+    // shorter, which is how much longer `agent-worker-deck` is in the command.
+    let folder = std::path::Path::new("/home/dev/code/shop-dispatch-in");
     let unapproved = crate::project_trust::refusal_text(
         std::path::Path::new("/home/dev/code/shop"),
         folder,
@@ -1386,7 +1388,8 @@ fn a_refused_start_over_of_a_teams_lead_says_why() {
         "a client that does not know the code shows it whole too: {shown}"
     );
 
-    let gone = "no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-login";
+    let gone =
+        "no orchestration 'team' is in the .dot-agent-deck.toml of /home/dev/code/shop-dispatch-in";
     let shown = said(gone);
     assert!(shown.trim_end().ends_with(gone), "{shown}");
     assert!(

@@ -403,7 +403,7 @@ pub fn run_get(json: bool) -> CliOutput {
 fn send_from_pane(kind: crate::event::FleetViewSendKind, content: String, json: bool) -> CliOutput {
     let Some(identity) = pane_identity() else {
         return error(
-            "this command runs inside a agent-worker-deck pane; DOT_AGENT_DECK_PANE_ID is not set.",
+            "this command runs inside an agent-worker-deck pane; DOT_AGENT_DECK_PANE_ID is not set.",
             CODE_NOT_IN_PANE,
             EXIT_REFUSED,
         );

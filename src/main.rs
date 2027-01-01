@@ -1261,7 +1261,7 @@ enum BriefAction {
     },
 }
 
-/// The hidden `dot-agent-deck card`. See [`dot_agent_deck::waiting_cli`].
+/// The hidden `agent-worker-deck card`. See [`dot_agent_deck::waiting_cli`].
 #[derive(Subcommand)]
 enum CardAction {
     /// The spelling of `waiting` that daemons from before issue #3013 tell
