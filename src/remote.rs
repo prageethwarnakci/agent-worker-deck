@@ -5995,7 +5995,8 @@ pub(crate) mod homebrew_remote_tests {
         write_script(
             &remote.root.join("stubs/curl"),
             &format!(
-                "#!/bin/sh\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = -o ]; then out=\"$2\"; fi\nshift\ndone\ncat > \"$out\" <<'EOF'\n{landed}EOF\n"
+                "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = -o ]; then out=\"$2\"; fi\nshift\ndone\nif [ -z \"$out\" ]; then\ncat <<'SUMS'\n{manifest}SUMS\nexit 0\nfi\ncat > \"$out\" <<'EOF'\n{landed}EOF\n",
+                manifest = manifest_for_every_platform(landed.as_bytes()),
             ),
         );
 
