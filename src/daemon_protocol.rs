@@ -2063,6 +2063,13 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // Hello fields are capability-gated (`agent-permissions`) or optional.
     // Its fragment is `changelog.d/1886.breaking.md`.
     "1886-agent-deck-stop-asks-the-person",
+    // Issue #49, at 12 without moving it. A `StartAgent` (or
+    // `StartPreparedAgent`) on a pane whose agent has exited is refused with
+    // the existing `Duplicate pane id` error until the pane is closed; before,
+    // the daemon started it. Same request, same wire. An older TUI that reads
+    // that error reports the failed start and uses the next number on the
+    // person's next try. Its fragment is `changelog.d/49.breaking.md`.
+    "49-exited-pane-keeps-its-id",
 ];
 
 /// What comparing this build's [`CONTRACT_BREAKS`] against a peer's found.
@@ -7551,10 +7558,10 @@ pub(crate) async fn stop_agent_request(
     // Round-2 audit (blocker C): reading a DEAD agent's pane back is
     // what makes the cleanup below reachable at all, and it is also
     // what makes it dangerous — because every step after this lookup is
-    // PANE-scoped while the agent being stopped is not. The registry
-    // deliberately lets a live agent B reuse the pane a dead agent A
-    // left; a `StopAgent(A)` arriving after that (a stale client, or
-    // just ordinary lifecycle ordering) would then mark B's pane
+    // PANE-scoped while the agent being stopped is not. The registry's
+    // own spawn lets a live agent B take the pane a dead agent A left (a
+    // client's start is refused it, issue #49); a `StopAgent(A)` arriving
+    // after such a handover would then mark B's pane
     // closing, cancel B's prompt confirmation and every delegation
     // touching it, and `unregister_pane` B's role, cwd, orchestrator
     // marker and routing identity. That is strictly worse than the leak
@@ -8966,6 +8973,28 @@ async fn handle_connection(
                 return Ok(());
             }
 
+            // Issue #49: a pane keeps its id while its role is registered,
+            // whether or not the registry still holds a record for it. The
+            // registry's own duplicate refusal, so a client moves on to its
+            // next id. Before the title claim, so there is nothing to release.
+            let start_identity = orchestration_meta
+                .as_ref()
+                .map(OrchestrationSpawnMeta::identity);
+            if let Some(pane_id) = pane_id_env.as_deref()
+                && state
+                    .read()
+                    .await
+                    .pane_role_kept_from(pane_id, start_identity.as_ref())
+            {
+                let refusal = crate::agent_pty::AgentPtyError::DuplicatePaneId(pane_id.to_string());
+                write_resp(
+                    &mut stream,
+                    &AttachResponse::start_refused(refusal.to_string()),
+                )
+                .await?;
+                return Ok(());
+            }
+
             // Issue #555: the orchestration run title is decided HERE, by the
             // daemon, and not by the form. The `Ctrl+n` form refuses a title a
             // live orchestration holds, but from one `ListAgents` snapshot taken
@@ -9268,6 +9297,14 @@ async fn handle_connection(
                                  registering and announcing nothing for it"
                             );
                         } else {
+                            // Issue #49: asked again under the registration
+                            // guard, so the pane holds only what this start
+                            // registers.
+                            if let Some(pane_id) = pane_id_env.as_deref()
+                                && state.pane_role_kept_from(pane_id, start_identity.as_ref())
+                            {
+                                state.unregister_pane(pane_id);
+                            }
                             if let (Some(pane_id), Some(meta)) =
                                 (pane_id_env.as_deref(), orchestration_meta)
                             {
@@ -13897,6 +13934,317 @@ mod tests {
         server.abort();
     }
 
+    /// A real attach server over a fresh registry and daemon state.
+    #[cfg(unix)]
+    async fn pane_id_deck(
+        dir: &std::path::Path,
+    ) -> (
+        Arc<AgentPtyRegistry>,
+        SharedState,
+        crate::daemon_client::DaemonClient,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let sock = dir.join("attach.sock");
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (event_tx, _rx) = broadcast::channel(16);
+        let state: SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let server = {
+            let sock = sock.clone();
+            let registry = registry.clone();
+            let state = state.clone();
+            tokio::spawn(async move {
+                let _ = run_attach_server_with_counter(
+                    &sock,
+                    registry,
+                    event_tx,
+                    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    state,
+                )
+                .await;
+            })
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::net::UnixStream::connect(&sock).await.is_err() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "attach socket never came up at {}",
+                sock.display()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let client = crate::daemon_client::DaemonClient::new(sock);
+        (registry, state, client, server)
+    }
+
+    /// A client's start on `pane`, as role `coder` of orchestration
+    /// `instance`, or with no membership.
+    #[cfg(unix)]
+    fn pane_id_start(
+        dir: &std::path::Path,
+        pane: &str,
+        instance: Option<&str>,
+    ) -> crate::daemon_client::StartAgentOptions {
+        let cwd = dir.to_string_lossy().into_owned();
+        crate::daemon_client::StartAgentOptions {
+            command: Some("sleep 30".to_string()),
+            cwd: Some(cwd.clone()),
+            env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
+            tab_membership: instance.map(|instance| {
+                crate::agent_pty::TabMembership::Orchestration {
+                    name: "team".to_string(),
+                    role_index: 1,
+                    role_name: "coder".to_string(),
+                    is_start_role: false,
+                    orchestration_cwd: Some(cwd),
+                    display_title: None,
+                    orchestration_id: Some(instance.to_string()),
+                }
+            }),
+            ..crate::daemon_client::StartAgentOptions::default()
+        }
+    }
+
+    /// Both an unrelated orchestration's start and a plain one are refused
+    /// `pane`, and its role stays as `tab-a` registered it.
+    #[cfg(unix)]
+    async fn assert_pane_id_kept(
+        client: &crate::daemon_client::DaemonClient,
+        state: &SharedState,
+        dir: &std::path::Path,
+        pane: &str,
+    ) {
+        for instance in [Some("tab-b"), None] {
+            let error = client
+                .start_agent(pane_id_start(dir, pane, instance))
+                .await
+                .expect_err("a pane whose role is registered keeps its id");
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("Duplicate pane id: {pane}")),
+                "{instance:?}: {error}"
+            );
+        }
+        let state = state.read().await;
+        assert_eq!(
+            state.pane_role_map.get(pane).map(String::as_str),
+            Some("coder")
+        );
+        assert_eq!(
+            state
+                .pane_orchestration_map
+                .get(pane)
+                .map(|identity| identity.id.as_str()),
+            Some("tab-a")
+        );
+    }
+
+    /// Scenario: A client starts a role's agent and the role's respawn then fails, leaving no agent on the pane. A start on that pane id by another orchestration, or with no membership, is refused as a duplicate, and one by the same orchestration is accepted.
+    #[spec("daemon/pane-id/005")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pane_id_005_a_role_pane_keeps_its_id_after_a_failed_respawn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (registry, state, client, server) = pane_id_deck(dir.path()).await;
+        let pane = "pane-respawn-failed";
+        client
+            .start_agent(pane_id_start(dir.path(), pane, Some("tab-a")))
+            .await
+            .expect("start the role");
+
+        registry.inject_fault_for_test(
+            crate::agent_pty::FAULT_SPAWN_BEFORE_PUBLISH,
+            crate::agent_pty::TestFault::Fail,
+        );
+        registry
+            .respawn_agent_for_pane(pane, "sleep 30")
+            .await
+            .expect_err("the injected failure fails the respawn");
+        assert!(
+            registry.pane_current_agent_id(pane).is_none(),
+            "precondition: no agent is left on the pane"
+        );
+
+        assert_pane_id_kept(&client, &state, dir.path(), pane).await;
+        client
+            .start_agent(pane_id_start(dir.path(), pane, Some("tab-a")))
+            .await
+            .expect("the same orchestration may start its role again");
+
+        registry.shutdown_all();
+        server.abort();
+    }
+
+    /// Scenario: A role's pane is closed but the daemon cannot confirm that its agent ended. A start on that pane id by another orchestration, or with no membership, is refused as a duplicate until a later close confirms the exit.
+    #[spec("daemon/pane-id/006")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pane_id_006_a_role_pane_keeps_its_id_after_an_unconfirmed_close() {
+        use crate::platform::proc::test_child::{WedgeGate, WedgedChild};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (registry, state, client, server) = pane_id_deck(dir.path()).await;
+        let pane = "pane-close-unconfirmed";
+        let gate = Arc::new(WedgeGate::default());
+        let agent = registry.insert_test_member_for_test(
+            Box::new(WedgedChild::new(None, gate.clone())),
+            pane,
+            "tab-a",
+            false,
+        );
+        state.write().await.register_orchestration_role(
+            pane,
+            "coder",
+            false,
+            crate::state::OrchestrationIdentity {
+                id: "tab-a".to_string(),
+                name: "team".to_string(),
+            },
+            None,
+        );
+
+        client
+            .stop_agent(&agent)
+            .await
+            .expect_err("the child never reports an exit");
+        // The stop answers before it releases its hold on the pane.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while registry.pane_close_in_flight(pane) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the failed stop never released the pane"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_pane_id_kept(&client, &state, dir.path(), pane).await;
+
+        gate.release();
+        client
+            .stop_agent(&agent)
+            .await
+            .expect("the retry confirms the exit");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while registry.pane_close_in_flight(pane) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the stop never released the pane"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        client
+            .start_agent(pane_id_start(dir.path(), pane, None))
+            .await
+            .expect("a closed pane's id is free");
+
+        registry.shutdown_all();
+        server.abort();
+    }
+
+    /// Scenario: A role is registered on a pane while a client's start on it is between its agent and its own registration. A start with no membership leaves the pane with no role, and a start of another orchestration leaves only its own.
+    #[spec("daemon/pane-id/007")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pane_id_007_a_start_registers_only_its_own_role_on_its_pane() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (registry, state, client, server) = pane_id_deck(dir.path()).await;
+        for (pane, instance) in [("pane-late-plain", None), ("pane-late-tab", Some("tab-b"))] {
+            let (reached, release) = registry.pause_next_role_registration_for_test();
+            let start = client.start_agent(pane_id_start(dir.path(), pane, instance));
+            let register = async {
+                reached.await.expect("the start reaches its registration");
+                state.write().await.register_orchestration_role(
+                    pane,
+                    "coder",
+                    false,
+                    crate::state::OrchestrationIdentity {
+                        id: "tab-a".to_string(),
+                        name: "team".to_string(),
+                    },
+                    None,
+                );
+                release.send(()).expect("release the start");
+            };
+            let (agent, ()) = tokio::join!(start, register);
+            let agent = agent.expect("the start succeeds");
+
+            let state = state.read().await;
+            assert_eq!(
+                state
+                    .pane_orchestration_map
+                    .get(pane)
+                    .map(|identity| identity.id.as_str()),
+                instance,
+                "{pane}"
+            );
+            assert_eq!(
+                state.pane_role_map.contains_key(pane),
+                instance.is_some(),
+                "{pane}"
+            );
+            assert!(registry.agent_is_live(&agent), "{pane}");
+        }
+
+        registry.shutdown_all();
+        server.abort();
+    }
+
+    /// Scenario: A plain pane is closed but the daemon cannot confirm that its agent ended. A plain start on that pane id is refused as a duplicate until a later close confirms the exit.
+    #[spec("daemon/pane-id/008")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pane_id_008_a_plain_pane_keeps_its_id_after_an_unconfirmed_close() {
+        use crate::platform::proc::test_child::{WedgeGate, WedgedChild};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (registry, _state, client, server) = pane_id_deck(dir.path()).await;
+        let pane = "pane-plain-unconfirmed";
+        let gate = Arc::new(WedgeGate::default());
+        let agent = registry
+            .insert_test_agent_for_pane(Box::new(WedgedChild::new(None, gate.clone())), Some(pane));
+        let released = || async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while registry.pane_close_in_flight(pane) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the stop never released the pane"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+
+        client
+            .stop_agent(&agent)
+            .await
+            .expect_err("the child never reports an exit");
+        released().await;
+        let error = client
+            .start_agent(pane_id_start(dir.path(), pane, None))
+            .await
+            .expect_err("an unconfirmed close keeps the pane's id");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("Duplicate pane id: {pane}")),
+            "{error}"
+        );
+
+        gate.release();
+        client
+            .stop_agent(&agent)
+            .await
+            .expect("the retry confirms the exit");
+        released().await;
+        client
+            .start_agent(pane_id_start(dir.path(), pane, None))
+            .await
+            .expect("a closed pane's id is free");
+
+        registry.shutdown_all();
+        server.abort();
+    }
+
     /// Round-2 audit, blocker C — and a regression the round-1 fix INTRODUCED,
     /// which is why it is worth a test of its own rather than a clause in the
     /// one above.
@@ -13904,12 +14252,13 @@ mod tests {
     /// `agent_record_any` deliberately resolves a dead agent's pane so that
     /// `StopAgent` can clean up after a child that died on its own. But every
     /// cleanup step downstream of that lookup is PANE-scoped while the agent
-    /// being stopped is not, and the registry explicitly permits a live agent to
-    /// reuse a dead one's pane id. So: A dies, B takes pane P, a stale
+    /// being stopped is not, and the registry's own spawn permits a live agent
+    /// to reuse a dead one's pane id. So: A dies, B takes pane P, a stale
     /// `StopAgent(A)` arrives — and the handler marked P closing, cancelled
     /// every delegation touching it, and `unregister_pane`d B's role, cwd,
-    /// orchestrator marker and routing identity. Reachable through ordinary
-    /// lifecycle ordering, not only a malicious client.
+    /// orchestrator marker and routing identity. A client's start no longer
+    /// makes that handover (issue #49); the gate is kept for the registry's
+    /// own spawn.
     ///
     /// On `main` this could not happen for the opposite reason: the filtered
     /// lookup found nothing for A, so cleanup was skipped entirely. Stale state
@@ -13991,12 +14340,33 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        // Generation B takes the pane over — which the registry allows and the
-        // daemon re-registers under B's own role.
-        let new_id = client
+        // Issue #49: a client can no longer put B here, so the state this
+        // guards is built the daemon's own way — the registry's spawn, then
+        // the role registration under B's own role.
+        client
             .start_agent(role_spawn("/bin/sh", "worker-b"))
             .await
-            .expect("the pane must be reusable once its child is gone");
+            .expect_err("an unclosed pane keeps its id");
+        let dir_path = dir.path().to_string_lossy().into_owned();
+        let new_id = registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("/bin/sh"),
+                cwd: Some(&dir_path),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.to_string())],
+                tab_membership: role_spawn("/bin/sh", "worker-b").tab_membership,
+                ..crate::agent_pty::SpawnOptions::default()
+            })
+            .expect("the registry hands an exited agent's pane over");
+        state.write().await.register_orchestration_role(
+            pane_id,
+            "worker-b",
+            false,
+            crate::state::OrchestrationIdentity {
+                id: "orch-handover-454".to_string(),
+                name: "handover-orch-454".to_string(),
+            },
+            Some(&dir_path),
+        );
         assert_eq!(
             registry.pane_current_agent_id(pane_id).as_deref(),
             Some(new_id.as_str()),
@@ -14160,10 +14530,15 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let new_id = client
-            .start_agent(spawn_on("/bin/cat", pane_id))
-            .await
-            .expect("the pane is reusable once its child is gone");
+        // Issue #49: a client can no longer put B here, so the registry's own
+        // spawn does.
+        let new_id = registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("/bin/cat"),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane_id.to_string())],
+                ..crate::agent_pty::SpawnOptions::default()
+            })
+            .expect("the registry hands an exited agent's pane over");
         let _ = closures(&mut rx);
         client
             .stop_agent(&old_id)

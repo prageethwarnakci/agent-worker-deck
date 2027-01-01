@@ -99,14 +99,21 @@ impl Fixture {
             (MODE, self.base.to_str().unwrap()),
             ("DOT_AGENT_DECK_PANE_ID", PANE),
         ];
-        let started = inbox::attach(
-            &self.daemon,
-            json!({"op": "start-agent",
-                "command": command,
-                "cwd": self.daemon.home, "rows": 40, "cols": 140,
-                "env": env,
-            }),
-        );
+        let request = json!({"op": "start-agent",
+            "command": command,
+            "cwd": self.daemon.home, "rows": 40, "cols": 140,
+            "env": env,
+        });
+        let reply = std::cell::RefCell::new(Value::Null);
+        // A replacement follows a stop, whose reply comes before the daemon
+        // lets the pane id go.
+        common::wait_until(common::child_boot_budget(), || {
+            *reply.borrow_mut() = inbox::attach(&self.daemon, request.clone());
+            !reply.borrow()["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with("Duplicate pane id"))
+        });
+        let started = reply.into_inner();
         assert_eq!(started["ok"], true, "native recorder spawn: {started}");
         self.id = started["id"].as_str().unwrap().into();
         let ready = read_json(&self.base.with_extension("ready"));
@@ -127,6 +134,10 @@ impl Fixture {
     pub fn replace(&mut self) {
         self.previous = Some((self.base.clone(), self.generation));
         self.base = self.daemon.home.join("recorder-successor");
+        // The daemon keeps the exited recorder's pane id until the pane is
+        // closed (issue #49).
+        let stopped = inbox::attach(&self.daemon, json!({"op": "stop-agent", "id": self.id}));
+        assert_eq!(stopped["ok"], true, "close the recorder's pane: {stopped}");
         self.spawn();
         if self.installed {
             assert_ne!(self.generation, self.previous.as_ref().unwrap().1);

@@ -907,14 +907,21 @@ pub enum AgentPtyError {
     /// wrapper and leak the tail as raw keystrokes inside the agent TUI.
     #[error("Invalid pane payload: {0}")]
     InvalidPayload(#[from] PaneInputError),
-    /// A spawn carried a `DOT_AGENT_DECK_PANE_ID` env value that already
-    /// names another live agent in this registry. The `write_to_pane_*`
+    /// A spawn carried a `DOT_AGENT_DECK_PANE_ID` env value that is already
+    /// taken: by a live agent in this registry, a spawn or cleanup in progress
+    /// or, for a client's start (issue #49), a pane that is not closed (an
+    /// exited agent's, a respawn's, or one whose role is still registered).
+    /// The `write_to_pane_*`
     /// entrypoints key off `pane_id_env`, so accepting a second agent with the same id
     /// would silently route delegate/work-done writes to whichever entry
     /// `HashMap::values().find(...)` returns first — i.e., the wrong PTY.
     /// Reject the spawn loudly instead.
     #[error("Duplicate pane id: {0}")]
     DuplicatePaneId(String),
+    /// Issue #49: work queued for a pane does not restart an agent in it, or
+    /// reach one, once the pane belongs to someone else.
+    #[error("Pane {0} no longer belongs to this orchestration")]
+    PaneReassigned(String),
     /// A prepared start's verified project directory could not be entered as
     /// the object that was verified (issue #1233 item 2): the pathname is no
     /// longer a directory, or — where the spawn has to enter it by pathname —
@@ -8448,6 +8455,10 @@ pub const ADMISSION_FROZEN_REASON: &str =
 #[derive(Clone, Copy)]
 enum Admission<'a> {
     Fresh,
+    /// A fresh spawn for a client's start request (issue #49): an unrelated
+    /// start, so it is also refused on a pane id that has not been closed,
+    /// though the agent in it has exited.
+    ClientStart,
     /// Holding the ticket is the proof the respawn is counted in flight.
     Respawn {
         ticket: &'a RespawnTicket<'a>,
@@ -8465,14 +8476,14 @@ impl<'a> Admission<'a> {
     fn respawn_ticket(&self) -> Option<&'a RespawnTicket<'a>> {
         match self {
             Self::Respawn { ticket, .. } => Some(*ticket),
-            Self::Fresh => None,
+            Self::Fresh | Self::ClientStart => None,
         }
     }
 
     fn replacement(&self) -> Option<&'a ReplacementTicket> {
         match self {
             Self::Respawn { replacement, .. } => *replacement,
-            Self::Fresh => None,
+            Self::Fresh | Self::ClientStart => None,
         }
     }
 }
@@ -10526,6 +10537,16 @@ pub struct PaneRecreateIdentity {
     pub env: Vec<(String, String)>,
 }
 
+/// Issue #49: whom work queued for a pane is meant for, taken when the work is
+/// accepted. See [`AgentPtyRegistry::pane_reassigned`].
+#[derive(Debug, Clone)]
+pub(crate) struct PaneClaim {
+    /// The orchestration instance the work belongs to.
+    pub(crate) instance: Option<String>,
+    /// [`AgentPtyRegistry::pane_holder`] as it answered then.
+    pub(crate) holder: Option<String>,
+}
+
 /// What [`AgentPtyRegistry::respawn_or_recreate_agent_for_pane`] did.
 #[derive(Debug, Clone)]
 pub struct PaneRespawn {
@@ -10708,6 +10729,9 @@ struct RegistryInner {
     /// which is bounded by the panes a person or a schedule actually opens, and
     /// pruning it is exactly the operation that would re-open the window.
     hook_token_panes: HashSet<String>,
+    /// Issue #49: a respawned agent's id mapped to the id of the first agent
+    /// of its line.
+    respawn_origins: HashMap<String, String>,
     /// Issue #1396 item 3 — per pane id, the `(dev, ino)` of the project
     /// directory a PREPARED start verified for it (issue #1233).
     ///
@@ -11707,6 +11731,7 @@ impl AgentPtyRegistry {
                 agents: HashMap::new(),
                 unconfirmed_agents: HashMap::new(),
                 hook_token_panes: HashSet::new(),
+                respawn_origins: HashMap::new(),
                 #[cfg(unix)]
                 prepared_pane_dirs: HashMap::new(),
                 hook_token_paneless_agents: HashSet::new(),
@@ -15576,6 +15601,13 @@ impl AgentPtyRegistry {
     /// PRD #1790 audit 8: [`Self::spawn_agent`], answering a failure together
     /// with whether the agent's process had been started when it failed
     /// ([`SpawnFailure`]), which a client's start reply carries.
+    ///
+    /// This and [`Self::spawn_agent_in_reporting_fork`] are the client start
+    /// (issue #49): they refuse, as [`AgentPtyError::DuplicatePaneId`], a pane
+    /// id a record still holds, an exited agent's included, until that pane is
+    /// closed. The daemon's start handler refuses a pane whose role is still
+    /// registered ([`crate::state::AppState::pane_role_kept_from`]). A respawn
+    /// and the daemon's own spawns do not come through here.
     pub fn spawn_agent_reporting_fork(
         self: &Arc<Self>,
         opts: SpawnOptions<'_>,
@@ -15600,7 +15632,7 @@ impl AgentPtyRegistry {
         dir: SpawnDir<'_>,
     ) -> Result<String, SpawnFailure> {
         let forked = std::cell::Cell::new(false);
-        self.spawn_agent_tracking_fork(opts, dir, Admission::Fresh, &forked)
+        self.spawn_agent_tracking_fork(opts, dir, Admission::ClientStart, &forked)
             .map_err(|error| SpawnFailure {
                 error,
                 forked: forked.get(),
@@ -15719,7 +15751,7 @@ impl AgentPtyRegistry {
         }
         // Issue #2421's test seam: a fresh spawn as slow as a first installed
         // one on a loaded machine.
-        if matches!(admission, Admission::Fresh)
+        if !admission.is_admitted_respawn()
             && let Some(delay) = test_spawn_delay()
         {
             std::thread::sleep(delay);
@@ -16063,6 +16095,7 @@ impl AgentPtyRegistry {
             root_dirs.clone(),
             instance.as_deref(),
             admission.is_admitted_respawn(),
+            matches!(admission, Admission::ClientStart),
             seat,
             admission.replacement(),
             work.clone(),
@@ -17661,7 +17694,7 @@ impl AgentPtyRegistry {
         pane_id_env: &str,
         command: &str,
     ) -> Result<String, AgentPtyError> {
-        self.respawn_agent_for_pane_declared(pane_id_env, command, None)
+        self.respawn_agent_for_pane_declared(pane_id_env, command, None, None)
             .await
     }
 
@@ -17697,6 +17730,7 @@ impl AgentPtyRegistry {
         pane_id_env: &str,
         command: &str,
         declared: Option<&AgentType>,
+        claim: Option<&PaneClaim>,
     ) -> Result<String, AgentPtyError> {
         // Step 1: atomically lift the existing entry out of the
         // registry. Holding the sync lock across the find+remove keeps
@@ -17834,6 +17868,12 @@ impl AgentPtyRegistry {
                     continue;
                 }
                 return Err(AgentPtyError::NotFound(pane_id_env.to_string()));
+            }
+            // Issue #49: under the same lock hold as the removal below.
+            if let Some(claim) = claim
+                && Self::pane_reassigned_locked(&inner, pane_id_env, claim)
+            {
+                return Err(AgentPtyError::PaneReassigned(pane_id_env.to_string()));
             }
             // PRD #1589 D4 (auditor B2): a pane of an orchestration instance a
             // `close` is taking down, or has finished, is not respawned. Under
@@ -18230,6 +18270,16 @@ impl AgentPtyRegistry {
                     replacement: replacement.as_ref(),
                 },
             )?;
+            // Issue #49: the successor is the same agent to work already queued
+            // for the pane.
+            {
+                let mut inner = self.inner.lock();
+                let origin = inner
+                    .respawn_origins
+                    .remove(&in_flight.agent_id)
+                    .unwrap_or_else(|| in_flight.agent_id.clone());
+                inner.respawn_origins.insert(new_agent_id.clone(), origin);
+            }
             // Step 4 (PRD #225 M2): re-apply the observed badge so the
             // dashboard card keeps the agent label the previous child taught us
             // (`list_agents` → `AgentRecord.agent_type`) instead of reverting to
@@ -18555,6 +18605,21 @@ impl AgentPtyRegistry {
         command: &str,
         identity: &PaneRecreateIdentity,
     ) -> Result<PaneRespawn, AgentPtyError> {
+        self.respawn_or_recreate_agent_for_pane_claimed(pane_id_env, command, identity, None)
+            .await
+    }
+
+    /// [`Self::respawn_or_recreate_agent_for_pane`] for work that waited: with a
+    /// `claim`, it is refused as [`AgentPtyError::PaneReassigned`] when the pane
+    /// now belongs to someone else. A closed pane nobody has taken is still
+    /// re-created.
+    pub(crate) async fn respawn_or_recreate_agent_for_pane_claimed(
+        self: &Arc<Self>,
+        pane_id_env: &str,
+        command: &str,
+        identity: &PaneRecreateIdentity,
+        claim: Option<&PaneClaim>,
+    ) -> Result<PaneRespawn, AgentPtyError> {
         // Issue #308: the caller's identity is CURRENT (see the contract on
         // `PaneRecreateIdentity::agent_type`), so hand it to the respawn leg
         // too. Without this the ordinary `clear = true` respawn — which is the
@@ -18563,7 +18628,12 @@ impl AgentPtyRegistry {
         // pane's frozen `spawn_agent_type` and silently ignore an edited
         // `agent = "…"` line for the rest of the session.
         match self
-            .respawn_agent_for_pane_declared(pane_id_env, command, identity.agent_type.as_ref())
+            .respawn_agent_for_pane_declared(
+                pane_id_env,
+                command,
+                identity.agent_type.as_ref(),
+                claim,
+            )
             .await
         {
             Ok(agent_id) => {
@@ -18642,7 +18712,12 @@ impl AgentPtyRegistry {
             // `NotFound` does not distinguish "gone" from "not yours yet", and
             // this retry is what tells them apart once the hold is down.
             match self
-                .respawn_agent_for_pane_declared(pane_id_env, command, identity.agent_type.as_ref())
+                .respawn_agent_for_pane_declared(
+                    pane_id_env,
+                    command,
+                    identity.agent_type.as_ref(),
+                    claim,
+                )
                 .await
             {
                 Ok(agent_id) => {
@@ -18655,6 +18730,9 @@ impl AgentPtyRegistry {
                 Err(other) => return Err(other),
             }
 
+            if claim.is_some_and(|claim| self.pane_reassigned(pane_id_env, claim)) {
+                return Err(AgentPtyError::PaneReassigned(pane_id_env.to_string()));
+            }
             match self.create_agent_for_pane(pane_id_env, command, identity) {
                 Ok(agent_id) => {
                     tracing::info!(
@@ -22034,6 +22112,7 @@ impl AgentPtyRegistry {
         spawn_dirs: Vec<PathBuf>,
         instance: Option<&str>,
         admitted_respawn: bool,
+        client_start: bool,
         seat: Option<crate::hook_provenance::Seat>,
         replacement: Option<&ReplacementTicket>,
         work: Option<crate::work_journal::WorkId>,
@@ -22068,7 +22147,11 @@ impl AgentPtyRegistry {
                 || inner.agents.values().any(|a| {
                     a.pane_id_env.as_deref() == Some(candidate.as_str())
                         && !a.exited.load(Ordering::SeqCst)
-                }))
+                })
+                || (client_start && Self::pane_not_closed_locked(&inner, candidate))
+                || (client_start
+                    && instance.is_none()
+                    && Self::pane_close_unconfirmed_locked(&inner, candidate)))
         {
             // Issue #454 round 3: `cleanup_holds` is the third exclusion and
             // the one that is not about a live occupant — a `StopAgent` is
@@ -22177,6 +22260,95 @@ impl AgentPtyRegistry {
             prior_binding,
         };
         Ok((id, reservation))
+    }
+
+    /// Issue #49: the agent `pane` holds, as work accepted now remembers it:
+    /// published, unconfirmed or being respawned, named by the first agent of
+    /// its line.
+    pub(crate) fn pane_holder(&self, pane: &str) -> Option<String> {
+        let inner = self.inner.lock();
+        let published = inner
+            .agents
+            .iter()
+            .filter(|(_, a)| a.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
+            .map(|(id, _)| id);
+        let unconfirmed = inner
+            .unconfirmed_agents
+            .iter()
+            .filter(|(_, a)| a.record.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
+            .map(|(id, _)| id);
+        let respawning = inner
+            .respawning_members
+            .iter()
+            .filter(|(_, r)| r.pane_id_env.as_deref() == Some(pane))
+            .map(|(id, _)| id);
+        published
+            .chain(unconfirmed)
+            .chain(respawning)
+            .next()
+            .map(|id| Self::respawn_origin(&inner, id).to_string())
+    }
+
+    /// Issue #49: whether `pane` holds an agent that is not `claim`'s. An agent
+    /// is the claim's when it belongs to the claim's orchestration, or is the
+    /// one (or a respawn of the one) the pane held when the work was accepted.
+    /// An empty pane holds no such agent.
+    pub(crate) fn pane_reassigned(&self, pane: &str, claim: &PaneClaim) -> bool {
+        Self::pane_reassigned_locked(&self.inner.lock(), pane, claim)
+    }
+
+    fn pane_reassigned_locked(inner: &RegistryInner, pane: &str, claim: &PaneClaim) -> bool {
+        let published = inner
+            .agents
+            .iter()
+            .filter(|(_, a)| a.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
+            .map(|(id, a)| (id, a.tab_membership.as_ref()));
+        let unconfirmed = inner
+            .unconfirmed_agents
+            .iter()
+            .filter(|(_, a)| a.record.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
+            .map(|(id, a)| (id, a.record.tab_membership.as_ref()));
+        published.chain(unconfirmed).any(|(id, membership)| {
+            let in_orchestration = orchestration_instance_of(membership)
+                .is_some_and(|instance| claim.instance.as_deref() == Some(instance));
+            let held_at_acceptance = claim.holder.as_deref().is_some_and(|holder| {
+                Self::respawn_origin(inner, holder) == Self::respawn_origin(inner, id)
+            });
+            !in_orchestration && !held_at_acceptance
+        })
+    }
+
+    fn respawn_origin<'a>(inner: &'a RegistryInner, id: &'a str) -> &'a str {
+        inner.respawn_origins.get(id).map_or(id, String::as_str)
+    }
+
+    /// Issue #49: whether a close of `pane` has not confirmed that its agent
+    /// ended.
+    fn pane_close_unconfirmed_locked(inner: &RegistryInner, pane: &str) -> bool {
+        inner
+            .unconfirmed_agents
+            .values()
+            .any(|a| a.record.pane_id_env.as_deref() == Some(pane) && !a.pane_handed_over)
+    }
+
+    /// Issue #49: whether `pane` is still some agent's, running or not: a
+    /// record that no close has removed, or a respawn between its old record
+    /// and its new one. A client's start is refused such a pane. A child whose
+    /// termination a close could not confirm does not count here: its record
+    /// was removed by that close (issue #1677), and only a start with no
+    /// orchestration is refused for it
+    /// ([`Self::pane_close_unconfirmed_locked`]). A role still registered for the
+    /// pane keeps it all the same, see
+    /// [`crate::state::AppState::pane_role_kept_from`].
+    fn pane_not_closed_locked(inner: &RegistryInner, pane: &str) -> bool {
+        inner
+            .agents
+            .values()
+            .any(|a| a.pane_id_env.as_deref() == Some(pane))
+            || inner
+                .respawning_members
+                .values()
+                .any(|r| r.pane_id_env.as_deref() == Some(pane))
     }
 
     /// Issue #1077: the record a hook capability token was minted for, or `None`
@@ -22293,6 +22465,7 @@ impl AgentPtyRegistry {
                 Vec::new(),
                 None,
                 false,
+                false,
                 None,
                 None,
                 None,
@@ -22321,6 +22494,7 @@ impl AgentPtyRegistry {
             None,
             vec![cwd.to_path_buf()],
             None,
+            false,
             false,
             None,
             None,
@@ -25539,6 +25713,88 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
+    /// A client's start of `command` in `pane`, as the attach server makes it.
+    fn client_start(
+        registry: &Arc<AgentPtyRegistry>,
+        command: &str,
+        pane: &str,
+    ) -> Result<String, AgentPtyError> {
+        registry
+            .spawn_agent_reporting_fork(SpawnOptions {
+                command: Some(command),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), pane.to_string())],
+                ..SpawnOptions::default()
+            })
+            .map_err(|failure| failure.error)
+    }
+
+    async fn wait_until_pane_has_no_live_agent(registry: &AgentPtyRegistry, pane: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while registry.has_live_pane(pane) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the agent in {pane} never exited"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Scenario: A client starts an agent in a pane and the agent exits. A second start on that pane id is refused as a duplicate until the pane is closed, and accepted after.
+    #[spec("daemon/pane-id/001")]
+    #[tokio::test]
+    async fn pane_id_001_an_exited_agents_pane_keeps_its_id_until_closed() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let first = client_start(&registry, "true", "pane-kept").expect("first start");
+        wait_until_pane_has_no_live_agent(&registry, "pane-kept").await;
+
+        let refused = client_start(&registry, "cat", "pane-kept");
+        assert!(
+            matches!(&refused, Err(AgentPtyError::DuplicatePaneId(pane)) if pane == "pane-kept"),
+            "an unrelated start on an unclosed pane must be refused: {refused:?}"
+        );
+
+        registry.close_agent(&first).expect("close the pane");
+        client_start(&registry, "cat", "pane-kept").expect("a closed pane's id is free");
+        registry.shutdown_all();
+    }
+
+    /// Scenario: An agent exits and its pane is respawned, which starts a new agent in the same pane. While another respawn is between the old agent and the new one, a client's start on the pane id is refused.
+    #[spec("daemon/pane-id/002")]
+    #[tokio::test]
+    async fn pane_id_002_a_respawn_keeps_its_own_pane() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        client_start(&registry, "true", "pane-again").expect("first start");
+        wait_until_pane_has_no_live_agent(&registry, "pane-again").await;
+
+        let second = registry
+            .respawn_agent_for_pane("pane-again", "sleep 30")
+            .await
+            .expect("an exited pane is respawned");
+
+        let (reached, release) = registry.pause_next_respawn_for_test();
+        let respawning = {
+            let registry = Arc::clone(&registry);
+            tokio::spawn(async move {
+                registry
+                    .respawn_agent_for_pane("pane-again", "sleep 30")
+                    .await
+            })
+        };
+        reached.await.expect("the respawn lifted the old record");
+        let refused = client_start(&registry, "cat", "pane-again");
+        assert!(
+            matches!(refused, Err(AgentPtyError::DuplicatePaneId(_))),
+            "a pane being respawned must be refused: {refused:?}"
+        );
+        release.send(()).expect("release the respawn");
+        let third = respawning
+            .await
+            .expect("respawn task")
+            .expect("the respawn keeps its pane");
+        assert_ne!(second, third);
+        registry.shutdown_all();
+    }
+
     #[tokio::test]
     async fn registry_allows_pane_id_reuse_when_prior_agent_has_exited() {
         // Round-10 auditor #3: the duplicate-pane-id check must mirror
@@ -25547,6 +25803,9 @@ mod spawn_tests {
         // `!exited.load(...)` filter, a previously-crashed worker's
         // entry would hold its pane id hostage until something else
         // explicitly removed it.
+        //
+        // Issue #49: a CLIENT's start is refused such a pane until it is
+        // closed (`pane_id_001`); this is the daemon's own spawn.
         let registry = Arc::new(AgentPtyRegistry::new());
         let id1 = registry
             .spawn_agent(SpawnOptions {

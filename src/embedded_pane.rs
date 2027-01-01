@@ -96,6 +96,20 @@ fn next_free_id(next: &mut u64, taken: impl Fn(&str) -> bool) -> Option<String> 
     }
 }
 
+/// Issue #49: how many pane ids one new pane tries before the daemon's
+/// refusal is reported. Another client of the same daemon numbers its panes
+/// too, and the daemon keeps a pane's id until that pane is closed, so this
+/// deck's next number may be taken.
+const PANE_ID_ATTEMPTS: usize = 64;
+
+/// Issue #49: whether `error` is the daemon refusing to start a pane because
+/// `pane_id` is taken. The wire carries the refusal as the error's sentence
+/// only, and [`PaneError::CommandFailed`] is a start the daemon did not run.
+fn pane_id_was_taken(error: &PaneError, pane_id: &str) -> bool {
+    let refusal = agent_pty::AgentPtyError::DuplicatePaneId(pane_id.to_string()).to_string();
+    matches!(error, PaneError::CommandFailed(message) if message.ends_with(&refusal))
+}
+
 /// Result of [`EmbeddedPaneController::hydrate_from_daemon`]. One entry per
 /// daemon-side agent that was successfully reconnected on TUI bootstrap; the
 /// caller uses the pair to register the pane with [`crate::state::AppState`]
@@ -5825,14 +5839,6 @@ impl PaneController for EmbeddedPaneController {
         cwd: Option<&str>,
         opts: AgentSpawnOptions<'_>,
     ) -> Result<(String, String), PaneError> {
-        // The pane ID is allocated up front because it has to be injected into
-        // the child's environment as DOT_AGENT_DECK_PANE_ID. If the spawn
-        // below fails, the ID is intentionally consumed (a gap in the
-        // sequence is harmless and avoids racing concurrent `create_pane`
-        // calls to revert the counter).
-        let pane_id = self.allocate_id(&HashSet::new()).ok_or_else(|| {
-            PaneError::CommandFailed("no pane id left to allocate; restart the deck".to_string())
-        })?;
         // Single source of truth for the in-session label, local Pane.name,
         // and the daemon's StartAgent.display_name. `resolve_display_name`
         // applies trim + `is_valid_display_name` + shell fallback, so all
@@ -5842,21 +5848,40 @@ impl PaneController for EmbeddedPaneController {
         // commands all converge here).
         let resolved = agent_pty::resolve_display_name(opts.display_name, command);
 
-        let result = self.create_stream_pane(
-            pane_id,
-            command,
-            cwd,
-            &resolved,
-            opts.tab_membership,
-            opts.agent_type,
-            opts.rows,
-            opts.cols,
-            opts.seed,
-            opts.remember_command,
-            opts.authoring_kind,
-            opts.from_snapshot,
-        );
-        result.map(|id| (id, resolved))
+        let mut attempt = 1;
+        loop {
+            // The pane ID is allocated up front because it has to be injected
+            // into the child's environment as DOT_AGENT_DECK_PANE_ID. If the
+            // spawn below fails, the ID is intentionally consumed (a gap in
+            // the sequence is harmless and avoids racing concurrent
+            // `create_pane` calls to revert the counter).
+            let pane_id = self.allocate_id(&HashSet::new()).ok_or_else(|| {
+                PaneError::CommandFailed(
+                    "no pane id left to allocate; restart the deck".to_string(),
+                )
+            })?;
+            let result = self.create_stream_pane(
+                pane_id.clone(),
+                command,
+                cwd,
+                &resolved,
+                opts.tab_membership.clone(),
+                opts.agent_type.clone(),
+                opts.rows,
+                opts.cols,
+                opts.seed.clone(),
+                opts.remember_command,
+                opts.authoring_kind,
+                opts.from_snapshot,
+            );
+            match result {
+                // Issue #49: nothing ran, so the next number is tried.
+                Err(error) if attempt < PANE_ID_ATTEMPTS && pane_id_was_taken(&error, &pane_id) => {
+                    attempt += 1;
+                }
+                result => return result.map(|id| (id, resolved)),
+            }
+        }
     }
 
     /// See [`EmbeddedPaneController::close_card_with`].
@@ -8032,6 +8057,7 @@ mod tests {
     mod focus_claims {
         use super::*;
         use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+        use crate::daemon_client::ClientError;
         use crate::daemon_protocol::{
             AttachResponse, CAP_FOCUS_GAINED, CAP_LIST_PROJECTS, KIND_REQ, PROTOCOL_VERSION,
             bind_attach_listener, read_frame, serve_attach, write_resp,
@@ -8040,6 +8066,7 @@ mod tests {
         use crossterm::event::{
             Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind,
         };
+        use spec::spec;
 
         /// `bind_attach_listener` flips the process umask around its `bind(2)`;
         /// hold this across tempdir + bind, as `daemon_client`'s tests do.
@@ -8083,6 +8110,64 @@ mod tests {
                 let _ = serve_attach(listener, served, events).await;
             });
             (dir, path, registry)
+        }
+
+        /// Scenario: A second client starts an agent in pane 1 that exits, and its own next start on that pane id is refused. This TUI, whose counter also begins at 1, then opens a new pane and gets pane 2 with no error.
+        #[spec("daemon/pane-id/003")]
+        #[test]
+        fn pane_id_003_a_new_pane_moves_past_an_id_another_client_holds() {
+            let runtime = runtime();
+            let (_dir, path, registry) = real_daemon(&runtime);
+            let other = DaemonClient::new(path.clone());
+            let start = |command: &str| {
+                runtime.block_on(other.start_agent(StartAgentOptions {
+                    command: Some(command.to_string()),
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), "1".to_string())],
+                    ..StartAgentOptions::default()
+                }))
+            };
+            start("true").expect("the second client's start");
+            wait_until("the second client's agent exits", || {
+                !registry.has_live_pane("1")
+            });
+            let refused = start("cat");
+            assert!(
+                matches!(&refused, Err(ClientError::Server(message))
+                    if message.ends_with("Duplicate pane id: 1")),
+                "an exited, unclosed pane keeps its id: {refused:?}"
+            );
+
+            let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
+            let pane = controller
+                .create_pane(Some("/bin/cat"), None)
+                .expect("the next number is free");
+            assert_eq!(pane, "2");
+            registry.shutdown_all();
+        }
+
+        /// Scenario: Every pane id a new pane would try is taken on the daemon. The pane is refused with the daemon's duplicate-id message after a bounded number of attempts, and the next one gets the following free id.
+        #[spec("daemon/pane-id/004")]
+        #[test]
+        fn pane_id_004_a_new_pane_stops_trying_after_a_bounded_number_of_ids() {
+            let runtime = runtime();
+            let (_dir, path, registry) = real_daemon(&runtime);
+            for id in 1..=PANE_ID_ATTEMPTS {
+                registry.reserve_spawn_for_test(Some(&id.to_string()));
+            }
+            let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
+
+            let refused = controller.create_pane(Some("/bin/cat"), None);
+            let last = format!("Duplicate pane id: {PANE_ID_ATTEMPTS}");
+            assert!(
+                matches!(&refused, Err(PaneError::CommandFailed(message))
+                    if message.ends_with(&last)),
+                "{refused:?}"
+            );
+            let pane = controller
+                .create_pane(Some("/bin/cat"), None)
+                .expect("the id after the last one tried is free");
+            assert_eq!(pane, (PANE_ID_ATTEMPTS + 1).to_string());
+            registry.shutdown_all();
         }
 
         /// A daemon that answers `hello` with `advertised` as its capability

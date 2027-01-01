@@ -1660,8 +1660,9 @@ fn work_done_014_a_successor_in_an_exited_worker_s_pane_does_not_inherit_its_com
             "the first worker never exited on its own, so the pane id was never free"
         );
 
-        // A DIFFERENT agent takes the same pane id — the spawn the daemon's
-        // `StartAgent` makes — and is never delegated to.
+        // A DIFFERENT agent takes the same pane id, by the registry's own
+        // spawn (issue #49: a client's `StartAgent` is refused it until the
+        // pane is closed) — and is never delegated to.
         let cwd_str = harness.cwd.path().to_string_lossy().to_string();
         let successor = harness
             .registry
