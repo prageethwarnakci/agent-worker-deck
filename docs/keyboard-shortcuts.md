@@ -39,7 +39,7 @@ In command mode a letter alone does what its chord does, and some letter command
 | Key | Same as |
 |---|---|
 | `d`, `w`, `z` | `Ctrl+D`, `Ctrl+W`, `Ctrl+Z` |
-| `n` | `Ctrl+N`, except that it denies a permission request when the selected card shows **Needs Input** |
+| `n` | `Ctrl+N`, except that when the selected card shows **Needs Input** it sends nothing and says to answer in the agent's pane |
 | `Ctrl+M`, `Ctrl+S`, `Ctrl+G`, `Ctrl+U`, `Ctrl+R` | `m` (Host of this deck), `s` (Schedules), `g` (Generate config), `u` (Upgrade), `r` (Rename) |
 
 `l` stays **next tab** (the split keeps only `Ctrl+L`), and quitting is always `Ctrl+C`. While typing in a pane, letters and these chords go to the program. In a terminal that sends `Ctrl+M` as `Enter` (such as macOS Terminal.app) it opens the selected pane instead; Ghostty, kitty, WezTerm and iTerm2 with CSI u reporting tell them apart.
@@ -82,7 +82,7 @@ Command mode (press `Ctrl+D` first if you are typing in a pane).
 | `u` | Open the [upgrade dialog](upgrading.md#upgrade-from-the-tui) while the footer shows an update notice |
 | `a` / `c` | While the footer says the deck restarted: list the agents it stopped / dismiss the notice ([Troubleshooting](troubleshooting.md#the-deck-restarted-and-its-agents-disappeared)) |
 | `T` | Send the selected agent its [saved task](interrupted-work.md#send-saved-task) after a restart |
-| `y` / `n` | Approve / deny a permission request when the selected card shows **Needs Input** (otherwise `n` starts a new agent) |
+| `y` / `n` | Send nothing when the selected card shows **Needs Input**; press `Enter` and answer in the agent's pane (otherwise `n` starts a new agent) |
 | `v` | Open [copy mode](#copy-mode) |
 | `b` | Hide or show the agent type and model on every card ([What a TUI card shows](session-management.md#what-a-tui-card-shows)) |
 | `I` / `X` | Open the [Interrupted work](interrupted-work.md) list / hide the row that counts its items |
@@ -264,7 +264,7 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `rename` | `r` | Rename the selected agent |
 | `help` | `?` | Toggle the help overlay |
 | `focus_pane` | `Enter` | Focus the selected card's pane |
-| `approve_permission` / `deny_permission` | `y` / `n` | Approve / deny a pending permission request |
+| `approve_permission` / `deny_permission` | `y` / `n` | On a **Needs Input** card, send nothing and say to answer in the agent's pane |
 | `generate_config` | `g` | Generate `.dot-agent-deck.toml` |
 | `open_scheduled_tasks` | `s` | Open the Schedules manager |
 | `open_pull_request` | `o` | Open the selected agent's pull request |

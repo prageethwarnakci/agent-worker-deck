@@ -3902,20 +3902,18 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the status-message wording.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/selection/022 — With no sidebar drawn (hidden stage or zoom), `y` in command mode acts only when the selected agent is the one on screen (issue #10).
+##### dashboard/selection/022 — `y` on a **Needs Input** card sends nothing to any pane, with or without a sidebar.
 - **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
-- **Asserts:** with the sidebar hidden, then zoomed, `y` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `y` and Enter to that agent and reports `Permission approved.`. With the sidebar drawn, `y` acts on the highlighted card.
-- **Also asserts:** the same refusal and answer on an orchestration tab with no sidebar.
-- **Does not assert:** the live binary.
+- **Asserts:** on the Dashboard and on an orchestration tab, with the sidebar drawn, hidden, and zoomed away, `y` on either card writes nothing to either pane, leaves command mode as it was and reports `Nothing was sent. Press Enter to answer in the agent's pane.`
+- **Does not assert:** that `Enter` then focuses the pane; the live binary.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/selection/023 — With no sidebar drawn (hidden stage or zoom), `n` in command mode acts only when the selected agent is the one on screen (issue #10).
+##### dashboard/selection/023 — `n` on a **Needs Input** card sends nothing to any pane, with or without a sidebar.
 - **Layer:** L1 (`draw_frame` then `handle_key_event` over two seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none (two synthetic cards waiting for a permission answer, one pane focused).
-- **Asserts:** with the sidebar hidden, then zoomed, `n` with the other card selected leaves command mode as it was, sends neither pane anything and reports `The selected agent is not on screen.`; with the card on screen selected it writes `n` and Enter to that agent and reports `Permission denied.`. With the sidebar drawn, `n` acts on the highlighted card.
-- **Also asserts:** the same refusal and answer on an orchestration tab with no sidebar.
-- **Does not assert:** the live binary.
+- **Asserts:** on the Dashboard and on an orchestration tab, with the sidebar drawn, hidden, and zoomed away, `n` on either card writes nothing to either pane, leaves command mode as it was and reports `Nothing was sent. Press Enter to answer in the agent's pane.`
+- **Does not assert:** that `Enter` then focuses the pane; the live binary.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/selection/024 — With no sidebar drawn (hidden stage or zoom), `Ctrl+W` in command mode acts only when the selected agent is the one on screen (issue #10).
@@ -4298,7 +4296,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 ##### status/transition/005 — Session status transitions to WaitingForInput on `PermissionRequest`.
 - **Layer:** L2.
 - **Agent:** none.
-- **Asserts:** badge reads WaitingForInput; the card surfaces a `y`/`n` affordance.
+- **Asserts:** badge reads WaitingForInput.
 - **Does not assert:** tool-detail of the permission (covered under `prompt/permission/*`).
 - **Platform coverage:** mac+linux.
 
@@ -6097,18 +6095,18 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 #### prompt/permission
 
-##### prompt/permission/001 — `y` approves the pending permission request and clears the WaitingForInput status.
+##### prompt/permission/001 — `y` on a pending permission request sends nothing to the agent.
 - **Layer:** L2.
 - **Agent:** none.
-- **Asserts:** badge transitions away from WaitingForInput; the daemon receives the approval over its protocol channel.
-- **Does not assert:** how the daemon routes the approval to the agent process (out-of-scope at the TUI layer).
+- **Asserts:** the pane receives no bytes, the card stays WaitingForInput and the status line says to answer in the pane.
+- **Does not assert:** the answer given in the pane afterwards.
 - **Platform coverage:** mac+linux.
 
-##### prompt/permission/002 — `n` denies the pending permission request.
+##### prompt/permission/002 — `n` on a pending permission request sends nothing to the agent.
 - **Layer:** L2.
 - **Agent:** none.
-- **Asserts:** badge transitions away from WaitingForInput; daemon receives a denial.
-- **Does not assert:** retry behavior.
+- **Asserts:** the pane receives no bytes, the card stays WaitingForInput, no new agent is started and the status line says to answer in the pane.
+- **Does not assert:** the answer given in the pane afterwards.
 - **Platform coverage:** mac+linux.
 
 ##### prompt/permission/003 — `y`/`n` are no-ops when no session is waiting for input.
@@ -8576,10 +8574,10 @@ without depending on the config struct API.
 - **Does not assert:** the tab scoping applied at the live call site (the same scoping as the chords, covered by `orchestration/layout/005`, `/007`); `n` (covered by `keybindings/letters/003`).
 - **Platform coverage:** mac+linux+windows.
 
-##### keybindings/letters/003 — `n` denies a pending permission, and starts a new agent otherwise.
+##### keybindings/letters/003 — `n` on a **Needs Input** card sends nothing, and starts a new agent otherwise.
 - **Layer:** unit (`handle_normal_key` in `src/ui.rs`).
 - **Agent:** none.
-- **Asserts:** with the selected card in `WaitingForInput`, `n` sends a deny; with it working, idle or unknown, or with no card, `n` returns `NewPane`; with `deny_permission` moved to another key, `n` is a new agent even on a waiting card; with `new_pane` remapped, `n` does nothing on an idle card.
+- **Asserts:** with the selected card in `WaitingForInput`, `n` only says to answer in the pane; with it working, idle or unknown, or with no card, `n` returns `NewPane`; with `deny_permission` moved to another key, `n` is a new agent even on a waiting card; with `new_pane` remapped, `n` does nothing on an idle card.
 - **Does not assert:** the new-agent flow that follows (covered by its own tests).
 - **Platform coverage:** mac+linux+windows.
 
@@ -8921,7 +8919,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** bare synthetic `pi` executables, which the daemon is told to treat as unable to resume, run the shell orchestrator and reviewer command loops, exercising the supported non-resumable fresh-start policy; no genuine agent binary or credential.
-- **Asserts:** with reviewer-1 idle after its report, reviewer-2 owing its report and reviewer-3 closed, a restart brings back the orchestrator and reviewer-2 (listed as reviewer/busy); reviewer-1 has no agent and no card and is the one outcome reported not brought back, with reason `idle-instance` (issue #2951); reviewer-3 and never-started coder stay absent, and the next delegate creates reviewer-4.
+- **Asserts:** with reviewer-1 idle after its report, reviewer-2 owing its report and reviewer-3 closed (closing it leaves the deck typing in the orchestrator, whose pane stays drawn), a restart brings back the orchestrator and reviewer-2 (listed as reviewer/busy); reviewer-1 has no agent and no card and is the one outcome reported not brought back, with reason `idle-instance` (issue #2951); reviewer-3 and never-started coder stay absent, and the next delegate creates reviewer-4.
 - **Test:** `on_demand_011_restart_restores_working_instances_and_leaves_idle_ones`.
 - **Does not assert:** real-agent conversation resumption, a crash rather than a stop, or desktop rendering; which statuses count as idle (orchestration/on-demand/022) and the plan and forecast (024) are unit-tested.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -8948,7 +8946,7 @@ without depending on the config struct API.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
 - **Agent:** bare synthetic `pi` executables, which the daemon is told to treat as unable to resume, run the shell orchestrator and reviewer command loops, as in orchestration/on-demand/011; no genuine agent binary or credential.
-- **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number) and leave reviewer-1 on its task; after automatic restore reports that it has settled, with no `instance list` run, a `--supersede` follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears. The public Interrupted Work restore status gates readiness because a registry record appears before its role registration finishes; listing Interrupted Work does not adopt instances.
+- **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number; the deck stays typing in the orchestrator, whose pane stays drawn) and leave reviewer-1 on its task; after automatic restore reports that it has settled, with no `instance list` run, a `--supersede` follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears. The public Interrupted Work restore status gates readiness because a registry record appears before its role registration finishes; listing Interrupted Work does not adopt instances.
 - **Test:** `on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it`.
 - **Does not assert:** a delegate sent while the restore is still bringing agents back (the daemon's reservation of those names is unit-tested in `src/state_on_demand.rs`), real-agent conversation resumption or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
@@ -9039,6 +9037,13 @@ without depending on the config struct API.
 - **Asserts:** of three stopped agents, the one its run file calls idle is forecast not to come back with reason `idle-instance`, which holds no stop up, and the next start's plan leaves it with that outcome; one called idle that still owes a delegated task, and one not idle, are forecast and planned to come back.
 - **Test:** `on_demand_024_a_restart_leaves_idle_instances_and_brings_back_the_rest`.
 - **Does not assert:** the spawns (orchestration/on-demand/011).
+
+##### orchestration/on-demand/025 — A newly started instance does not take the keyboard from the pane you are typing in.
+- **Layer:** L1 (`surface_one_orchestration` over seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none.
+- **Asserts:** with the team's tab on screen and its lead focused, a worker instance surfaced while typing, or while the Antigravity notice or the startup notice (each also with the quit or stop dialog over it), the stop question or a trust review is open over typing, or after a shortcut left the quit dialog over the startup notice and the person typed again, joins the tab and leaves both the focused pane and the tab's remembered pane on the lead; surfaced while typing on another tab, it leaves the remembered lead, or no remembered pane, and switching back focuses the lead; in command mode both move to the new instance.
+- **Does not assert:** the live binary or a real delegate.
+- **Platform coverage:** mac+linux+windows.
 
 ### Orchestration delegation
 
@@ -13514,7 +13519,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 ##### pane/spawn/005 — Spawning a role into an orchestration that already has an ATTACHED tab open makes the new role's card join that SAME tab, not a duplicate second tab (issue #868).
 - **Layer:** L2 (PTY-attached, real `dot-agent-deck` binary via `TuiDeck` — the `e2e` tier). Uses the `pane-spawn-live` fixture (`orchestrator` [start] + `coder`).
 - **Agent:** none (`cat` role stand-ins; the real binary and daemon are what's under test).
-- **Asserts:** after opening the orchestration tab (both configured roles visible, exactly Dashboard + 1 orchestration tab), rewriting the running orchestration's own `.dot-agent-deck.toml` to INSERT a `reviewer` role between `orchestrator` and `coder` (issue #1096's shape — the fixture used to append it) and invoking the real `dot-agent-deck pane spawn reviewer` CLI subprocess, reviewer's card joins the SAME already-open tab (visible without any tab switch), the tab bar still shows exactly 2 tabs (not a duplicate orchestration tab), and reviewer renders as its own bordered role pane box.
+- **Asserts:** after opening the orchestration tab (both configured roles visible, exactly Dashboard + 1 orchestration tab), rewriting the running orchestration's own `.dot-agent-deck.toml` to INSERT a `reviewer` role between `orchestrator` and `coder` (issue #1096's shape — the fixture used to append it) and invoking the real `dot-agent-deck pane spawn reviewer` CLI subprocess, reviewer's card joins the SAME already-open tab (visible without any tab switch), the tab bar still shows exactly 2 tabs (not a duplicate orchestration tab), the orchestrator pane being typed in stays drawn, and opening reviewer's card renders it as its own bordered role pane box.
 - **Does not assert:** the daemon-side handler contract itself (`pane/spawn/001`-`004`/`007`/`008`/`011` pin that at the L1 level).
 - **Platform coverage:** mac+linux (unix-only — spawns a real daemon/TUI subprocess).
 

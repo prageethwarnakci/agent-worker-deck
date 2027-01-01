@@ -1,0 +1,1 @@
+When a team starts a new agent while you are typing to another one, your keys, including Enter, now stay where you are typing. Before, the new agent took them. In command mode the new agent still comes into view.

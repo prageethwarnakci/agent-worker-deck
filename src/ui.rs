@@ -6380,6 +6380,46 @@ fn retire_slots_a_restart_left(
     }
 }
 
+/// Whether the keyboard belongs to a pane: the person is typing in one, or a
+/// prompt the deck opened over their typing will hand the keyboard back to it
+/// when it closes. A newly started agent must not take it then.
+fn keyboard_is_with_a_pane(ui: &UiState) -> bool {
+    let mut mode = ui.mode;
+    // The quit and stop dialogs cancel back to the notice they opened over.
+    if matches!(mode, UiMode::QuitConfirm | UiMode::StopConfirm)
+        && ui.quit_confirm_over_antigravity_notice
+    {
+        mode = UiMode::AntigravityNotice;
+    }
+    if mode == UiMode::AntigravityNotice {
+        mode = ui.antigravity_notice_resume;
+    }
+    // Only in these modes: the startup notice stays stored when a shortcut
+    // leaves the quit dialog over it, and then says nothing about the keyboard.
+    if matches!(
+        mode,
+        UiMode::StartupNotice | UiMode::QuitConfirm | UiMode::StopConfirm
+    ) {
+        mode = startup_notice_view::resume_mode(ui).unwrap_or(mode);
+    }
+    let resumes = match mode {
+        UiMode::TrustPrompt => ui
+            .trust_prompt
+            .as_ref()
+            .and_then(|prompt| match prompt.purpose {
+                TrustPromptPurpose::Request { return_to, .. } => Some(return_to),
+                _ => None,
+            }),
+        UiMode::AgentPermissionPrompt => ui
+            .agent_permission_prompt
+            .as_ref()
+            .map(|prompt| prompt.return_to),
+        UiMode::AntigravityNotice => Some(ui.antigravity_notice_resume),
+        mode => Some(mode),
+    };
+    resumes == Some(UiMode::PaneInput)
+}
+
 /// Build one live orchestration tab from a daemon [`OrchestrationSurface`].
 /// Idempotent on the role pane ids, so a duplicate broadcast (or a race with a
 /// reconnect that already hydrated the tab) doesn't double-build.
@@ -6710,15 +6750,22 @@ fn surface_one_orchestration(
                 // tab itself so switching to it later lands on the role that
                 // was actually just spawned, rather than yanking focus away
                 // from whatever tab the operator is looking at right now.
-                if existing_tab_index == tab_manager.active_index() {
-                    let _ = embedded.focus_pane(&role.pane_id);
-                }
-                if let Some(Tab::Orchestration {
-                    focused_role_pane_id,
-                    ..
-                }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
-                {
-                    *focused_role_pane_id = Some(role.pane_id.clone());
+                //
+                //
+                // With the keyboard in a pane, neither happens: the new role
+                // would receive the rest of what is being typed, on this tab
+                // now or on the switch to it.
+                if !keyboard_is_with_a_pane(ui) {
+                    if existing_tab_index == tab_manager.active_index() {
+                        let _ = embedded.focus_pane(&role.pane_id);
+                    }
+                    if let Some(Tab::Orchestration {
+                        focused_role_pane_id,
+                        ..
+                    }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
+                    {
+                        *focused_role_pane_id = Some(role.pane_id.clone());
+                    }
                 }
                 // Issue #868: the New-Pane-form-opened path
                 // (`open_orchestration_tab`) captures a `SavedPane {
@@ -7442,16 +7489,11 @@ pub enum Action {
         pane: crate::pane::BoundPane,
     },
     RequestConfigGen,
-    /// PRD #92 F2 (PRD #18 follow-through): the user pressed `y` or `n` on a
-    /// dashboard card whose status is `WaitingForInput`. The bool is the
-    /// approve/deny choice (true = approve). The dispatcher forwards a single
-    /// `y` or `n` character to the selected pane's PTY via `write_to_pane`,
-    /// which handles the submit-key parity dance (encode → wait `SUBMIT_DELAY`
-    /// → CR), so the agent sees the same input it would have seen if the user
-    /// had switched into the pane and typed it directly. The status-gating
-    /// happens in `handle_normal_key` so this variant is only emitted when
-    /// the response is actually warranted.
-    SendPermissionResponse(bool),
+    /// The approve or deny permission key on a card that shows Needs Input
+    /// (defaults `y` / `n`). Nothing is written to any pane: a letter and Enter
+    /// confirms whatever the agent's menu highlights, so deny could approve.
+    /// The dispatcher only says to answer in the agent's pane.
+    AnswerInPane,
     /// PRD #92 F1: the user picked **Stop** in the QuitConfirm dialog AND
     /// at least one managed agent is alive. The dispatcher must not
     /// terminate yet — it transitions the TUI into the secondary y/n
@@ -11798,24 +11840,19 @@ fn handle_normal_key(
     if pressed(KbAction::GenerateConfig) && total > 0 {
         return Action::RequestConfigGen;
     }
-    // PRD #92 F2 (PRD #18 follow-through): approve / deny permission. Only
-    // fires when the selected card is in `WaitingForInput` — any other status,
-    // or no card selected, no-ops silently. The bindings (defaults y / n)
-    // carry their own modifier requirement via `matches`, so Ctrl+n (new
-    // pane, handled in the outer dispatch loop) still wins.
-    if kb.matches(KbAction::ApprovePermission, &key)
+    // The approve / deny permission keys (defaults y / n), only while the
+    // selected card is in `WaitingForInput`. They answer nothing: the
+    // dispatcher says to answer in the pane. They stay bound so that `n` on a
+    // waiting card does not open a new agent. The bindings carry their own
+    // modifier requirement via `matches`, so Ctrl+n (new pane, handled in the
+    // outer dispatch loop) still wins.
+    if (kb.matches(KbAction::ApprovePermission, &key) || kb.matches(KbAction::DenyPermission, &key))
         && total > 0
         && selected_status == Some(SessionStatus::WaitingForInput)
     {
-        return Action::SendPermissionResponse(true);
+        return Action::AnswerInPane;
     }
-    if kb.matches(KbAction::DenyPermission, &key)
-        && total > 0
-        && selected_status == Some(SessionStatus::WaitingForInput)
-    {
-        return Action::SendPermissionResponse(false);
-    }
-    // PRD #1258: `n` is a new agent whenever it did not just deny a permission
+    // PRD #1258: `n` is a new agent whenever it was not the deny key above
     // — the plain-letter alias of `Ctrl+n`, resolved here rather than with the
     // other letters because only this handler knows the selected card's status.
     if kb.matches_plain_alias(KbAction::NewPane, &key) {
@@ -13523,9 +13560,9 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
 /// [`crate::keybindings::PLAIN_LETTER_ALIASES`] documents. Keyboard only, so it
 /// stays out of [`global_action`], which the mouse and the button bar share.
 ///
-/// `n` is not here: it denies a pending permission when the selected card is
-/// waiting for one, which only the dashboard handler knows, so
-/// [`handle_normal_key`] resolves it after the deny check. The actions this
+/// `n` is not here: on a card that is waiting for a permission it only says to
+/// answer in the pane, which only the dashboard handler knows, so
+/// [`handle_normal_key`] resolves it after that check. The actions this
 /// returns are the chords' own, so the orchestration and zoom scoping at the
 /// live call site narrows a letter exactly as it narrows its chord.
 fn command_mode_alias_action(kb: &KeybindingConfig, key: &KeyEvent) -> Option<Action> {
@@ -14984,36 +15021,11 @@ fn dispatch_action(
                 }
             }
         }
-        Action::SendPermissionResponse(approve) => {
-            // The handler already gated on `WaitingForInput` plus a
-            // non-empty selection; re-resolve the pane here so the
-            // PTY write goes to the right place. If `pane_id` is
-            // missing (placeholder session with no agent yet), this
-            // silently no-ops — same shape as RequestConfigGen.
-            if let Some(sid) = selected_id
-                && let Some(session) = snapshot.sessions.get(sid)
-                && let Some(ref pane_id) = session.pane_id
-                && !refuse_off_screen_agent(ui, pane_id)
-            {
-                let key_char = if approve { "y" } else { "n" };
-                match pane.write_to_pane(pane_id, key_char) {
-                    Ok(()) => {
-                        ui.status_message = Some((
-                            format!(
-                                "Permission {}.",
-                                if approve { "approved" } else { "denied" }
-                            ),
-                            std::time::Instant::now(),
-                        ));
-                    }
-                    Err(e) => {
-                        ui.status_message = Some((
-                            format!("Permission response failed: {e}"),
-                            std::time::Instant::now(),
-                        ));
-                    }
-                }
-            }
+        Action::AnswerInPane => {
+            ui.status_message = Some((
+                answer_in_pane_message(&ui.keybindings),
+                std::time::Instant::now(),
+            ));
         }
         Action::SpawnPane(mut req) => {
             // Issue #555: whatever this spawn does, the form it came from is
@@ -27589,7 +27601,7 @@ struct DrawnPanes {
     hidden_cursor: Option<Position>,
 }
 
-/// Issue #10: with no sidebar drawn, approve, deny, close, send saved task and
+/// Issue #10: with no sidebar drawn, close, send saved task and
 /// generate config act only when the selected agent is the one on screen.
 /// Returns `true`, and says so on the status line, when `pane_id` is not on
 /// screen.
@@ -30466,6 +30478,17 @@ fn help_key_line(keys: &str, desc: &str) -> Line<'static> {
     Line::from(format!("  {keys:<18} {desc}"))
 }
 
+/// What the approve and deny permission keys say, naming the key that opens
+/// the selected card's pane while one is bound.
+fn answer_in_pane_message(keybindings: &KeybindingConfig) -> String {
+    let focus = keybindings.notation(KbAction::FocusPane);
+    if focus.is_empty() {
+        "Nothing was sent. Answer in the agent's pane.".to_string()
+    } else {
+        format!("Nothing was sent. Press {focus} to answer in the agent's pane.")
+    }
+}
+
 /// PRD #40: an action's active key notation for *display* in the help overlay
 /// and hints bar, with `(unbound)` substituted for the empty string so an
 /// unbound action never renders as a bare key column (`: new`). Shared by both
@@ -30740,7 +30763,7 @@ fn render_help_overlay(
                 n(KbAction::ApprovePermission),
                 n(KbAction::DenyPermission)
             ),
-            "Approve / deny permission",
+            "Needs Input: sends nothing",
         ),
         help_key_line(&lettered(KbAction::OpenScheduledTasks), "Schedules manager"),
         help_key_line(&lettered(KbAction::HostMetrics), "Host of this deck"),
@@ -47181,44 +47204,28 @@ mod tests {
     // -----------------------------------------------------------------------
     // PRD #92 F2 — y / n permission key tests
     //
-    // Behavior: pressing `y` on a dashboard card whose selected session is in
-    // `WaitingForInput` returns `Action::SendPermissionResponse(true)` so
-    // the dispatcher forwards `y` to the agent's PTY. Pressing `n` returns
-    // `SendPermissionResponse(false)`. Any other status, or `total == 0`,
-    // falls through to `Action::Continue`. PRD #18 documented these keys
-    // on the help overlay since baseline but no handler existed until now.
+    // Behavior: `y` or `n` on a dashboard card whose selected session is in
+    // `WaitingForInput` returns `Action::AnswerInPane`, which writes to no
+    // pane. With any other status, or `total == 0`, `y` is `Action::Continue`
+    // and `n` starts a new agent.
     // -----------------------------------------------------------------------
 
     #[test]
-    fn permission_y_on_waiting_for_input_returns_approve() {
-        let mut ui = default_ui();
-        let result = handle_normal_key(
-            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
-            &mut ui,
-            1,
-            Some(SessionStatus::WaitingForInput),
-            &KeybindingConfig::default(),
-        );
-        assert!(
-            matches!(result, Action::SendPermissionResponse(true)),
-            "y on a WaitingForInput card must approve, got {result:?}"
-        );
-    }
-
-    #[test]
-    fn permission_n_on_waiting_for_input_returns_deny() {
-        let mut ui = default_ui();
-        let result = handle_normal_key(
-            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
-            &mut ui,
-            1,
-            Some(SessionStatus::WaitingForInput),
-            &KeybindingConfig::default(),
-        );
-        assert!(
-            matches!(result, Action::SendPermissionResponse(false)),
-            "n on a WaitingForInput card must deny, got {result:?}"
-        );
+    fn permission_y_and_n_on_waiting_for_input_send_nothing() {
+        for letter in ['y', 'n'] {
+            let mut ui = default_ui();
+            let result = handle_normal_key(
+                KeyEvent::new(KeyCode::Char(letter), KeyModifiers::NONE),
+                &mut ui,
+                1,
+                Some(SessionStatus::WaitingForInput),
+                &KeybindingConfig::default(),
+            );
+            assert!(
+                matches!(result, Action::AnswerInPane),
+                "{letter} on a WaitingForInput card answers in the pane, got {result:?}"
+            );
+        }
     }
 
     #[test]
@@ -47263,14 +47270,15 @@ mod tests {
     }
 
     /// Scenario: In command mode, press plain `n` with the selected card
-    /// waiting for a permission answer and it denies the permission; press it
+    /// waiting for a permission answer and it says to answer in the pane; press
+    /// it
     /// with the card in any other state, or with no card, and it opens the
     /// new-agent flow as `Ctrl+n` does. With deny moved to another key, `n`
     /// is a new agent even on a waiting card; with `new_pane` remapped, `n`
     /// no longer starts one.
     #[spec("keybindings/letters/003")]
     #[test]
-    fn letters_003_n_denies_a_pending_permission_and_is_a_new_agent_otherwise() {
+    fn letters_003_n_sends_nothing_on_a_waiting_card_and_is_a_new_agent_otherwise() {
         let n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE);
         let press = |total: usize, status: Option<SessionStatus>, kb: &KeybindingConfig| {
             handle_normal_key(n, &mut default_ui(), total, status, kb)
@@ -47278,7 +47286,7 @@ mod tests {
         let defaults = KeybindingConfig::default();
         assert!(matches!(
             press(1, Some(SessionStatus::WaitingForInput), &defaults),
-            Action::SendPermissionResponse(false)
+            Action::AnswerInPane
         ));
         for status in [
             Some(SessionStatus::Working),
@@ -49812,55 +49820,50 @@ mod tests {
     const NO_SIDEBAR_VIEWS: [(SplitStage, bool); 2] =
         [(SplitStage::Hidden, false), (SplitStage::Default, true)];
 
-    fn assert_answer_acts_on_agent_on_screen(key: char, done: &str) {
-        let views = NO_SIDEBAR_VIEWS.into_iter().flat_map(|(stage, zoomed)| {
+    /// Press `key` on either card, with no sidebar and with one: no pane is
+    /// sent anything and the status line says to answer in the pane.
+    fn assert_answer_key_sends_nothing(key: char) {
+        let said = "Nothing was sent. Press Enter to answer in the agent's pane.";
+        let views = NO_SIDEBAR_VIEWS
+            .into_iter()
+            .chain([(SplitStage::Default, false)]);
+        let decks = views.flat_map(|(stage, zoomed)| {
             [
-                (TwoAgentDeck::new(stage, zoomed), zoomed),
-                (TwoAgentDeck::on_an_orchestration_tab(stage, zoomed), zoomed),
+                TwoAgentDeck::new(stage, zoomed),
+                TwoAgentDeck::on_an_orchestration_tab(stage, zoomed),
             ]
         });
-        for (mut deck, zoomed) in views {
-            deck.press(1, KeyCode::Char(key), KeyModifiers::NONE);
-            assert_eq!(
-                deck.sent(),
-                [Vec::<u8>::new(), Vec::new()],
-                "{key} with the other card selected (zoomed={zoomed})"
-            );
-            assert_eq!(deck.status(), Some("The selected agent is not on screen."));
-            assert_eq!(deck.ui.mode, UiMode::Normal);
-
-            deck.press(0, KeyCode::Char(key), KeyModifiers::NONE);
-            assert_eq!(
-                deck.sent(),
-                [format!("{key}\r").into_bytes(), Vec::new()],
-                "{key} with the card on screen selected (zoomed={zoomed})"
-            );
-            assert_eq!(deck.status(), Some(done));
+        for mut deck in decks {
+            for card in [1, 0] {
+                deck.press(card, KeyCode::Char(key), KeyModifiers::NONE);
+                assert_eq!(
+                    deck.sent(),
+                    [Vec::<u8>::new(), Vec::new()],
+                    "{key} on card {card} (zoomed={})",
+                    deck.zoomed
+                );
+                assert_eq!(deck.status(), Some(said));
+                assert_eq!(deck.ui.mode, UiMode::Normal);
+            }
         }
-        // With the sidebar drawn, the highlighted card is the one answered.
-        let mut deck = TwoAgentDeck::new(SplitStage::Default, false);
-        deck.press(1, KeyCode::Char(key), KeyModifiers::NONE);
-        assert_eq!(deck.sent(), [Vec::new(), format!("{key}\r").into_bytes()]);
     }
 
-    /// Scenario: With the sidebar hidden, then with the pane zoomed, press `y`
-    /// with the other agent's card selected and see the status line say the
-    /// selected agent is not on screen; press it with the card on screen
-    /// selected and that agent is approved.
+    /// Scenario: With two agents waiting for a permission answer, press `y` on
+    /// each card, with the sidebar drawn, hidden and zoomed away. Neither agent
+    /// is sent anything and the status line says to answer in the pane.
     #[spec("dashboard/selection/022")]
     #[test]
-    fn selection_022_approve_without_a_sidebar_acts_on_the_agent_on_screen() {
-        assert_answer_acts_on_agent_on_screen('y', "Permission approved.");
+    fn selection_022_approve_key_sends_nothing_to_any_pane() {
+        assert_answer_key_sends_nothing('y');
     }
 
-    /// Scenario: With the sidebar hidden, then with the pane zoomed, press `n`
-    /// with the other agent's card selected and see the status line say the
-    /// selected agent is not on screen; press it with the card on screen
-    /// selected and that agent is denied.
+    /// Scenario: With two agents waiting for a permission answer, press `n` on
+    /// each card, with the sidebar drawn, hidden and zoomed away. Neither agent
+    /// is sent anything and the status line says to answer in the pane.
     #[spec("dashboard/selection/023")]
     #[test]
-    fn selection_023_deny_without_a_sidebar_acts_on_the_agent_on_screen() {
-        assert_answer_acts_on_agent_on_screen('n', "Permission denied.");
+    fn selection_023_deny_key_sends_nothing_to_any_pane() {
+        assert_answer_key_sends_nothing('n');
     }
 
     /// Scenario: With the sidebar hidden, then with the pane zoomed, press
@@ -57572,6 +57575,226 @@ mod tests {
         surface_one_orchestration(&state, &embedded, &mut tabs, surface, &deck, &mut ui);
         assert_eq!(tabs.tab_count(), 2, "the worker got a tab of its own");
         assert_eq!(cards_by_pane(&state), [AgentType::Codex]);
+    }
+
+    /// Scenario: a team that starts agents on demand has its lead focused. A
+    /// worker the deck starts while the person is typing, also with a notice,
+    /// prompt or quit dialog over that typing, or with another tab on screen,
+    /// leaves the keyboard with the lead. In command mode the worker gets it.
+    #[spec("orchestration/on-demand/025")]
+    #[test]
+    fn on_demand_025_a_new_instance_leaves_the_keyboard_where_you_are_typing() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join(crate::project_config::CONFIG_FILE_NAME),
+            "[[orchestrations]]\nname = 'team'\non_demand = true\n\
+             [[orchestrations.roles]]\nname = 'lead'\ncommand = 'claude'\nstart = true\n\
+             [[orchestrations.roles]]\nname = 'worker'\ncommand = 'claude'\n",
+        )
+        .unwrap();
+        let mut team = load_project_config(project.path())
+            .unwrap()
+            .unwrap()
+            .orchestrations
+            .remove(0);
+        team.roles.truncate(1);
+        let cwd = project.path().to_str().unwrap().to_owned();
+        let deck = crate::daemon_client::Incarnation::from(Some("a".to_string()));
+        let embedded = Arc::new(EmbeddedPaneController::for_render_only_tests());
+        embedded.insert_attached_pane_for_tests("lead-pane", "1", Some(deck.clone()));
+        let mut tabs = TabManager::new(embedded.clone() as Arc<dyn PaneController>);
+        tabs.open_orchestration_tab_with_existing_role_panes(
+            &team,
+            &cwd,
+            vec![Some("lead-pane".into())],
+            None,
+            Some("unit"),
+        )
+        .unwrap();
+        if let Tab::Orchestration {
+            focused_role_pane_id,
+            ..
+        } = tabs.active_tab_mut()
+        {
+            *focused_role_pane_id = Some("lead-pane".into());
+        }
+        embedded.focus_pane("lead-pane").unwrap();
+        embedded.insert_attached_pane_for_tests("other-pane", "99", Some(deck.clone()));
+        let team_tab = tabs.active_index();
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        state
+            .blocking_write()
+            .learn_stream_incarnation(deck.clone());
+        let mut ui = default_ui();
+        let start = |tabs: &mut TabManager, ui: &mut UiState, number: u32| {
+            let pane_id = format!("worker-pane-{number}");
+            embedded.insert_attached_pane_for_tests(
+                &pane_id,
+                &format!("{}", number + 1),
+                Some(deck.clone()),
+            );
+            let surface = OrchestrationSurface {
+                name: "team".into(),
+                cwd: cwd.clone(),
+                display_title: None,
+                orchestration_id: Some("unit".into()),
+                roles: vec![crate::event::OrchestrationSurfaceRole {
+                    pane_id: pane_id.clone(),
+                    role_index: 1,
+                    role_name: format!("worker-{number}"),
+                    is_start_role: false,
+                    on_demand_instance: true,
+                }],
+                context_path: None,
+            };
+            surface_one_orchestration(&state, &embedded, tabs, surface, &deck, ui);
+            assert!(tabs.tab_index_for_pane(&pane_id).is_some(), "{pane_id}");
+            let Tab::Orchestration {
+                focused_role_pane_id,
+                ..
+            } = &tabs.tabs()[team_tab]
+            else {
+                panic!("the team's tab is an orchestration tab");
+            };
+            (embedded.focused_pane_id(), focused_role_pane_id.clone())
+        };
+        let lead = Some("lead-pane".to_string());
+
+        ui.mode = UiMode::PaneInput;
+        assert_eq!(start(&mut tabs, &mut ui, 1), (lead.clone(), lead.clone()));
+        assert_eq!(ui.mode, UiMode::PaneInput);
+
+        ui.mode = UiMode::AntigravityNotice;
+        ui.antigravity_notice_resume = UiMode::PaneInput;
+        assert_eq!(start(&mut tabs, &mut ui, 2), (lead.clone(), lead.clone()));
+
+        // The startup notice left behind: the quit dialog over it was left by a
+        // shortcut, to command mode, and the user then typed.
+        ui.mode = UiMode::Normal;
+        let notice = crate::startup_notice::parse("Something to say.\n")
+            .expect("the notice parses")
+            .expect("the notice has text");
+        startup_notice_view::open(&mut ui, notice.clone(), PathBuf::new());
+        open_quit_confirm(&mut ui, false);
+        ui.mode = UiMode::Normal;
+        ui.mode = UiMode::PaneInput;
+        assert_eq!(start(&mut tabs, &mut ui, 3), (lead.clone(), lead.clone()));
+        startup_notice_view::close(&mut ui, false);
+
+        // The quit and stop dialogs over the Antigravity notice over typing.
+        ui.antigravity_notice_resume = UiMode::PaneInput;
+        open_quit_confirm(&mut ui, true);
+        assert_eq!(start(&mut tabs, &mut ui, 4), (lead.clone(), lead.clone()));
+        ui.mode = UiMode::StopConfirm;
+        assert_eq!(start(&mut tabs, &mut ui, 5), (lead.clone(), lead.clone()));
+
+        // The startup notice over typing, and the quit and stop dialogs over it.
+        ui.mode = UiMode::PaneInput;
+        startup_notice_view::open(&mut ui, notice, PathBuf::new());
+        assert_eq!(start(&mut tabs, &mut ui, 6), (lead.clone(), lead.clone()));
+        open_quit_confirm(&mut ui, false);
+        assert_eq!(start(&mut tabs, &mut ui, 7), (lead.clone(), lead.clone()));
+        ui.mode = UiMode::StopConfirm;
+        assert_eq!(start(&mut tabs, &mut ui, 8), (lead.clone(), lead.clone()));
+        startup_notice_view::close(&mut ui, false);
+        assert_eq!(ui.mode, UiMode::PaneInput);
+
+        // The "Let agents stop the deck?" question over typing.
+        ui.agent_permission_prompt = Some(AgentPermissionPromptState {
+            request: crate::agent_permissions::AgentPermissionRequest {
+                request_id: "r1".to_string(),
+                key: crate::control_plane::PermissionKey::StopDeck,
+                pane_id: "lead-pane".to_string(),
+                pane_name: "lead".to_string(),
+                folder: cwd.clone(),
+                asked_at: String::new(),
+            },
+            focus: crate::agent_permission_prompt::Choice::default(),
+            revision: 1,
+            opened_at: std::time::Instant::now(),
+            drawn_whole: false,
+            return_to: UiMode::PaneInput,
+        });
+        ui.mode = UiMode::AgentPermissionPrompt;
+        assert_eq!(start(&mut tabs, &mut ui, 9), (lead.clone(), lead.clone()));
+
+        // A trust review the daemon asked for over typing.
+        open_trust_prompt(
+            &mut ui,
+            crate::project_trust::ProjectTrustView {
+                project: String::new(),
+                config_dir: cwd.clone(),
+                orchestration: "team".to_string(),
+                state: "never_approved".to_string(),
+                expired: false,
+                roles: Vec::new(),
+                removed_roles: Vec::new(),
+                approved_roles: None,
+                digest: String::new(),
+                config_revision: None,
+            },
+            TrustPromptPurpose::Request {
+                id: 1,
+                digest: String::new(),
+                asked_by: "lead".to_string(),
+                return_to: UiMode::PaneInput,
+            },
+        );
+        assert_eq!(start(&mut tabs, &mut ui, 10), (lead.clone(), lead.clone()));
+
+        // Typing on another tab: switching back lands on the lead.
+        let snapshot = AppState::default();
+        ui.mode = UiMode::PaneInput;
+        assert!(switch_tab_with_focus(
+            &mut tabs,
+            0,
+            embedded.as_ref(),
+            &snapshot,
+            &mut ui
+        ));
+        embedded.focus_pane("other-pane").unwrap();
+        let other = Some("other-pane".to_string());
+        assert_eq!(start(&mut tabs, &mut ui, 11), (other, lead.clone()));
+        assert!(switch_tab_with_focus(
+            &mut tabs,
+            team_tab,
+            embedded.as_ref(),
+            &snapshot,
+            &mut ui
+        ));
+        assert_eq!(embedded.focused_pane_id(), lead);
+
+        // The same on a tab that remembers no pane: switching to it lands on
+        // the lead, the start role.
+        assert!(switch_tab_with_focus(
+            &mut tabs,
+            0,
+            embedded.as_ref(),
+            &snapshot,
+            &mut ui
+        ));
+        embedded.focus_pane("other-pane").unwrap();
+        if let Tab::Orchestration {
+            focused_role_pane_id,
+            ..
+        } = &mut tabs.tabs_mut()[team_tab]
+        {
+            *focused_role_pane_id = None;
+        }
+        let other = Some("other-pane".to_string());
+        assert_eq!(start(&mut tabs, &mut ui, 12), (other, None));
+        assert!(switch_tab_with_focus(
+            &mut tabs,
+            team_tab,
+            embedded.as_ref(),
+            &snapshot,
+            &mut ui
+        ));
+        assert_eq!(embedded.focused_pane_id(), lead);
+
+        ui.mode = UiMode::Normal;
+        let last = Some("worker-pane-13".to_string());
+        assert_eq!(start(&mut tabs, &mut ui, 13), (last.clone(), last));
     }
 
     /// Scenario: a saved, approved team's project is on a disk that suits no
