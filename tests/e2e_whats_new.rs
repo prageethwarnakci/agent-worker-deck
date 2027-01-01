@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::TuiDeck;
+use dot_agent_deck::config::SavedSession;
 use dot_agent_deck::whats_new::WhatsNewState;
 use spec::spec;
 
@@ -380,6 +381,32 @@ fn pane_in(socket: &Path, dir: &Path) -> Option<Option<String>> {
         .map(|record| record.pane_id_env)
 }
 
+/// Wait until the saved session in `dir` (see [`whats_new_env`]) holds an agent
+/// whose folder is `folder`, which is what the next launch brings back. The
+/// TUI writes it after the daemon has answered the start, so what the daemon or
+/// the agent shows does not say it is written, and dropping the deck kills the
+/// TUI without a last save.
+fn wait_for_saved_agent(dir: &Path, folder: &Path) {
+    let path = dir.join("session.toml");
+    let saved = common::wait_until(STATE_WAIT, || {
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| toml::from_str::<SavedSession>(&text).ok())
+            .is_some_and(|session| {
+                session
+                    .panes
+                    .iter()
+                    .any(|pane| std::fs::canonicalize(&pane.dir).is_ok_and(|saved| saved == folder))
+            })
+    });
+    assert!(
+        saved,
+        "the deck never saved the agent in {}: {}",
+        folder.display(),
+        std::fs::read_to_string(&path).unwrap_or_else(|e| format!("<unreadable: {e}>"))
+    );
+}
+
 /// A `config.toml` in `dir` whose `default_command` is a stand-in script that
 /// writes its folder to the returned marker and then runs `cat`.
 fn stand_in_config(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
@@ -511,6 +538,7 @@ fn whats_new_ask_001_asking_your_agent_opens_the_form_and_starts_a_seeded_agent(
         "the seed gives the removal's replacement: {first}"
     );
     wait_for_seen_through_running(&state);
+    wait_for_saved_agent(dir.path(), &folder);
     drop(deck);
 
     // The folder outlives the deck, so the next launch restores the agent and
