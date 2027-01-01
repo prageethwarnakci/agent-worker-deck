@@ -2697,8 +2697,9 @@ struct UiState {
     /// Whether keys are thrown away because the deck, not the person, ended
     /// their typing ([`take_typing_away`]).
     leftover_keys: LeftoverKeys,
-    /// Typing was ended under a prompt, and the wait for leftover keys starts
-    /// again once the deck is back in command mode
+    /// Typing was ended under a prompt, or a prompt is open during the wait for
+    /// leftover keys, and that wait starts again once the deck is back in
+    /// command mode
     /// ([`restart_wait_after_prompt`]).
     typing_ended_under_prompt: bool,
     /// PRD #211: this process's session over the notice's state file, shared
@@ -10379,24 +10380,23 @@ fn resume_in_command_mode(ui: &mut UiState) {
     }
 }
 
-/// Start the wait for leftover keys again once a prompt that typing was ended
-/// under is gone, however it closed, so that closing it leaves what is still
-/// being typed thrown away. Runs each frame, and before a key, paste or click
-/// is handled.
+/// Start the wait for leftover keys again once a prompt is gone that typing was
+/// ended under, or that was open during that wait, however it closed, so that
+/// closing it leaves what is still being typed thrown away. Runs each frame,
+/// and before a key, paste or click is handled.
 fn restart_wait_after_prompt(ui: &mut UiState) {
-    if !ui.typing_ended_under_prompt {
-        return;
-    }
     match ui.mode {
-        UiMode::Normal => {
+        UiMode::Normal if ui.typing_ended_under_prompt => {
             ui.typing_ended_under_prompt = false;
             take_typing_away(ui);
             ui.status_message =
                 Some((LEFTOVER_KEYS_MESSAGE.to_string(), std::time::Instant::now()));
         }
+        UiMode::Normal => {}
         // The person chose a pane to type in.
         UiMode::PaneInput => ui.typing_ended_under_prompt = false,
-        _ => {}
+        // A prompt is open.
+        _ => ui.typing_ended_under_prompt |= ui.leftover_keys != LeftoverKeys::Off,
     }
 }
 
@@ -50359,6 +50359,35 @@ mod tests {
         restart_wait_after_prompt(&mut closed.ui);
         closed.pause();
         thrown_away(&mut closed, "closed by itself");
+
+        // The question opens after typing was already ended.
+        for closed_pane in [false, true] {
+            for by_click in [false, true] {
+                let case = format!("opened after, closed_pane={closed_pane} by_click={by_click}");
+                let mut asked = TwoAgentDeck::new(SplitStage::Default, false);
+                asked.ui.mode = UiMode::PaneInput;
+                if closed_pane {
+                    asked.closed_elsewhere("p0");
+                } else {
+                    asked.ctrl.replace_agent_for_tests("p0");
+                    end_typing_at_replaced_agents(&mut asked.ui, &asked.ctrl);
+                }
+                poll_agent_permissions(&mut asked.ui, &asking_to_stop("req-1", 3), &*asked.ctrl);
+                restart_wait_after_prompt(&mut asked.ui);
+                assert_eq!(asked.ui.mode, UiMode::AgentPermissionPrompt, "{case}");
+
+                if by_click {
+                    accept_keys_on_click(&mut asked.ui);
+                } else {
+                    asked.draw_and_press(KeyCode::Char('b'), KeyModifiers::NONE);
+                    asked.pause();
+                }
+                arm_agent_permission(&mut asked.ui);
+                asked.draw_and_press(KeyCode::Char('a'), KeyModifiers::NONE);
+                assert_eq!(asked.ui.mode, UiMode::Normal, "{case}");
+                thrown_away(&mut asked, &case);
+            }
+        }
 
         let tmp = tempdir().expect("tempdir");
         let pc = TrustingPaneController::new(tmp.path(), &make_orchestration("review"));
