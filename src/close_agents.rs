@@ -2306,8 +2306,20 @@ mod tests {
             report.refused.unwrap().reason,
             CloseRefusalReason::Superseded
         );
-        // Handover: a new agent on the same pane.
-        let new = deck.start("disp", "sleep 30", None).await;
+        // Handover: a new agent on the same pane. Issue #49: a client's start
+        // is refused it until it is closed, so the registry's own spawn makes
+        // the handover.
+        deck.try_start_in("disp", "sleep 30", None, deck.dir.path())
+            .await
+            .expect_err("an exited, unclosed pane keeps its id");
+        let new = deck
+            .registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("sleep 30"),
+                env: vec![(DOT_AGENT_DECK_PANE_ID.to_string(), "disp".to_string())],
+                ..crate::agent_pty::SpawnOptions::default()
+            })
+            .expect("the registry hands an exited agent's pane over");
         let report = deck
             .close(by_name("u1"), Some(old_claim.clone()), false, false)
             .await;
