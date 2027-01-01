@@ -12087,3 +12087,170 @@ fn journal_restore_133_an_automatic_agy_restore_goes_by_its_debug_log() {
         );
     }
 }
+
+impl Decks {
+    /// The live daemon's own shell, with no command and no agent, in the
+    /// project folder. `replayed`: started as a client replaying its saved
+    /// workspace starts a plain pane. Answers its agent id.
+    fn start_shell(&self, pane: &str, replayed: bool) -> String {
+        let mut request = json!({
+            "op":"start-agent", "cwd":self.repo, "display_name":pane, "rows":40, "cols":140,
+            "env":[["DOT_AGENT_DECK_PANE_ID", pane]]
+        });
+        if replayed {
+            request["from_snapshot"] = json!(true);
+        }
+        let reply = inbox::attach(&self.live, request);
+        assert_eq!(reply["ok"], true, "shell start: {reply}");
+        string(&reply, "id")
+    }
+
+    /// Waits until a dry run of a restore of `attempt` refuses nothing, which
+    /// a shell still running its startup files may delay.
+    fn wait_folder_free(&self, id: &str, attempt: &str) {
+        let mut request = restore_request(id, attempt);
+        request["dry_run"] = json!(true);
+        let last = RefCell::new(Value::Null);
+        assert!(
+            common::wait_until(common::child_boot_budget(), || {
+                *last.borrow_mut() = final_reply(self, request.clone());
+                last.borrow()["interrupted_restore"]["refused"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            }),
+            "untouched replayed shells must not count as newer work: {}",
+            last.borrow()
+        );
+    }
+
+    /// Type `text` into agent `agent`'s pane as an attached client does, and
+    /// wait until the pane shows it.
+    fn type_into(&self, agent: &str, text: &str) {
+        use dot_agent_deck::daemon_protocol::{
+            AttachRequest, KIND_REQ, KIND_RESP, KIND_STREAM_IN, KIND_STREAM_OUT,
+        };
+        fn send(socket: &mut UnixStream, kind: u8, body: &[u8]) {
+            socket.write_all(&[kind]).unwrap();
+            socket
+                .write_all(&(body.len() as u32).to_be_bytes())
+                .unwrap();
+            socket.write_all(body).unwrap();
+        }
+        fn receive(socket: &mut UnixStream) -> (u8, Vec<u8>) {
+            let mut header = [0; 5];
+            socket.read_exact(&mut header).unwrap();
+            let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+            assert!(len <= 1024 * 1024, "bounded frame");
+            let mut body = vec![0; len];
+            socket.read_exact(&mut body).unwrap();
+            (header[0], body)
+        }
+        let mut socket = UnixStream::connect(&self.live.attach_socket).unwrap();
+        let budget = common::load_scaled(Duration::from_secs(20));
+        socket.set_read_timeout(Some(budget)).unwrap();
+        socket.set_write_timeout(Some(budget)).unwrap();
+        let request = AttachRequest::AttachStream {
+            id: agent.to_string(),
+            rows: None,
+            cols: None,
+            geometry_updates: false,
+            client_id: None,
+        };
+        send(
+            &mut socket,
+            KIND_REQ,
+            &serde_json::to_vec(&request).unwrap(),
+        );
+        assert_eq!(receive(&mut socket).0, KIND_RESP);
+        send(&mut socket, KIND_STREAM_IN, text.as_bytes());
+        let shown = text.trim_end();
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains(shown) {
+            let (kind, body) = receive(&mut socket);
+            if kind == KIND_STREAM_OUT {
+                output.extend(body);
+            }
+        }
+    }
+}
+
+/// The shell these tests give the restarted daemon: one whose path names the
+/// program that runs, on Linux and macOS.
+const REPLAYED_SHELL: (&str, &str) = ("SHELL", "/bin/bash");
+
+/// Scenario: Restart a scripted Claude, then start two plain shells in its folder as a saved workspace brings them back, and leave them alone. Restore, and in a second run Start over, both bring the agent back, and the two shells keep running.
+#[spec("journal/restore/316")]
+#[test]
+fn journal_restore_316_untouched_replayed_shells_do_not_refuse_restore_or_start_over() {
+    for start_over in [false, true] {
+        let mut decks = Decks::start();
+        let original = decks.start_pane("restore-shells-316");
+        let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+        decks.restart_with(&[REPLAYED_SHELL]);
+        let id = string(&decks.item_for(&attempt), "id");
+        let shells = [
+            decks.start_shell("restore-shell-a-316", true),
+            decks.start_shell("restore-shell-b-316", true),
+        ];
+        decks.wait_folder_free(&id, &attempt);
+        if start_over {
+            let reply = final_reply(&decks, start_over_request(&id, &attempt));
+            assert!(
+                reply["interrupted_start_over"]["started"].is_object(),
+                "{reply}"
+            );
+        } else {
+            let reply = final_reply(&decks, restore_request(&id, &attempt));
+            assert_eq!(restored_count(&reply), 1, "{reply}");
+        }
+        let records = common::agent_records_on(&decks.live.attach_socket);
+        for shell in &shells {
+            assert!(
+                records.iter().any(|record| &record.id == shell),
+                "the restore leaves the shell {shell} open"
+            );
+        }
+    }
+}
+
+/// Scenario: Restart a scripted Claude and start a plain shell in its folder that is not an untouched replayed one: one a person typed into after a saved workspace brought it back, one whose startup file left a job running, and one a person opened themselves. Start over and Restore are both refused directory-in-use and nothing more starts.
+#[spec("journal/restore/317")]
+#[test]
+fn journal_restore_317_a_used_or_hand_opened_shell_still_refuses() {
+    for case in ["typed", "job", "opened"] {
+        let mut decks = Decks::start();
+        let original = decks.start_pane("restore-shells-317");
+        let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+        decks.restart_with(&[REPLAYED_SHELL]);
+        let id = string(&decks.item_for(&attempt), "id");
+        let rc_done = decks.live.home.join("rc-done");
+        if case == "job" {
+            std::fs::write(
+                decks.live.home.join(".bashrc"),
+                "sleep 60 &\ntouch \"$HOME/rc-done\"\n",
+            )
+            .unwrap();
+        }
+        let shell = decks.start_shell("restore-shell-317", case != "opened");
+        match case {
+            "typed" => {
+                decks.wait_folder_free(&id, &attempt);
+                decks.type_into(&shell, "# used-317\r");
+            }
+            "job" => assert!(
+                common::wait_until(common::child_boot_budget(), || rc_done.exists()),
+                "the startup file must have run"
+            ),
+            _ => {}
+        }
+        let reply = final_reply(&decks, start_over_request(&id, &attempt));
+        assert_eq!(
+            start_over_refusal(&reply),
+            "directory-in-use",
+            "{case}: {reply}"
+        );
+        let reply = final_reply(&decks, restore_request(&id, &attempt));
+        assert_refused(&reply, &attempt, "directory-in-use");
+        assert_eq!(decks.starts().len(), 1, "{case}: nothing more started");
+    }
+}
