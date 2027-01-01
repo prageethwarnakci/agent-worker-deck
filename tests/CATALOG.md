@@ -5573,6 +5573,30 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Test:** `pane_id_017_the_registry_restarts_only_the_works_own_agent` in `src/state.rs`.
 - **Platform coverage:** mac+linux.
 
+##### daemon/pane-id/018 — Nothing is created on a pane another owner's agent still holds unpublished (issue #49).
+- **Layer:** in-module, real registry.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** with the pane's only agent, of another orchestration or of none, retained by a close that did not confirm its end, a restart for work of one orchestration is refused as reassigned and publishes nothing.
+- **Does not assert:** how a close comes to be unconfirmed.
+- **Test:** `pane_id_018_nothing_is_created_on_a_pane_another_owners_agent_still_holds` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/019 — A restart waiting out a close of its pane goes only to its own orchestration's agent (issue #49).
+- **Layer:** in-module, real registry and dispatch.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a `clear = true` delegate waits while the pane is marked closing and held; when the close has ended the worker, an agent of another orchestration or of none that took the pane keeps running and gets nothing and the orchestrator is told, while its own orchestration's agent or an empty pane gets the task.
+- **Does not assert:** `pane restart`, or the daemon's `StopAgent` handler around the close.
+- **Test:** `pane_id_019_a_restart_waiting_out_a_close_goes_only_to_its_own_agent` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
+##### daemon/pane-id/020 — Work accepted while a pane's agent is being respawned reaches the successor (issue #49).
+- **Layer:** in-module, real registry and dispatch.
+- **Agent:** none; shell stand-ins.
+- **Asserts:** a `clear = true` delegate accepted while the worker's agent, of no orchestration, is lifted out by a respawn restarts the successor and queues the task.
+- **Does not assert:** a close or a second delegate during the respawn.
+- **Test:** `pane_id_020_work_accepted_during_a_respawn_reaches_the_successor` in `src/state.rs`.
+- **Platform coverage:** mac+linux.
+
 #### daemon/status
 
 ##### daemon/status/001 — `dot-agent-deck daemon status` names a managed agent and visibly reflects a driven live status, not a placeholder identical to an agent with no session.
@@ -19214,6 +19238,14 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Agent:** an OpenCode receipt stream armed from the test process.
 - **Asserts:** fresh snapshots for ten seconds keep the delegated task fetched with no repeat and no orchestrator notice; its commit acknowledges it and the orchestrator still hears nothing.
 - **Does not assert:** a legacy consumer, whose stream the deck no longer serves (inbox/boundary/036).
+- **Platform coverage:** mac+linux.
+
+##### inbox/route/014 — The routing tests' input check takes a withdrawn or still-arriving doorbell line as the deck's own.
+- **Layer:** Pure data in the lane 1 routing binary (`tests/e2e_inbox_route.rs`); no daemon or agent is started.
+- **Agent:** none.
+- **Asserts:** a doorbell line and its Enter followed by the deletes that take the line back, the same with a second line after them, and a next line cut off inside its token or its fixed words count as the deck's input; typed prose, entered or after the deletes, and a cut-off token with an Enter do not.
+- **Test:** `route_014_takes_a_withdrawn_or_arriving_doorbell_line_as_the_decks_input` in `tests/e2e_inbox_route.rs`; the check is `only_automated_input` in `tests/support/inbox_route.rs`.
+- **Does not assert:** when the deck takes a line back.
 - **Platform coverage:** mac+linux.
 
 #### inbox/codex

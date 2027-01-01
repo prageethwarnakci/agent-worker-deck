@@ -653,14 +653,14 @@ fn record_found(deck: &RemoteDeck<impl SshExecutor>) {
 fn not_installed(deck: &RemoteDeck<impl SshExecutor>) -> StartProblem {
     let binary = deck.port.binary();
     let detail = if deck.port.runs_default_install() {
-        format!("no deck binary at {binary}, and no Homebrew install of dot-agent-deck")
+        format!("no deck binary at {binary}, and no Homebrew install of agent-worker-deck")
     } else {
         format!("no deck binary at {binary}")
     };
     StartProblem::new(
         StartFailure::NotInstalled,
         format!(
-            "dot-agent-deck is not installed on {}. `agent-worker-deck remote add` installs it in ~/.local/bin from this machine.",
+            "agent-worker-deck is not installed on {}. `agent-worker-deck remote add` installs it in ~/.local/bin from this machine.",
             deck.host
         ),
         Some(detail),
@@ -1351,12 +1351,12 @@ mod tests {
             assert_eq!(problem.failure, StartFailure::NotInstalled);
             assert_eq!(
                 problem.message,
-                "dot-agent-deck is not installed on deploy@build-box:2222. `agent-worker-deck remote add` installs it in ~/.local/bin from this machine."
+                "agent-worker-deck is not installed on deploy@build-box:2222. `agent-worker-deck remote add` installs it in ~/.local/bin from this machine."
             );
             assert_eq!(
                 problem.detail.as_deref(),
                 Some(
-                    "no deck binary at ~/.local/bin/agent-worker-deck, and no Homebrew install of dot-agent-deck"
+                    "no deck binary at ~/.local/bin/agent-worker-deck, and no Homebrew install of agent-worker-deck"
                 )
             );
             let commands = commands(&deck);

@@ -23465,6 +23465,31 @@ impl AgentPtyRegistry {
             .insert(agent_id.to_string());
     }
 
+    /// Test seam: move `agent_id` to the unconfirmed set with its child still
+    /// running, as a close that could not confirm the child's end leaves it.
+    /// The returned handles keep the child's terminal open.
+    #[cfg(test)]
+    #[cfg(unix)]
+    pub(crate) fn retain_unconfirmed_for_test(&self, agent_id: &str) -> impl Sized {
+        let mut inner = self.inner.lock();
+        let agent = inner.agents.remove(agent_id).expect("a published agent");
+        inner.unconfirmed_agents.insert(
+            agent_id.to_string(),
+            UnconfirmedAgent {
+                record: Self::cleanup_record(agent_id, &agent),
+                root_dirs: agent.root_dirs.clone(),
+                child: Some(UnconfirmedChild {
+                    child: agent.child,
+                    process_group: agent.process_group,
+                    removal: agent.removal,
+                }),
+                kill_reported_ok: false,
+                pane_handed_over: false,
+            },
+        );
+        (agent.master, agent.writer)
+    }
+
     /// PRD #1589: whether a close holds `instance` right now, or finished it.
     pub fn is_instance_closing(&self, instance: &str) -> bool {
         Self::instance_refuses_spawns_locked(&self.inner.lock(), instance)

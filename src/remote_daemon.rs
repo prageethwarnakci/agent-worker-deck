@@ -362,7 +362,7 @@ impl<E: SshExecutor> SshDaemonPort<E> {
         RemoteDaemonError::NotSent(format!(
             "the work to stop is too large to pass to the installed build at {} ({why}), so the \
              daemon was not asked to restart; restart it on that machine with \
-             `dot-agent-deck daemon restart`",
+             `agent-worker-deck daemon restart`",
             self.binary()
         ))
     }
@@ -974,7 +974,7 @@ mod tests {
         match p.restart_installed(Some("0.46.0"), Some(&big)) {
             Err(RemoteDaemonError::NotSent(why)) => assert!(
                 why.contains("/opt/homebrew/bin/agent-worker-deck")
-                    && why.contains("dot-agent-deck daemon restart"),
+                    && why.contains("agent-worker-deck daemon restart"),
                 "{why}"
             ),
             other => panic!("expected the oversized set to be refused here, got {other:?}"),

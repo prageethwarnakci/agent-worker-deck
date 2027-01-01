@@ -1,0 +1,1 @@
+`remote add` and `remote upgrade` now check the downloaded release against its published checksum before installing it, and leave the existing copy in place when it does not match. Messages that tell you what to run after `remote remove`, `upgrade`, or a failed remote install, restart or start now name `agent-worker-deck`, the command you have.
