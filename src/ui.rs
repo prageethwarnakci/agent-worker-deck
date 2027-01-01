@@ -1756,7 +1756,7 @@ const INPUT_BEFORE_DRAW_MAX: std::time::Duration = std::time::Duration::from_mil
 /// What the status line says while leftover keys are thrown away.
 const LEFTOVER_KEYS_MESSAGE: &str = "Screen changed: keys ignored until you pause";
 
-/// What the status line says when a digit of a card number past 9 is thrown away ([`ignore_card_number_digit`]).
+/// What the status line says when a digit of a card number past 9, or `Enter` after one, is thrown away ([`ignore_card_number_key`]).
 const CARD_NUMBER_MESSAGE: &str = "Cards past 9 cannot be opened by number";
 
 /// PRD #341 M3 (Decision 2) — how long the big `COMMAND MODE` banner stays up
@@ -2708,7 +2708,7 @@ struct UiState {
     /// ([`restart_wait_after_prompt`]).
     typing_ended_under_prompt: bool,
     /// The card number being typed after a digit jump, whose further digits are
-    /// thrown away ([`ignore_card_number_digit`]).
+    /// thrown away ([`ignore_card_number_key`]).
     typed_card_number: Option<TypedCardNumber>,
     /// PRD #211: this process's session over the notice's state file, shared
     /// with the desktop app ([`config::antigravity_notice_path`]). It holds
@@ -10464,9 +10464,9 @@ fn end_leftover_keys_after_pause(ui: &mut UiState, now: std::time::Instant) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TypedCardNumber {
     /// The card jumped to and how many cards carried a number then, until the
-    /// first digit is thrown away: from then on every digit is.
+    /// first digit is thrown away: from then on every digit and `Enter` is.
     jumped: Option<(usize, usize)>,
-    /// When the last of those digits was typed.
+    /// When the last of those keys was typed.
     last: std::time::Instant,
 }
 
@@ -10497,18 +10497,35 @@ fn card_number_after_jump(
     })
 }
 
-/// Whether `key` is a further digit of a card number, typed after a digit jump,
-/// and so thrown away. The first one is if it spells, with the jump's digit, a
-/// number a card shows; once one has been, every digit that follows is. Any
-/// other key ends the wait and acts as usual, as does a click, a paste or
-/// [`end_card_number_after_pause`].
-fn ignore_card_number_digit(ui: &mut UiState, key: &KeyEvent) -> bool {
-    let (Some(typed), Some(digit)) = (ui.typed_card_number.take(), typed_digit(key)) else {
+/// Whether `key` is `Enter`, with any modifiers, or `Ctrl+M` or `Ctrl+J`, which
+/// a terminal without the keyboard enhancement protocol sends for it.
+fn is_enter(key: &KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Enter => true,
+        KeyCode::Char(c) => {
+            key.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(c.to_ascii_lowercase(), 'm' | 'j')
+        }
+        _ => false,
+    }
+}
+
+/// Whether `key` belongs to a card number typed after a digit jump, and so is
+/// thrown away. The first digit is if it spells, with the jump's digit, a number
+/// a card shows; once one has been, every digit and `Enter` ([`is_enter`]) that
+/// follows is. Any other key ends the wait and acts as usual, as does a click, a
+/// paste or [`end_card_number_after_pause`].
+fn ignore_card_number_key(ui: &mut UiState, key: &KeyEvent) -> bool {
+    let Some(typed) = ui.typed_card_number.take() else {
         return false;
     };
-    if let Some((number, numbered)) = typed.jumped
-        && number * 10 + digit > numbered
-    {
+    let thrown = match typed.jumped {
+        Some((number, numbered)) => {
+            typed_digit(key).is_some_and(|digit| number * 10 + digit <= numbered)
+        }
+        None => typed_digit(key).is_some() || is_enter(key),
+    };
+    if !thrown {
         return false;
     }
     let now = std::time::Instant::now();
@@ -21078,7 +21095,7 @@ fn handle_key_event(
     observe_command_mode_edge(ui, std::time::Instant::now());
     observe_key_press(ui, &key, std::time::Instant::now());
     // Leftover keys first: a key either wait would throw away is thrown away.
-    if ignore_leftover_key(ui) || ignore_card_number_digit(ui, &key) {
+    if ignore_leftover_key(ui) || ignore_card_number_key(ui, &key) {
         return Flow::Continue;
     }
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
@@ -50365,9 +50382,10 @@ mod tests {
 
     /// Scenario: With twelve cards, press `1` to open the first, then `2` and
     /// more digits at once: the agent is sent none of them and the status line
-    /// says why. A first digit that spells no card reaches the agent, as does
-    /// anything typed after another key, a paste, a click or a pause; with 120
-    /// cards `1201` sends nothing.
+    /// says why, and `Enter` after them is thrown away too until a pause. A
+    /// first digit that spells no card, `Enter` right after the `1`, and
+    /// anything typed after another key, a paste, a click or a pause reach the
+    /// agent; with 120 cards `1201` sends nothing.
     #[spec("dashboard/selection/027")]
     #[test]
     fn selection_027_second_digit_of_a_card_number_reaches_no_agent() {
@@ -50381,6 +50399,37 @@ mod tests {
         deck.type_keys("125");
         assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
         assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+
+        // `Enter` after a thrown digit, however it arrives.
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("12");
+        for (code, modifiers) in [
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::SHIFT),
+            (KeyCode::Enter, KeyModifiers::ALT),
+            (KeyCode::Char('m'), KeyModifiers::CONTROL),
+            (KeyCode::Char('j'), KeyModifiers::CONTROL),
+        ] {
+            deck.draw_and_press(code, modifiers);
+            assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE), "{code:?}");
+            assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()], "{code:?}");
+        }
+        // A digit after it is still thrown away.
+        deck.type_keys("5");
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+        end_card_number_after_pause(
+            &mut deck.ui,
+            std::time::Instant::now() + LEFTOVER_KEYS_PAUSE,
+        );
+        deck.draw_and_press(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(deck.sent(), [b"\r".to_vec(), Vec::new()]);
+
+        // `Enter` right after the jump, with nothing thrown away yet.
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        deck.draw_and_press(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(deck.sent(), [b"\r".to_vec(), Vec::new()]);
 
         // A digit that spells no card, and what follows it.
         let mut deck = TwoAgentDeck::with_cards(12);
@@ -50423,14 +50472,18 @@ mod tests {
 
     /// Scenario: With twelve cards and no pane on the first, press `1` then `2`
     /// in command mode: the second card stays closed and the status line says
-    /// why. With nine cards, or with the jump to card 1 bound to `F1`, the
-    /// following digit acts as usual.
+    /// why, and `Enter` then gets the same answer. With nine cards, or with the
+    /// jump to card 1 bound to `F1`, the following digit acts as usual.
     #[spec("dashboard/selection/028")]
     #[test]
     fn selection_028_second_digit_of_a_card_number_opens_no_card() {
         let mut deck = TwoAgentDeck::with_cards(12);
         deck.unlink_first_card();
         deck.type_keys("12");
+        assert_eq!(deck.ui.mode, UiMode::Normal);
+        assert_eq!(deck.ui.selected_index, Some(0));
+        assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
+        deck.draw_and_press(KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(deck.ui.mode, UiMode::Normal);
         assert_eq!(deck.ui.selected_index, Some(0));
         assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
