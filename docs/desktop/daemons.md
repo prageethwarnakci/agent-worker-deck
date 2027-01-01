@@ -125,7 +125,7 @@ The section shows why, and **Technical details** under it holds the underlying e
 | `The app cannot reach <host> over ssh. Check that the host is up and reachable from this machine.` | Check the host is up and that `ssh <user>@<host>` works from this computer. |
 | `ssh could not log in to <host>. …` | Check the key in this daemon's settings or your `~/.ssh/config`; `ssh -o BatchMode=yes <user>@<host> true` must work without a prompt. |
 | `The ssh host key of <host> is not trusted yet. …` | Run the command the message names once in a terminal, check the key and accept it, then try again. |
-| `dot-agent-deck is not installed on <host>. …` | Install it there with `agent-worker-deck remote add <name> <user@host>` from a terminal, then press **Start daemon** again. |
+| `agent-worker-deck is not installed on <host>. …` | Install it there with `agent-worker-deck remote add <name> <user@host>` from a terminal, then press **Start daemon** again. |
 | `The dot-agent-deck on <host> is too old to report whether its daemon is running. …` | Upgrade it with `dot-agent-deck remote upgrade <name>`. |
 | `The app could not read this deck's entry in the deck list (remotes.toml), so it does not know which dot-agent-deck to run on <host>.` | Check that `dot-agent-deck remote list` still lists it and its `remotes.toml` entry is valid. |
 | `The daemon was started on <host> but did not answer at <socket> within 25s. …` | Check that **Daemon socket** is where its daemon listens; clearing it and pressing **Test connection** finds the path. |

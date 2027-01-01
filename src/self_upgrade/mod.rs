@@ -72,7 +72,7 @@ pub const UPDATE_RECHECK_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(6 * 60 * 60);
 
 /// The command a client shows where it cannot carry an upgrade out itself.
-pub const UPGRADE_COMMAND: &str = "dot-agent-deck upgrade";
+pub const UPGRADE_COMMAND: &str = "agent-worker-deck upgrade";
 
 /// The release's checksum manifest for the CLI assets (`task checksums` in
 /// `Taskfile.yml`, uploaded by `release.yml`).

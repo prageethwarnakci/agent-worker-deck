@@ -3920,12 +3920,12 @@ fn main() -> ExitCode {
                         let uninstall = if removed.install.as_deref()
                             == Some(dot_agent_deck::remote::INSTALL_HOMEBREW)
                         {
-                            "brew uninstall dot-agent-deck".to_string()
+                            "brew uninstall agent-worker-deck".to_string()
                         } else {
                             format!("rm {}", dot_agent_deck::remote::REMOTE_INSTALL_PATH)
                         };
                         println!(
-                            "Removed remote '{name}' from local registry. The dot-agent-deck binary on the remote and its hooks are unaffected; if you want to clean those up, ssh in and run `dot-agent-deck hooks uninstall` and `{uninstall}`."
+                            "Removed remote '{name}' from local registry. The agent-worker-deck binary on the remote and its hooks are unaffected; if you want to clean those up, ssh in and run `agent-worker-deck hooks uninstall` and `{uninstall}`."
                         );
                         ExitCode::SUCCESS
                     }

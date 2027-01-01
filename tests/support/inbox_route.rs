@@ -384,6 +384,34 @@ pub fn fetch_enable(pane: &Pane) {
     std::fs::write(pane.capture.with_extension("fetch-enabled"), "go").unwrap();
 }
 
+/// Whether `line`, the last one captured and not yet entered, can be the start
+/// of a token-led doorbell line still arriving.
+fn arriving(line: &str) -> bool {
+    let token = line.chars().take(8).enumerate().all(|(i, c)| match i {
+        0 => c == '(',
+        7 => c == ')',
+        _ => c.is_ascii_lowercase(),
+    });
+    token
+        && line
+            .get(8..)
+            .is_none_or(|rest| inbox::PREFIX.starts_with(rest))
+}
+
+/// Whether `captured` holds only what the deck types on its own: token-led
+/// doorbell lines, their Enter, and the deletes that take a typed line back,
+/// which it can still send after the stand-in took the Enter. The capture is
+/// read while the deck may be writing, so a last line may be part of one.
+pub fn only_automated_input(captured: &str) -> bool {
+    let lines: Vec<_> = captured.split('\r').collect();
+    lines.iter().enumerate().all(|(index, line)| {
+        let line = line.trim_start_matches('\u{7f}');
+        line.is_empty()
+            || inbox::token_led(line).is_some()
+            || (index == lines.len() - 1 && arriving(line))
+    })
+}
+
 /// Before fetching, the Codex wrapper may already permit a fixed doorbell.
 /// Accept only known message lines (or an in-flight prefix of the last one),
 /// never seed or report content masquerading as an automatic write.
@@ -391,6 +419,7 @@ pub fn only_doorbells(pane: &Pane, messages: &[Value]) {
     let captured = String::from_utf8(inbox::bytes(pane)).expect("fixture input is UTF-8");
     let lines: Vec<_> = captured.split('\r').collect();
     for (index, line) in lines.iter().enumerate() {
+        let line = line.trim_start_matches('\u{7f}');
         assert!(
             line.is_empty()
                 || messages.iter().any(|message| {
@@ -460,9 +489,7 @@ pub fn fetched(
     let captured = String::from_utf8(inbox::bytes(pane)).expect("fixture input is UTF-8");
     let automated = captured.replace("human-draft-route\u{15}", "");
     assert!(
-        automated
-            .split('\r')
-            .all(|line| line.is_empty() || inbox::token_led(line).is_some()),
+        only_automated_input(&automated),
         "automated input must contain only doorbell lines and their Enter: {captured:?}"
     );
     block.into()
@@ -484,10 +511,7 @@ pub fn notice(endpoint: &impl Endpoint, orch: &Pane, needle: &str) -> Value {
         "notice sender label: {reply}"
     );
     assert!(
-        inbox::bytes(orch)
-            .split(|byte| *byte == b'\r')
-            .all(|line| line.is_empty()
-                || inbox::token_led(&String::from_utf8_lossy(line)).is_some()),
+        only_automated_input(&String::from_utf8_lossy(&inbox::bytes(orch))),
         "notice prose typed into orchestrator: {:?}",
         inbox::bytes(orch)
     );

@@ -224,7 +224,7 @@ pub const BETA_TO_STABLE_COMMAND: &str =
     "brew uninstall agent-worker-deck-beta && brew install agent-worker-deck";
 
 /// What stops the daemon on this machine, and its agents with it.
-const STOP_DAEMON_COMMAND: &str = "dot-agent-deck daemon stop";
+const STOP_DAEMON_COMMAND: &str = "agent-worker-deck daemon stop";
 
 /// Where a `scoop` command for `method` is run, when it matters.
 fn scoop_terminal(method: &InstallMethod) -> &'static str {
@@ -1195,7 +1195,7 @@ mod tests {
                     PlanLine::Text(_) => None,
                 })
                 .collect();
-            assert_eq!(commands, ["dot-agent-deck daemon stop", update]);
+            assert_eq!(commands, ["agent-worker-deck daemon stop", update]);
             let text = render_lines(&plan.terminal_items()).join("\n");
             assert!(text.contains("Installed with Scoop"), "{text}");
             assert!(!text.contains("Homebrew"), "{text}");

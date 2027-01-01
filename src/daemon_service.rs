@@ -692,16 +692,22 @@ fn systemd_program(command: &str) -> Option<String> {
     let mut chars = command.trim_start_matches(SYSTEMD_SPACE).chars();
     let mut word = String::new();
     match chars.next()? {
-        quote @ ('"' | '\'') => loop {
-            match chars.next()? {
-                c if c == quote => break,
-                '\\' => match chars.next()? {
-                    c @ ('\\' | '"' | '\'') => word.push(c),
-                    _ => return None,
-                },
-                c => word.push(c),
+        quote @ ('"' | '\'') => {
+            loop {
+                match chars.next()? {
+                    c if c == quote => break,
+                    '\\' => match chars.next()? {
+                        c @ ('\\' | '"' | '\'') => word.push(c),
+                        _ => return None,
+                    },
+                    c => word.push(c),
+                }
             }
-        },
+            // The closing quote ends the word; text joined to it is not read.
+            if chars.next().is_some_and(|c| !SYSTEMD_SPACE.contains(&c)) {
+                return None;
+            }
+        }
         first => {
             word.push(first);
             word.extend(chars.take_while(|c| !SYSTEMD_SPACE.contains(c)));
@@ -1885,6 +1891,9 @@ mod tests {
         assert_eq!(unit("#ExecStart=/a"), Some(Vec::new()));
         assert_eq!(unit("ExecStart=%h/bin/deck"), None);
         assert_eq!(unit("ExecStart=/a ; /b"), None);
+        assert_eq!(unit("ExecStart=\"/o/d\"-x"), None);
+        assert_eq!(unit("ExecStart='/o/d'x daemon serve"), None);
+        assert_eq!(unit("ExecStart=\"/o/d\"\tdaemon"), one("/o/d"));
         // As systemd 259 reads each of these.
         assert_eq!(unit("# note \\\nExecStart=/a"), one("/a"));
         assert_eq!(unit("; note \\\nExecStart=/a"), one("/a"));
