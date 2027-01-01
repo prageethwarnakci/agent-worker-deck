@@ -45562,8 +45562,8 @@ mod tests {
         };
 
         let content = build_orchestrator_context(&config);
-        // Starts directly with available agents (no template preamble).
-        assert!(content.starts_with("## Available agents"));
+        // Starts directly with the deck's own sections (no template preamble).
+        assert!(content.starts_with("## Workspace sync"));
         assert!(content.contains("**worker**: Does work"));
     }
 

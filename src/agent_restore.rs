@@ -2121,7 +2121,8 @@ impl LeadBrief {
         if !there {
             return Err("the agent's folder was replaced while it was being started".to_string());
         }
-        Ok((brief, prepared.prompt))
+        let line = crate::orchestrator_context::started_over_prompt_line(&prepared.context_path);
+        Ok((brief, line))
     }
 
     fn keep(mut self) -> Option<std::path::PathBuf> {
@@ -5300,6 +5301,7 @@ mod tests {
         link_folder(&own, &link);
         let (brief, told) = LeadBrief::write(&config, &link, &held, "task").unwrap();
         assert!(told.starts_with("Read .dot-agent-deck/"), "{told}");
+        assert!(told.contains("skip the workspace sync check"), "{told}");
         assert_eq!((written(&own), written(&other)), (1, 0));
         drop(brief);
         assert_eq!(written(&own), 0);

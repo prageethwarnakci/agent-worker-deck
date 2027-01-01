@@ -9207,6 +9207,36 @@ without depending on the config struct API.
 - **Does not assert:** a FAT disk or a network folder, which need Windows; the desktop app, whose prepared start already refused.
 - **Platform coverage:** mac+linux (the L2 harness is unix-only).
 
+#### orchestration/sync
+
+##### orchestration/sync/001 — A starting orchestrator is told to run the workspace sync check first, with or without a task.
+- **Layer:** pure-data (in-crate `#[cfg(test)]` unit test on `orchestrator_context::prepare_orchestrator_prompt`; no TUI harness, no daemon).
+- **Agent:** none.
+- **Asserts:** the startup line says to run the workspace sync check first, and the context file it names has one `## Workspace sync` section, ahead of `## Available agents`, with a non-interactive fetch and a fast-forward-only update to the default branch.
+- **Does not assert:** that a real agent follows the text; the git commands' effect on a repository.
+- **Platform coverage:** mac+linux+windows.
+
+##### orchestration/sync/002 — The workspace sync section carries its safety conditions.
+- **Layer:** pure-data (in-crate unit test on `orchestrator_context::build_orchestrator_context`).
+- **Agent:** none.
+- **Asserts:** the section says when to skip (a named base, commit or pull request; a failed, refused or unanswered command), what stops it (not the repository's top folder, detached HEAD, work not committed, an operation in progress including `git am`, other agents in the folder), asks `git status` for its long form, takes the default branch from `origin` and restricts the characters of both branch names, names the remote branches by their full refs, checks before the count that the clone has `origin`'s default branch, changes nothing where the branch has commits of its own, here or in its copy on `origin`, and gives one update command, a fast-forward with `--no-squash`.
+- **Does not assert:** that a real agent follows the text.
+- **Platform coverage:** mac+linux+windows.
+
+##### orchestration/sync/003 — A re-armed or started-over orchestrator is told to skip the workspace sync.
+- **Layer:** pure-data (in-crate unit test on the context, `rearm_prompt_line` and `started_over_prompt_line`).
+- **Agent:** none.
+- **Asserts:** the section says to skip it in the words the two re-arm lines and the started-over lead's line use.
+- **Does not assert:** the restore path that sends the started-over line.
+- **Platform coverage:** mac+linux+windows.
+
+##### orchestration/sync/004 — The section's update command only fast-forwards.
+- **Layer:** in-crate unit test that takes the commands from the composed section and runs them with real `git` in throwaway repositories.
+- **Agent:** none.
+- **Asserts:** a branch that is only behind is updated; an ignored file, an ignored folder where a file is incoming, or a commit of the branch's own leaves HEAD and the local files as they were; an incoming post-merge hook does not run; a `--squash` merge option does not stop the update; a tag named `origin/main` does not stand in for the remote's `main`; the check of the branch's copy on `origin` prints a line only when that copy has commits HEAD lacks; the check before the count passes when the clone has `origin`'s default branch and fails when it does not.
+- **Does not assert:** that a real agent follows the text; the other read-only checks ahead of the update.
+- **Platform coverage:** mac+linux.
+
 #### orchestration/delegate
 
 ##### orchestration/delegate/001 — An attested orchestrator delegates a multiline task to a synthetic worker. One bound inbox message and a task file without an ack-first header must result; the worker fetches the framed task after the token-led doorbell, without receiving task bytes on stdin.
