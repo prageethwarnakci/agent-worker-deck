@@ -3985,7 +3985,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/selection/027 — The second digit of a card number reaches no agent.
 - **Layer:** Fast (`src/ui.rs`, through `handle_key_event`).
 - **Agent:** none.
-- **Asserts:** after a digit jump, a digit that would spell a card number past 9 is thrown away and the status line says why; a digit that spells no card, and anything typed after another key, a paste, a click or a pause, reaches the agent.
+- **Asserts:** after a digit jump, a digit that would spell a card number past 9 is thrown away and the status line says why, and so is every digit that follows it; a first digit that spells no card, and anything typed after another key, a paste, a click or a pause, reaches the agent.
 - **Does not assert:** the live input loop's check for queued input.
 - **Platform coverage:** all.
 

@@ -1756,8 +1756,7 @@ const INPUT_BEFORE_DRAW_MAX: std::time::Duration = std::time::Duration::from_mil
 /// What the status line says while leftover keys are thrown away.
 const LEFTOVER_KEYS_MESSAGE: &str = "Screen changed: keys ignored until you pause";
 
-/// What the status line says when a digit that would spell a card number past 9
-/// is thrown away ([`ignore_card_number_digit`]).
+/// What the status line says when a digit of a card number past 9 is thrown away ([`ignore_card_number_digit`]).
 const CARD_NUMBER_MESSAGE: &str = "Cards past 9 cannot be opened by number";
 
 /// PRD #341 M3 (Decision 2) — how long the big `COMMAND MODE` banner stays up
@@ -10464,10 +10463,9 @@ fn end_leftover_keys_after_pause(ui: &mut UiState, now: std::time::Instant) {
 /// digit would spell a card number past 9.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TypedCardNumber {
-    /// The number the digits so far spell.
-    number: usize,
-    /// How many cards carried a number at the jump.
-    numbered: usize,
+    /// The card jumped to and how many cards carried a number then, until the
+    /// first digit is thrown away: from then on every digit is.
+    jumped: Option<(usize, usize)>,
     /// When the last of those digits was typed.
     last: std::time::Instant,
 }
@@ -10494,29 +10492,29 @@ fn card_number_after_jump(
     // A card's number is a `u8` ([`render_card_grid`]).
     let numbered = cards.min(usize::from(u8::MAX));
     (typed_digit(key) == Some(number) && number * 10 <= numbered).then_some(TypedCardNumber {
-        number,
-        numbered,
+        jumped: Some((number, numbered)),
         last: now,
     })
 }
 
 /// Whether `key` is a further digit of a card number, typed after a digit jump,
-/// and so thrown away: the number it spells with the digits before it is one a
-/// card shows. Any other key ends the wait and acts as usual, as does a click, a
-/// paste or [`end_card_number_after_pause`].
+/// and so thrown away. The first one is if it spells, with the jump's digit, a
+/// number a card shows; once one has been, every digit that follows is. Any
+/// other key ends the wait and acts as usual, as does a click, a paste or
+/// [`end_card_number_after_pause`].
 fn ignore_card_number_digit(ui: &mut UiState, key: &KeyEvent) -> bool {
     let (Some(typed), Some(digit)) = (ui.typed_card_number.take(), typed_digit(key)) else {
         return false;
     };
-    let number = typed.number * 10 + digit;
-    if number > typed.numbered {
+    if let Some((number, numbered)) = typed.jumped
+        && number * 10 + digit > numbered
+    {
         return false;
     }
     let now = std::time::Instant::now();
     ui.typed_card_number = Some(TypedCardNumber {
-        number,
+        jumped: None,
         last: now,
-        ..typed
     });
     ui.status_message = Some((CARD_NUMBER_MESSAGE.to_string(), now));
     true
@@ -50346,12 +50344,15 @@ mod tests {
         }
 
         /// Take card 1's pane away, so a jump to it stays in command mode.
+        /// The agent id keeps it card 1: a card with neither sorts last.
         fn unlink_first_card(&mut self) {
-            self.snapshot
+            let first = self
+                .snapshot
                 .sessions
                 .get_mut("s0")
-                .expect("the first session")
-                .pane_id = None;
+                .expect("the first session");
+            first.pane_id = None;
+            first.agent_id = Some("1".into());
         }
 
         /// Type `keys` one after the other, without a pause.
@@ -50362,11 +50363,11 @@ mod tests {
         }
     }
 
-    /// Scenario: With twelve cards, press `1` to open the first and `2` at
-    /// once: the agent is sent nothing and the status line says why. A digit
-    /// that spells no card reaches the agent, as does anything typed after
-    /// another key, a paste, a click or a pause. With 120 cards both digits of
-    /// `120` are thrown away.
+    /// Scenario: With twelve cards, press `1` to open the first, then `2` and
+    /// more digits at once: the agent is sent none of them and the status line
+    /// says why. A first digit that spells no card reaches the agent, as does
+    /// anything typed after another key, a paste, a click or a pause; with 120
+    /// cards `1201` sends nothing.
     #[spec("dashboard/selection/027")]
     #[test]
     fn selection_027_second_digit_of_a_card_number_reaches_no_agent() {
@@ -50376,8 +50377,10 @@ mod tests {
         deck.type_keys("2");
         assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
         assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
-        deck.type_keys("5");
-        assert_eq!(deck.sent(), [b"5".to_vec(), Vec::new()], "no card 125");
+        // The number typed again, and a digit that spells no card.
+        deck.type_keys("125");
+        assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
 
         // A digit that spells no card, and what follows it.
         let mut deck = TwoAgentDeck::with_cards(12);
@@ -50415,7 +50418,7 @@ mod tests {
 
         let mut deck = TwoAgentDeck::with_cards(120);
         deck.type_keys("1201");
-        assert_eq!(deck.sent(), [b"1".to_vec(), Vec::new()]);
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
     }
 
     /// Scenario: With twelve cards and no pane on the first, press `1` then `2`
