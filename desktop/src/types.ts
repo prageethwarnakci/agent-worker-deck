@@ -114,7 +114,9 @@ export type WakeHold =
   | "unknown";
 /**
  * PRD #1666 part 3 (Q35): the daemon's `HoldDetail` — what stopped the check
- * of an agent's input box. `pathComponent` and `filesystem` are display text
+ * of an agent's input box, or, with `cannot_type`, why the deck types nothing
+ * (`key_binding`, issue #2956; on Windows also `paste_as_keys` and
+ * `bindings_unreadable`). `pathComponent` and `filesystem` are display text
  * from the daemon, shown escaped and never run; `unknown` for a cause a newer
  * deck names.
  */
@@ -124,7 +126,7 @@ export type HoldDetail = {
   filesystem?: string;
 };
 /** PRD #1666 part 3 (Q35): the daemon's `HoldCause` wire values. */
-export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | "acl" | "export_file" | "io" | "unknown";
+export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | "acl" | "export_file" | "io" | "key_binding" | "paste_as_keys" | "bindings_unreadable" | "unknown";
 /** PRD #1666 part 3 (Q35, core §7): the daemon's `InputHeldCause` wire values. */
 export type InputHeldCause =
   | "checking"
@@ -170,10 +172,6 @@ export type AgentBackground = {
   sinceMs?: number;
 };
 type StageStatus = "queued" | "active" | "passed" | "failed" | "waiting" | "blocked";
-/** PR #2491 decision 2026-11-26 — `card` is the agent pane's Card tab, offered where the agent's daemon shows cards. */
-export type PanelTab = "terminal" | "card";
-/** The part of the Card tab a pane opened at: a card's references `+N` opens it at the references, its actions `+N` at the actions. */
-export type CardTabSection = "references" | "actions";
 
 export type Verdict = "PASS" | "FIX" | "HUMAN" | "ERROR" | "INFO";
 
@@ -309,11 +307,11 @@ export interface ConnectionView {
    */
   listingOptions?: boolean;
   /**
-   * PRD #2557 — the deck's daemon advertises `fleet-view`: the dashboard may
-   * offer Fleet (behind the experimental flag), and list, request and act on
-   * its dispatchers' views. Absent or false for an older daemon.
+   * PRD #3014 — the deck's daemon advertises `brief`: an agent's page can be
+   * read and asked for. Absent or false for an older daemon, whose agents'
+   * Brief tab says the deck needs updating.
    */
-  fleetView?: boolean;
+  brief?: boolean;
   /** True when a daemon answered Hello but failed protocol/build compatibility. */
   daemonDetected?: boolean;
   /** Honest count reported by Hello; undefined when the daemon could not report it. */
@@ -649,25 +647,12 @@ export type NewAgentOptions =
   }
   | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string; askCommand?: string };
 
-/**
- * Which of the app's experimental surfaces to show (issue #1198) — the Tauri
- * `desktop_features` reply, one field per `features::show_desktop_*` wrapper in
- * the root crate.
- *
- * It is the DESKTOP process's flag and belongs to the app, not to a deck. All
- * `false` is the shipped default. The agent overview, the agent overlay and
- * Settings have no field because they are never gated.
- */
-export interface DesktopFeatures {
-  /** PRD #2557 — the overview's Fleet mode, the dispatcher's composed view of its work. */
-  showFleetView: boolean;
-}
-
 /*
- * PRD #2557 — the Fleet view: per dispatcher, the view it composed (A2UI v1.0
- * messages, exactly as it sent them), the deck's own facts for the
- * references it names, and the controls the user pressed. The desktop draws
- * the messages with its own components and decides nothing about them.
+ * PRD #3014 — an agent's Brief: the page it composed (A2UI v1.0 messages,
+ * exactly as it sent them), the deck's own facts for the references it names,
+ * and the buttons the user pressed. The desktop draws the messages with its
+ * own components and decides nothing about them. The names say `Fleet` and
+ * `dispatcher` where they follow the daemon's wire, which kept them.
  */
 
 /** One control the user pressed, and where its text is now. */
@@ -682,6 +667,8 @@ export interface FleetDelivery {
   detail?: string;
   messageId?: string;
   revision?: number;
+  /** PRD #3038 — the decision the press answers, as the app that made it named it. Absent for a press that answers none, and from a daemon or an app that predates it. */
+  decision?: string;
   /**
    * Issue #2620 — how the press reached the dispatcher (`typed` into its
    * input box, `native` as the user's own message through its integration,
@@ -710,7 +697,7 @@ interface FleetViewSnapshot {
   pageSections?: boolean;
 }
 
-/** One dispatcher on a deck, with its latest view. */
+/** One agent's Brief: its page, and its presses. */
 export interface FleetDispatcher {
   dispatcherPaneId: string;
   agentId: string;
@@ -729,48 +716,36 @@ export interface FleetDispatcher {
   notAnswering: boolean;
   deliveries: FleetDelivery[];
   /**
-   * Issue #2616 (audit round 2, N1) — the daemon process whose listing this
-   * row came from: {@link FleetViews.incarnation}, stamped on each row by the
-   * bridge. The row's message field is keyed by it and its message is sent
-   * bound to it, so a restarted daemon's dispatcher under the same pane and
-   * agent id starts with an empty field and is sent nothing.
+   * The daemon process that answered this row. An agent's page and presses
+   * are kept under it, so a restarted daemon's agent under the same pane and
+   * agent id inherits neither. Absent from a daemon that names none.
    */
   incarnation?: string;
   /**
    * Issue #2620 (PR #2639 review) — whether this row's daemon advertises
-   * `typed-presses` ({@link FleetViews.typedPresses}), stamped on each row by
-   * the bridge: a press is then typed into the dispatcher's input box, so a
+   * `typed-presses`: a press is then typed into the dispatcher's input box, so a
    * button whose text would start with `/`, `!` or `#` cannot be pressed.
    * Absent (an older daemon): the press is posted to its inbox, as before.
    */
   typedPresses?: boolean;
-  /**
-   * PRD #2737 — what the dispatcher answered to the user's Fleet messages and
-   * presses, posted through `dot-agent-deck fleet`: the most recent few the
-   * deck keeps with its view, oldest first and newest last. Absent from a
-   * daemon that keeps none.
-   */
-  replies?: FleetReply[];
+  /** Set by the desktop, never by the deck: why this row is not current, because the last read of it failed. Cleared by the next read the deck answers. */
+  stale?: string;
+  /** Set by the desktop, never by the deck: which of its reads this row is from, a later one having a higher number. */
+  read?: number;
 }
 
-/** PRD #2737 — one reply a dispatcher posted: its text, when, and the id of the message or press it answers when it named one. */
-export interface FleetReply {
-  text: string;
-  at: string;
-  answers?: string;
-}
-
-/** One deck's fleet views: its dispatchers, and the panes of the agents that belong to none. */
+/** The Briefs held of one deck's agents: what the presses on it are followed by ({@link DeckRuntimeState.briefViews}, by deck). */
 export interface FleetViews {
   deckId?: string;
-  /** Issue #2616 (audit round 2, N1) — the daemon process that answered this listing. Absent from a daemon that names none. */
-  incarnation?: string;
-  /** Issue #2620 (PR #2639 review) — the daemon advertises `typed-presses`: its Fleet presses are typed (or handed to the agent's integration), not posted to its inbox. Absent from an older daemon. */
-  typedPresses?: boolean;
   dispatchers: FleetDispatcher[];
-  unownedAgents: string[];
-  /** Set by the desktop, never by the deck: why the listing shown is not current — the last listing of this deck failed, so this is the one before it. Cleared by the next listing the deck answers. */
+  /** Why these are not current: the deck is not answering, so a Brief absent here says nothing about its agent. */
   stale?: string;
+}
+
+/** PRD #3014 — whose Brief on one deck changed: the agents in `panes`, or, when absent, any of the deck's. */
+export interface BriefChange {
+  deckId: string;
+  panes?: string[];
 }
 
 /** A pressed control, as it goes to the deck. */
@@ -784,23 +759,8 @@ export interface FleetControlRequest {
   /** What the user chose or typed at each of the button's placeholder paths: a text, or a multiple picker's options. */
   values: Record<string, string | string[]>;
   requestId: string;
-}
-
-/** Issue #2616 — what the user typed in a dispatcher's "Message the dispatcher" field, as it goes to the deck. */
-export interface FleetViewMessageRequest {
-  dispatcherPaneId: string;
-  /** The agent id of the dispatcher the field was drawn for: the deck refuses the message when another agent is the dispatcher in that pane now. */
-  expectedAgentId: string;
-  /**
-   * Issue #2616 (audit round 2, N1) — the daemon process whose listing drew
-   * the field: the deck sends the message only to that process, never to a
-   * successor that reuses the pane and agent id. Held from the listing, never
-   * learned again at send time.
-   */
-  incarnation?: string;
-  /** Exactly what the user typed. */
-  text: string;
-  requestId: string;
+  /** PRD #3038 — the decision the text answers, when it answers one: 1 to 256 characters. The deck lists it with the press, so any app on that deck holds the decision; it never reaches the agent. */
+  decision?: string;
 }
 
 /** The deck's answer to a request for a fresh view. */
@@ -809,199 +769,18 @@ export interface FleetViewRequestAnswer {
   askedAt: string | null;
 }
 
-/** Every experimental surface hidden — the shipped default, and what fixture mode answers unless `?experimental=1`. */
-export const DEFAULT_DESKTOP_FEATURES: DesktopFeatures = {
-  showFleetView: false,
-};
-
-/*
- * PRD #2374 — agent cards, exactly as the daemon computed them
- * (`list-agent-cards`). The desktop computes NOTHING about status, needs-you,
- * action availability or order: it renders these as received. Keys are the
- * daemon's snake_case. Everything under `report`, `fields`, `questions` and
- * an action with `source: "agent"` is another agent's text: render it as
- * text, never as markup, and label it as the agent's.
- */
-
-/** Where a card is grouped: by the dispatcher that started it, its orchestration, or neither. */
-interface AgentCardGroup {
-  id: string;
-  kind: "dispatcher" | "orchestration" | "standalone" | string;
-  label: string | null;
-}
-
-interface AgentCardRelations {
-  dispatcher?: { key: string; name: string } | null;
-  orchestration?: { id: string; label: string; role: string; is_orchestrator: boolean } | null;
-}
-
-/** What the agent itself last published — the agent's word, not checked by the deck. */
-interface AgentCardReport {
-  source: "agent";
-  status: "working" | "waiting" | "done" | "failed" | string;
-  summary: string | null;
-  published_at: string;
-  revision: number;
-}
-
-interface AgentCardField {
-  name: string;
-  label: string;
-  description: string | null;
-  type: "text" | "long_text" | "number" | "boolean" | "url" | "list" | "pull_request" | "issue" | string;
-  icon: string | null;
-  placement: "compact" | "card" | "detail" | string;
-  custom: boolean;
-  source: "agent" | string;
-  value: unknown;
-}
-
-interface AgentCardQuestion {
-  id: string;
-  text: string;
-  source: "agent" | string;
-  options: { id: string; label: string; action_id: string }[];
-  answered: { option_id: string; action_id: string; at: string } | null;
-}
-
-/**
- * Issue #2620 — how a card's press reached its agent and where it is now,
- * as the daemon spells them; every field absent for a press made with the
- * inbox verb. `typed_text` is exactly what is typed.
- */
-export interface CardTypedLedger {
-  route?: string;
-  inbox_reason?: string;
-  typed_state?: string;
-  wait_reason?: string;
-  fail_reason?: string;
-  typed_text?: string;
-}
-
-/** The latest delivery of one prompt action to its agent: its inbox state, and (issue #2620) its typed state. */
-interface AgentCardDelivery extends CardTypedLedger {
-  message_id: string;
-  state: "queued" | "delivered" | "uncertain" | "not_delivered";
-  detail: string | null;
-  at: string;
-}
-
-export interface AgentCardAction {
-  id: string;
-  label: string;
-  kind: "prompt" | "close" | "close_keep_worktree" | "open" | string;
-  /** The exact text a prompt action sends; `null` for `reply` and the deck's own actions. */
-  prompt: string | null;
-  /**
-   * Who wrote the exact text of `prompt`, as the daemon decides it: `catalog`
-   * (a catalog action) or `agent` (text that is, or quotes, the agent's: a
-   * custom action's or a question option's own prompt, and the answer the
-   * deck composes from the agent's question and option label); `null` when
-   * there is no prompt.
-   */
-  prompt_source?: "catalog" | "agent" | string | null;
-  text_input: boolean;
-  confirm: boolean;
-  confirm_detail: string | null;
-  icon: string | null;
-  placement: "compact" | "card" | "detail" | string;
-  custom: boolean;
-  source: "catalog" | "agent" | "deck" | string;
-  enabled: boolean;
-  disabled_reason: string | null;
-  /** The latest delivery of THIS definition of the action (its `token`). */
-  last_delivery: AgentCardDelivery | null;
-  /**
-   * The daemon's name for this definition of the action (its label, exact
-   * prompt, confirmation and question). A press sends it, and the daemon
-   * refuses one whose action changed since (`stale_action`), so a press can
-   * only send the text that was shown.
-   */
-  token: string;
-}
-
-/** One action the user invoked on a card: what was sent, exactly, and what became of it. Kept after the report stops offering the action. */
-interface AgentCardDeliveryRecord extends CardTypedLedger {
-  action_id: string;
-  label: string;
-  /** The exact text sent: the action's prompt, or the user's reply. */
-  text: string;
-  token: string;
-  outcome: "sent" | string;
-  message_id: string;
-  state: "queued" | "delivered" | "uncertain" | "not_delivered";
-  detail: string | null;
-  at: string;
-}
-
-/** One agent's card. `key` is `<pane_id>/<agent_id>`; across decks key by `(deckId, instance_id, key)`. */
-export interface AgentCardEntry {
-  key: string;
-  instance_id: string;
-  pane_id: string;
-  agent_id: string;
-  agent_type: string | null;
-  name: string;
-  status: string;
-  needs_you: boolean;
-  needs_you_reasons: string[];
-  group: AgentCardGroup;
-  relations: AgentCardRelations;
-  report: AgentCardReport | null;
-  fields: AgentCardField[];
-  questions: AgentCardQuestion[];
-  actions: AgentCardAction[];
-  primary_action_id: string;
-  facts: { source: "deck"; pull_request: unknown | null };
-  /**
-   * Issue #2418 — the key of the card that started this one (a dispatcher, or
-   * an orchestration's orchestrator), as the daemon linked them; absent for a
-   * root. Read only from a daemon that advertises the tree
-   * (`AgentCardsSnapshot.tree`).
-   */
-  parent?: string | null;
-  /**
-   * Issue #2418 — what the card is, as the daemon worked it out from its own
-   * records: `dispatcher`, `orchestrator`, `role` or `agent`. Sent with the
-   * tree only; absent from an older daemon.
-   */
-  kind?: string | null;
-  /** Issue #2418 — what is under this card, as the daemon summed it up; absent when nothing is. */
-  rollup?: AgentCardRollup | null;
-  /** Issue #2418 — the pull requests and issues the agent reported, each beside the deck's own check of it. */
-  checked_refs?: AgentCardCheckedRef[];
-  /** The actions invoked on this card, newest first (bounded by the daemon). */
-  recent_deliveries?: AgentCardDeliveryRecord[];
-  revision: number;
-  updated_at: string;
-}
-
-/**
- * Issue #2418 — every card under one card, at any depth (not the card itself),
- * as the daemon counted them. Status keys are the card's status words.
- */
-export interface AgentCardRollup {
-  total: number;
-  /** The most severe status among them. */
-  worst: string;
-  /** How many hold each status; a status none holds is absent. */
-  counts: Record<string, number>;
-  /** How many of them the daemon marks as needing the user. */
-  needs_you: number;
-}
-
 /**
  * Issue #2418 (D13) — one label of a checked issue: repository text, so
  * untrusted. `color` is GitHub's six hex digits without `#` when the daemon
  * kept one; the app checks it again before drawing with it.
  */
-interface AgentCardIssueLabel {
+interface CheckedRefLabel {
   name: string;
   color?: string;
 }
 
 /** Issue #2418 — what the deck's own lookup of a reported reference found, on the daemon's host. */
-type AgentCardCheckResult =
+type CheckedRefResult =
   | { status: "pending" }
   | {
     status: "checked";
@@ -1014,7 +793,7 @@ type AgentCardCheckResult =
     /** A later lookup failed: this is the last answer that succeeded, not a fresh one. */
     stale: boolean;
     /** An issue's labels, as the daemon bounded them (issue #2418, D13); absent when it has none and for a pull request. */
-    labels?: AgentCardIssueLabel[];
+    labels?: CheckedRefLabel[];
   }
   | {
     status: "unavailable";
@@ -1025,8 +804,8 @@ type AgentCardCheckResult =
   /** A result a newer daemon names that this build does not know. */
   | { status: string; [field: string]: unknown };
 
-/** Issue #2418 — a pull request or issue the agent reported in a field, and the deck's check of it. */
-export interface AgentCardCheckedRef {
+/** Issue #2418 — a pull request or issue a view names, and the deck's check of it. */
+export interface CheckedRef {
   /** The report field it came from. */
   field: string;
   /** `pull_request` or `issue`. */
@@ -1037,199 +816,18 @@ export interface AgentCardCheckedRef {
   number?: number;
   /** Its page on github.com, once its repository is known. */
   url?: string;
-  result: AgentCardCheckResult;
+  result: CheckedRefResult;
 }
 
-/** One deck's cards (`desktop://agent-cards`, `agent_cards_list`), in the daemon's display order. */
-export interface AgentCardsSnapshot {
-  deckId: string;
-  instanceId: string;
-  revision: number;
-  entries: AgentCardEntry[];
-  catalogErrors: string[];
-  /**
-   * Issue #2418 — the daemon advertised the card tree: each entry's `parent`,
-   * `rollup` and `checked_refs` are its own. `false` (or absent) for an older
-   * daemon, whose cards are drawn as roots with no roll-up.
-   */
-  tree?: boolean;
-  /**
-   * Issue #2399 — the daemon advertised batch card actions, so the Cards view
-   * may offer one action to many of these cards (`invokeCardActionBatch`).
-   * `false` (or absent) for an older daemon, which is never sent a batch.
-   */
-  batch?: boolean;
-  /**
-   * Issue #2399 (PR #2491 scope extension) — the daemon advertised the card
-   * actions editor's request, so the app may read and edit its card actions
-   * (`readCardCatalog`, `editCardCatalog`). `false` (or absent) for an older
-   * daemon, whose actions the editor shows read-only and sends nothing.
-   */
-  catalogEdit?: boolean;
-}
-
-/**
- * PRD #2374 decision 2026-11-24 — one card action as the editor lists it, in
- * the daemon's words: the action in effect (`source` `default` for the deck's
- * own definition, `user` for the user config's), whether a deck default has
- * its name, whether the user's entry overrides that default, and whether the
- * user hid it (a hidden default is listed with the deck's own values).
- */
-export interface EditableCardAction {
-  name: string;
-  label: string;
-  description: string;
-  prompt: string;
-  icon: string | null;
-  placement: string;
-  confirm: boolean;
-  always: boolean;
-  source: "default" | "user" | string;
-  default: boolean;
-  overridden: boolean;
-  hidden: boolean;
-}
-
-/** A daemon's card actions as the editor lists them, the catalog's problems, and the user config file it reads. */
-export interface EditableCardCatalog {
-  actions: EditableCardAction[];
-  errors: string[];
-  user_config: string | null;
-}
-
-/** One action as the editor's form sends it: the keys a `[[catalog.actions]]` entry may carry, and nothing else. */
-export interface CardActionInput {
-  name: string;
-  label?: string;
-  description: string;
-  prompt: string;
-  icon?: string;
-  placement?: string;
-  confirm: boolean;
-  always: boolean;
-}
-
-/** One change the card actions editor asks a daemon to make to its user catalog. */
-export type CardCatalogEdit =
-  | { kind: "add"; action: CardActionInput }
-  /*
-   * Issue #2399 re-review N5: `base` is the action as the editor read it
-   * (`null`: it read none); the daemon refuses an edit whose base is not the
-   * file's action of that name any more. Left out, the daemon does not check.
-   */
-  | { kind: "update"; action: CardActionInput; base?: EditableCardAction | null }
-  | { kind: "remove" | "hide" | "restore"; name: string; base?: EditableCardAction | null };
-
-/**
- * Issue #2399 — one card a batch names, in the daemon's own words: its pane
- * and the agent generation shown. An `execute` entry also carries the
- * `action_token` and `instance_id` its preview answered.
- */
-interface CardBatchEntry {
-  pane_id: string;
-  agent_id: string;
-  action_token?: string;
-  instance_id?: string;
-}
-
-/**
- * Issue #2399 — how one batch is asked for: `preview` sends nothing and
- * answers what each card would get; `execute` sends to the entries the user
- * confirmed from that preview. `instanceId` is the daemon process that listed
- * the cards (the call is bound to it); `requestId` names the batch.
- */
-export interface CardBatchOptions {
-  mode: "preview" | "execute";
-  entries: CardBatchEntry[];
-  requestId: string;
-  instanceId?: string;
-}
-
-/**
- * Issue #2399 — what happened, or would happen, to one card of a batch, as the
- * daemon answered: `included` (with the exact `prompt` it gets) or `skipped`
- * for a preview; `delivered`, `closed` or `failed` for an execution. A skip or
- * a failure carries a stable `code` and a sentence to show. `unknown` is an
- * execution nobody confirmed, which may or may not have reached the agent. The
- * bridge gives it code `no_answer` when its wait ran out (possibly before the
- * request was written) and `connection_lost` when the connection broke after
- * the request was written; the hook's fallback for a rejected call carries no
- * code. A daemon answers it for an entry of a batch it started and cannot
- * account for: `interrupted` (its run was cut short) or `answer_not_kept` (a
- * repeat of a batch whose outcome for this agent it did not keep).
- */
-export interface CardBatchOutcome extends CardBatchEntry {
-  outcome: "included" | "skipped" | "delivered" | "closed" | "failed" | "unknown" | string;
-  name?: string;
-  label?: string;
-  kind?: string;
-  prompt?: string;
-  prompt_source?: string;
-  message_id?: string;
-  /**
-   * A `delivered` entry's delivery state when the daemon answered, as its own
-   * card records the same press (`recent_deliveries`): `queued` — the text is
-   * in the agent's inbox and the agent has not confirmed it yet. `delivered`
-   * is the outcome the press reached, not the agent's receipt.
-   */
-  state?: string;
-  kept_worktree?: string;
-  code?: string;
-  message?: string;
-}
-
-/** Issue #2399 — the daemon's answer to one batch: an outcome per card it named. */
-export interface CardBatchResult {
-  request_id: string;
-  entries: CardBatchOutcome[];
-}
-
-/**
- * How one card action is pressed: the `token` of the definition the user was
- * shown (required — the daemon refuses another), `confirm` only after the
- * user confirmed an action that asks for it, `text` only for `reply`, and the
- * press's `requestId` (minted when absent).
- */
-export interface CardActionOptions {
-  actionToken: string;
-  confirm?: boolean;
-  text?: string;
-  requestId?: string;
-}
-
-/** The card the user acted on. */
 /**
  * PRD #1790 review R5/R6 — the agent a Send saved task press is for: the deck
  * it is on, its per-daemon id, and the daemon process (`incarnation`) that
- * listed it, carried from the row or card the person pressed.
+ * listed it, carried from the row the person pressed.
  */
 export interface SavedTaskTarget {
   deckId: string;
   agentId: string;
   incarnation: string | undefined;
-}
-
-export interface AgentCardTarget {
-  deckId: string;
-  instanceId: string;
-  paneId: string;
-  agentId: string;
-}
-
-/**
- * The daemon's answer to a card action. A refusal is `outcome: "refused"`
- * with a stable `code` (`confirm_required`, `action_disabled`, `stale_entry`,
- * `unsupported`, …) and a sentence to show.
- */
-export interface CardActionResult {
-  request_id: string;
-  /** `unknown` (issue #2490): the desktop got no answer, or lost it after the request was sent, so the deck may still deliver it. */
-  outcome: "sent" | "closed" | "refused" | "unknown" | string;
-  message_id?: string;
-  kept_worktree?: string;
-  code?: string;
-  message?: string;
-  entry_revision?: number;
 }
 
 /**
@@ -1295,15 +893,6 @@ export type DeckView =
    */
   | {
     kind: "agent"; deckId: string; agentId: string; from: "overview"; incarnation?: string;
-    /**
-     * PR #2491 decision 2026-11-26 — the pane opens on its Card tab rather than
-     * on Terminal: set only where the user asked for the card itself (a card's
-     * `+N`). Every other way in opens on
-     * Terminal.
-     */
-    cardTab?: boolean;
-    /** …and the Card tab scrolled to this part of it, which takes the keyboard. */
-    cardSection?: CardTabSection;
   };
 
 /**
@@ -1345,10 +934,10 @@ export type AgentTab =
 /**
  * PRD #1541 — the daemon's agent-type identity (`DesktopAgent.agent_type`):
  * snake_case wire values, not names anybody reads. `none` covers an
- * unrecognised command and any type a newer daemon names that this app does
- * not know.
+ * unrecognised command and any type another daemon version names that this app
+ * does not know.
  */
-export type AgentTypeId = "claude_code" | "open_code" | "pi" | "codex" | "devin" | "antigravity" | "none";
+export type AgentTypeId = "claude_code" | "open_code" | "pi" | "codex" | "antigravity" | "none";
 
 
 
@@ -1579,8 +1168,8 @@ export interface AgentSession {
   /**
    * HONEST. PRD #1790 PR C — why this running agent will not come back after
    * a restart, as its daemon decided from how it was launched: the reason
-   * alone (today only "it was started outside the deck's launcher."). The
-   * tile shows it after `RESTORE_WARNING_LEAD`, the same sentence as the TUI
+   * alone ("it was started outside the deck's launcher.", or that the
+   * launcher could not be set up or was removed). The tile shows it after `RESTORE_WARNING_LEAD`, the same sentence as the TUI
    * card. Absent when the daemon did not say so. Never computed by this app.
    */
   restoreWarning?: string;
@@ -2116,80 +1705,37 @@ export interface DeckRuntimeState {
    */
   agentOpened?: (deckId: string, agentId: string, paneId: string, incarnation?: string) => Promise<void>;
   /**
-   * PRD #2374 — each deck's agent cards, by deck id, as its daemon last sent
-   * them. A deck whose daemon has no cards has no key here. Absent where the
-   * bridge offers no cards (a render-only test runtime).
+   * PRD #3014 — each Brief read so far, by its agent (`boundAgentKey`). An
+   * agent's is kept until it ends or its daemon restarts, also while its deck
+   * is not answering.
    */
-  agentCards?: Readonly<Record<string, AgentCardsSnapshot>>;
+  briefViews?: Readonly<Record<string, FleetDispatcher>>;
   /**
-   * PRD #2557 — each deck's fleet views, by deck id, exactly as its daemon
-   * listed them: read when Fleet opens and pushed on a fleet-view doorbell.
-   * Absent while the bridge offers none.
+   * PRD #3014 — read the Brief of agent `agentId` in pane `paneId` and keep it in {@link briefViews}. Sends nothing to the
+   * agent. Without a `deckId`, on the selected deck. `incarnation` is the daemon process that listed the agent: no other is
+   * asked. One read of an agent runs at a time; a call made meanwhile answers with the one read that follows it.
    */
-  fleetViews?: Readonly<Record<string, FleetViews>>;
-  /** PRD #2557 — re-read every fleet-view-capable deck's fleet views. Sends nothing to any agent. */
-  listFleetViews?: () => Promise<void>;
-  /**
-   * PRD #2557 — say whether Fleet is on screen. While it is not, the backend
-   * re-reads fleet views only on a fleet-view doorbell (not when an agent
-   * starts or ends, nor on its reconciliation tick). Asks no agent anything.
-   */
-  fleetViewOpen?: (open: boolean) => void;
-  /**
-   * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh view;
-   * `force` is the user's Refresh. `deckId` is needed only when more than one
-   * deck lists a dispatcher in that pane; without it the deck that lists it
-   * is asked.
-   */
-  requestFleetView?: (dispatcherPaneId: string, force: boolean, deckId?: string) => Promise<FleetViewRequestAnswer>;
-  /** PRD #2557 — send a pressed control's exact text to its dispatcher; `deckId` as for `requestFleetView`. */
+  getBrief?: (paneId: string, agentId: string, deckId?: string, incarnation?: string) => Promise<FleetDispatcher>;
+  /** PRD #3014 — ask that agent for a fresh page; `force` is the user's Refresh. `incarnation` as for {@link getBrief}. */
+  requestBrief?: (paneId: string, agentId: string, force: boolean, deckId?: string, incarnation?: string) => Promise<FleetViewRequestAnswer>;
+  /** PRD #2557 — send a pressed control's exact text to the agent that composed it. Without a `deckId`, on the selected deck. */
   sendFleetControl?: (request: FleetControlRequest, deckId?: string) => Promise<{ messageId: string }>;
-  /** Issue #2616 — send what the user typed in a dispatcher's "Message the dispatcher" field to that dispatcher; `deckId` as for `requestFleetView`. */
-  sendFleetViewMessage?: (request: FleetViewMessageRequest, deckId?: string) => Promise<{ messageId: string }>;
   /** Issue #2620 — cancel a press the deck has not typed yet, by the delivery id its listing shows, on deck `deckId`. Rejects with the deck's reason. */
   cancelTypedPress?: (deliveryId: string, deckId: string) => Promise<void>;
   /**
    * Issue #2620 (review D1) — Check again: ask deck `deckId` what it
-   * answered the press or message `requestId`, bound to the daemon process
+   * answered the press `requestId`, bound to the daemon process
    * it went to (`incarnation`, when known). A lookup only: nothing is sent,
    * whatever it answers. Rejects when the deck could not be asked, which
    * says nothing about the press.
    */
   typedPressStatus?: (requestId: string, deckId: string, incarnation?: string) => Promise<TypedPressStatus>;
   /**
-   * PRD #2557 — the Fleet presses the deck has not confirmed, held here
-   * rather than by the overview so that leaving the dashboard and coming back
-   * keeps an unconfirmed press and its disabled button (round 15 of the
-   * 2026-11-28 review). Reconciled with every listing. It also holds every
-   * dispatcher's message field (`messages`, PR #2622 review).
+   * PRD #2557 — the presses the deck has not confirmed, held here rather than
+   * by an agent's pane so that leaving it and coming back keeps an unconfirmed
+   * press and its disabled button. Reconciled with every Brief read.
    */
   fleetPresses?: FleetPressStore;
-  /**
-   * PRD #2374 — start consuming agent cards: the first call asks the backend
-   * for them, after which `agentCards` is pushed and read; later calls do
-   * nothing. Called by the surface that renders the cards when it mounts
-   * (`OverviewModeSwitch`). Absent where `agentCards` is.
-   */
-  consumeAgentCards?: () => void;
-  /** PRD #2374 — invoke one action of one card; the daemon resolves, refuses or performs it. */
-  invokeCardAction?: (target: AgentCardTarget, actionId: string, options: CardActionOptions) => Promise<CardActionResult>;
-  /** Issue #2399 — preview or execute one action on many cards of one deck; the daemon checks and performs each as a single press. */
-  invokeCardActionBatch?: (deckId: string, actionId: string, options: CardBatchOptions) => Promise<CardBatchResult>;
-  /**
-   * PRD #2374 decision 2026-11-24 — read one daemon's card actions for the
-   * editor. Rejects with the reason it could not. Bound to daemon process
-   * `instanceId` (PR #2491 audit, A1/A2): a process that replaced it, or no
-   * process named, is sent nothing and the read rejects.
-   */
-  readCardCatalog?: (deckId: string, instanceId: string | undefined) => Promise<EditableCardCatalog>;
-  /**
-   * PRD #2374 decision 2026-11-24 — change one daemon's card actions; answers
-   * them after the change, or rejects with the daemon's reason (nothing
-   * written). Bound to daemon process `instanceId`, the one whose list the
-   * edit was made from (PR #2491 audit, A1/A2): a process that replaced it,
-   * or no process named, is sent nothing and the edit rejects.
-   */
-  editCardCatalog?: (deckId: string, edit: CardCatalogEdit, instanceId: string | undefined) => Promise<EditableCardCatalog>;
   /**
    * PRD #1790 stage 2 — each deck's interrupted work (what a restart of its
    * daemon left behind), the dialog that lists it, and the calls that act on
@@ -2334,6 +1880,12 @@ export interface DeckRuntimeState {
    * the browser did not open. Optional: a runtime without it opens nothing.
    */
   openWebPage?: (url: string) => Promise<string | undefined>;
+  /**
+   * Issue #3015 — open a pull request, issue or commit page on github.com in
+   * the user's browser. Resolves the sentence to show when nothing opened.
+   * Optional: a runtime without it opens nothing.
+   */
+  openGithubPage?: (url: string) => Promise<string | undefined>;
   /** The desktop app's own settings, and where they live (PRD #803). */
   getSettings: () => Promise<import("./lib/bridge").DesktopSettingsSnapshotDto>;
   /**
@@ -2387,24 +1939,6 @@ export interface DeckRuntimeState {
    * no webview to scale.
    */
   setZoom: (level: number) => Promise<number>;
-  /**
-   * Issue #1198 — which of the app's experimental surfaces this window shows,
-   * read ONCE when the runtime starts (see {@link desktopFeaturesOf}).
-   *
-   * Optional, and `undefined` reads as every surface hidden: before the answer
-   * arrives, when the bridge has no such method, and when the call is refused.
-   * The flag defaults OFF, and an unanswered question must not show a surface.
-   */
-  desktopFeatures?: DesktopFeatures;
-}
-
-/**
- * The features a runtime carries, with a missing answer read as the shipped
- * default (issue #1198). Every gated call site reads through this, so it reads
- * `features.showFleetView` rather than guarding `undefined` itself.
- */
-export function desktopFeaturesOf(runtime: Pick<DeckRuntimeState, "desktopFeatures">): DesktopFeatures {
-  return runtime.desktopFeatures ?? DEFAULT_DESKTOP_FEATURES;
 }
 
 /**

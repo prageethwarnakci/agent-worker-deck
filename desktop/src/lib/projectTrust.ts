@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { plainPath } from "./displayText";
+import { startRefusalWords } from "./startRefusal";
+import { isWindowsPath, windowsCommandWord } from "./windowsCommand";
 
 /**
  * PRD #1885 — the desktop half of the trust prompt, `Review project commands`.
@@ -25,6 +28,8 @@ export const TRUST_TITLE = "Review project commands";
 export const NOT_APPROVED_BEFORE = "not approved before";
 /** What it says of one whose approved text changed. */
 export const CHANGED_SINCE_APPROVAL = "changed since you approved it";
+/** The state of a text whose approval expired (issue #3058). */
+export const APPROVAL_EXPIRED = "approval expired: no running team used it for 7 days";
 /** The sentence above the roles, the TUI prompt's. */
 export const TRUST_INTRO = "Starting it runs these commands and gives these prompts to its agents. Approve only what you trust.";
 /**
@@ -74,11 +79,6 @@ export const CANCEL = "Cancel";
  * (`REQUEST_KEYS_ARM`).
  */
 export const REQUEST_KEYS_ARM_MS = 400;
-
-/** What the app says once a request's text is approved, the TUI's status line. */
-export function requestApprovedNotice(orchestration: string, askedBy: string): string {
-  return `Approved orchestration '${orchestration}'. It starts when ${askedBy} tries again.`;
-}
 
 /** What the app says once a request is declined, the TUI's status line. */
 export function requestDeniedNotice(orchestration: string): string {
@@ -200,6 +200,8 @@ export interface ProjectTrustView {
   configDir?: string;
   orchestration: string;
   state: "approved" | "never_approved" | "changed";
+  /** `never_approved` because the approval of exactly this text expired (issue #3058). */
+  expired?: boolean;
   roles: ProjectTrustRole[];
   removedRoles: string[];
   /** What changed since the approval. Absent when there is none to compare with, or the deck is too old to send its text. */
@@ -241,8 +243,8 @@ function isTrustTextChanged(message: string): boolean {
 }
 
 /** The state line's words for `view`, the TUI prompt's. */
-export function trustStateWords(view: Pick<ProjectTrustView, "state">): string {
-  if (view.state === "never_approved") return NOT_APPROVED_BEFORE;
+export function trustStateWords(view: Pick<ProjectTrustView, "state" | "expired">): string {
+  if (view.state === "never_approved") return view.expired ? APPROVAL_EXPIRED : NOT_APPROVED_BEFORE;
   if (view.state === "changed") return CHANGED_SINCE_APPROVAL;
   return "approved";
 }
@@ -338,9 +340,17 @@ export function reviewToken(review: Pick<ShownReview, "id" | "view">): string {
 export function reviewDeckChangedNotice(review: Pick<ShownReview, "busy" | "deckName"> & { view: Pick<ProjectTrustView, "project" | "orchestration"> }): { message: string; detail?: string } {
   if (!review.busy) return { message: REVIEW_DECK_CHANGED };
   const deck = review.deckName === undefined ? "the daemon it was sent to" : `daemon ${review.deckName}`;
+  const { project, orchestration } = review.view;
+  const word = isWindowsPath(project) ? windowsCommandWord : (text: string) => text;
+  const folder = word(plainPath(project));
+  const name = word(orchestration);
   return {
     message: `The project commands review was closed because the selected daemon changed. Nothing was started, but the approval already sent may still be recorded on ${deck}`,
-    detail: `to undo it, on that daemon's host run the deck installed there with: trust revoke ${review.view.project} --orchestration ${review.view.orchestration}`,
+    // Without the name the command would revoke the project's other approvals
+    // too, so there is none; a changed text voids this approval alone.
+    detail: folder === undefined || name === undefined
+      ? "to undo it, change a command or prompt of that orchestration in the project's .dot-agent-deck.toml on that daemon's host, and the daemon asks again before it starts it. No command is shown, because the project's folder or the orchestration's name is not safe to paste into a Windows terminal"
+      : `to undo it, run dot-agent-deck trust revoke ${folder} --orchestration ${name} on that daemon's host`,
   };
 }
 
@@ -397,7 +407,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
     try {
       answer = await runtime.projectTrustState(target);
     } catch (cause) {
-      return { kind: "refused", reason: `Nothing was started: the orchestration's approval could not be checked (${messageOf(cause)}).` };
+      return { kind: "refused", reason: `Nothing was started: the orchestration's approval could not be checked (${startRefusalWords(messageOf(cause))}).` };
     }
     if (answer.kind === "unsupported") return { kind: "refused", reason: answer.reason };
     const { kind: _kind, ...view } = answer;
@@ -454,7 +464,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
           // Said below, with the deck's own refusal.
         }
       }
-      update({ ...asked, busy: false, error: message });
+      update({ ...asked, busy: false, error: startRefusalWords(message) });
     }
   }, [runtime, show]);
 

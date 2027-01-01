@@ -1,23 +1,28 @@
-//! PRD #2557: the daemon's side of the fleet view — the views dispatchers
-//! composed, the requests the deck sent them, and the controls pressed and
-//! messages written in a client's Fleet view, as that attach client reports
-//! them (provenance: [`message`]) — and the four attach requests
-//! and one hook message that reach it ([`list`], [`request`], [`control`],
-//! [`message`], [`store`]).
+//! PRD #2557: the daemon's side of the Brief tab (PRD #3014; the Fleet view
+//! before it, whose name the wire keeps) — the pages agents composed, the
+//! requests the deck sent them, and the controls pressed on them, as an
+//! attach client reports them (provenance: [`message`]) — and the attach
+//! requests and one hook message that reach it ([`request_brief`],
+//! [`brief`], [`control`], [`handle_send`], and for older desktops
+//! [`list`], [`request`] and [`message`]).
 //!
-//! **Cost.** Only [`request`], [`control`] and [`message`] send anything to
-//! an agent.
-//! Listing, storing a view, the watcher's [`tick`] and a dispatcher merely
-//! existing send nothing, and start no reference lookup beyond what a stored
-//! view names ([`WantedSource::FleetView`]).
+//! PRD #3014: any live agent may have a page. Only [`list`], [`request`] and
+//! [`message`], the verbs older desktops use, stay about dispatchers.
+//!
+//! **Cost.** Only [`request_brief`], [`request`], [`control`] and
+//! [`message`] send anything to an agent.
+//! Listing, reading, storing a view, the watcher's [`tick`] and an agent
+//! merely existing send nothing, and start no reference lookup beyond what a
+//! stored view names
+//! ([`crate::reference_check::ReferenceChecks::set_wanted`]).
 //!
 //! **In memory only**, like [`crate::dispatched_units::DispatchedUnits`]: a
 //! daemon restart forgets every view, request and delivery, and the next open
-//! of the fleet view asks again.
+//! of the page asks again.
 //!
 //! The catalog, the validator and what a view names live in
 //! [`crate::fleet_view`]; this module keeps what the daemon holds about each
-//! dispatcher and answers for it. Design record: `docs/develop/fleet-view.md`.
+//! agent's page and answers for it. Design record: `docs/develop/fleet-view.md`.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,7 +32,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agent_cards::CheckedReference;
 use crate::agent_pty::AgentPtyRegistry;
 use crate::authoring_seeds::AuthoringKind;
 use crate::event::BroadcastMsg;
@@ -37,7 +41,8 @@ pub use crate::fleet_view::ControlValue;
 use crate::fleet_view::{DeckRefKind, ValidatedView};
 use crate::github_refs::ReferenceKind;
 use crate::pull_request_info::MainCiResult;
-use crate::reference_check::{WantedRefs, WantedSource};
+pub use crate::reference_check::CheckResult;
+use crate::reference_check::{CheckedReference, ReferenceChecks, WantedRefs};
 
 /// How old a stored view may be before an ordinary open asks for a fresh
 /// one, by default. Issue #2953: opening the view is what asks for a fresh
@@ -77,101 +82,12 @@ pub const MESSAGE_MARKER: &str = "Message from the user in Fleet: ";
 /// control of a view can share it.
 pub use crate::fleet_view::MESSAGE_SOURCE_ID;
 
-/// Issue #2616: the line the deck appends, after one newline, to the text a
-/// press of a page's button delivers, so the dispatcher sends a newer view
-/// once it has acted and the desktop's pressed mark clears. [`ViewLine`]
-/// says which line a press or a message gets. The ledger keeps the user's
-/// text without it.
-///
-/// PRD #2737: the order comes first (a "Working on ..." line before the
-/// work), because an agent given the instruction without one did the work
-/// first; and it says that a sent section replaces the whole one, because an
-/// agent that rebuilt the section left the button out. One literal on one
-/// line: the desktop's `typedDelivery.test.ts` reads it from this file.
-pub const PRESS_VIEW_LINE: &str = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using agent-worker-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the section again with the result; only then may you change or remove the button.";
-
-/// [`PRESS_VIEW_LINE`] for a press of a button that is not part of a page, or
-/// of a page with no element a section update could replace: a section
-/// update can't change that button, so the whole view is sent again.
-/// One literal on one line, as that one is.
-pub const PRESS_WHOLE_VIEW_LINE: &str = "Before you do this, send the whole view again with a short line beside the button, such as Working on ..., using agent-worker-deck fleet send --file <path>. What you send replaces the whole view, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the whole view again with the result; only then may you change or remove the button.";
-
-/// Issue #2616, PRD #2737: the line the deck appends, after one newline, to
-/// the text a message to a dispatcher with a page delivers: answer it with a
-/// reply, and update what it changes. One literal on one line, as
-/// [`PRESS_VIEW_LINE`] is.
-pub const MESSAGE_VIEW_LINE: &str = "Answer with agent-worker-deck fleet send --reply <text>, and update the sections it changes with agent-worker-deck fleet send --sections <path>.";
-
-/// [`MESSAGE_VIEW_LINE`] for a dispatcher whose view has no page, or no page
-/// with an element a section update could replace, or that has no view yet.
-/// One literal on one line, as that one is.
-pub const MESSAGE_WHOLE_VIEW_LINE: &str = "Answer with agent-worker-deck fleet send --reply <text>, and if it changes the view, send the whole view again with agent-worker-deck fleet send --file <path>.";
-
-/// PRD #2737: the line a press or a message gets, which names only the
-/// command that works for what it concerns. Chosen once, when the deck
-/// accepts the press or message against the view it holds
-/// ([`validate_control`], [`validate_message`]), and used for the typed
-/// text, the receipt and the stored inbox body alike.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ViewLine {
-    /// A press of a button of a page with an element a section update
-    /// could replace.
-    PressPage,
-    /// A press of any other control, also one beside a page, or of a button
-    /// of a page with no such element.
-    PressWholeView,
-    /// A message to a dispatcher whose view has a page with such an element.
-    MessagePage,
-    /// A message to a dispatcher whose view has none, or with no view yet.
-    MessageWholeView,
-}
-
-impl ViewLine {
-    /// The line of a press of `component_id` in `view`: by what was pressed,
-    /// not by whether the view has a page. A page's button asks for its
-    /// section only when the page has one a section update could replace
-    /// ([`ValidatedView::page_section`]); otherwise the whole view is sent
-    /// again.
-    fn of_control(view: &ValidatedView, component_id: &str) -> Self {
-        if view.page_section.is_some() && view.html_pages.iter().any(|id| id == component_id) {
-            Self::PressPage
-        } else {
-            Self::PressWholeView
-        }
-    }
-
-    /// The line of a message to a dispatcher whose latest view is `view`:
-    /// by whether it has a page with an element a section update could
-    /// replace.
-    fn of_message(view: Option<&ValidatedView>) -> Self {
-        if view.is_some_and(|view| view.page_section.is_some() && !view.html_pages.is_empty()) {
-            Self::MessagePage
-        } else {
-            Self::MessageWholeView
-        }
-    }
-
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::PressPage => PRESS_VIEW_LINE,
-            Self::PressWholeView => PRESS_WHOLE_VIEW_LINE,
-            Self::MessagePage => MESSAGE_VIEW_LINE,
-            Self::MessageWholeView => MESSAGE_WHOLE_VIEW_LINE,
-        }
-    }
-
-    /// The body a press or message delivers: `shown` and this line.
-    pub fn under(self, shown: &str) -> String {
-        format!("{shown}\n{}", self.text())
-    }
-}
-
 /// The deliveries a dispatcher's row keeps, newest last.
 pub const MAX_DELIVERIES: usize = 16;
 
 /// How long a control's request id is remembered, so a retry answers as the
-/// first press and sends nothing again; the cards' window.
-pub const REQUEST_ID_MEMORY: Duration = crate::agent_cards::REQUEST_ID_MEMORY;
+/// first press and sends nothing again.
+pub const REQUEST_ID_MEMORY: Duration = Duration::from_secs(10 * 60);
 
 /// The most control request ids remembered at once. The desktop gives every
 /// press a new request id and never reuses one for another press, so a
@@ -180,13 +96,14 @@ pub const REQUEST_ID_MEMORY: Duration = crate::agent_cards::REQUEST_ID_MEMORY;
 const MAX_REMEMBERED_CONTROLS: usize = 1024;
 
 /// The longest control request id accepted, in bytes.
-pub const MAX_REQUEST_ID_BYTES: usize = crate::agent_cards::MAX_REQUEST_ID_BYTES;
+pub const MAX_REQUEST_ID_BYTES: usize = 128;
 
-/// The metadata key of a fleet-view doorbell naming the dispatcher's pane. A
-/// fleet-view doorbell is a card doorbell ([`crate::event::EventType::AgentCard`],
-/// forwarded only to subscribers that opted into card doorbells) carrying
-/// this key instead of a card key: a client that knows it re-reads
-/// `list-fleet-views`, and an older one re-reads its cards, which is harmless.
+/// The metadata key of a fleet-view doorbell naming the pane whose page changed (a
+/// dispatcher's or, since PRD #3014, any agent's; the key keeps its name for
+/// older desktops, which re-read their listing on it and find it unchanged). A
+/// fleet-view doorbell ([`crate::event::EventType::AgentCard`], forwarded only
+/// to subscribers that opted into it) carries this key; its reader re-reads
+/// `list-fleet-views`.
 pub const DOORBELL_DISPATCHER_METADATA_KEY: &str = "fleet_view_dispatcher";
 
 /// The metadata key saying what changed: [`CHANGE_VIEW`], [`CHANGE_REQUEST`]
@@ -202,19 +119,20 @@ pub const CHANGE_REQUEST: &str = "request";
 /// dispatcher went away.
 pub const CHANGE_STATE: &str = "state";
 
-/// What the deck asks a dispatcher, for catalog version `version`. Short on
+/// What the deck asks an agent, for catalog version `version`. Short on
 /// purpose: it names the two commands rather than carrying the catalog, so
-/// it works whatever the dispatcher's session still remembers (decision 6 of
-/// 2026-11-28). The catalog command names the version (issue #2616), and the
-/// one added sentence says why it must be that one; the repository's own
+/// it works whatever the agent's session still remembers, and for an agent
+/// that was never told about the Brief (decision 6 of 2026-11-28, PRD
+/// #3014). The catalog command names the version (issue #2616) and teaches
+/// the rest, including what to do after a press; the repository's own
 /// guidance is printed by that command, never carried here.
 ///
 /// PRD #2737: from catalog version 3 on, one more sentence makes a page the
-/// dispatcher designs in HTML the default, so it does not fall back to a
-/// table of components.
+/// agent designs in HTML the default, so it does not fall back to a table
+/// of components.
 ///
-/// Issue #2953: `seen` is the version the user has on screen, so the
-/// dispatcher can tell what they already read.
+/// Issue #2953: `seen` is the version the user has on screen, so the agent
+/// can tell what they already read.
 pub fn request_text(version: u32, seen: Option<Seen>) -> String {
     let bin = crate::platform::paths::binary_name();
     let catalog = crate::fleet_view::catalog_command(version);
@@ -224,27 +142,31 @@ pub fn request_text(version: u32, seen: Option<Seen>) -> String {
         ""
     };
     format!(
-        "The user opened the fleet view{}. Compose your fleet view of the work you are running \
-         and what needs the user: run \"{catalog}\" for the components if you do not \
-         have that version, then send it with \"{bin} fleet send --file <path>\".{page} The deck \
-         refuses a component that catalog version does not list. Act on nothing while \
-         composing.",
+        "The user opened your Brief{}. Your Brief is the page you compose for them about the work \
+         you are doing and what needs them: run \"{catalog}\" for the components and how to use \
+         them if you do not have that version, then send it with \"{bin} brief send --file \
+         <path>\".{page} The deck refuses a component that catalog version does not list. \
+         {ASK_IN_CONVERSATION} Act on nothing while composing.",
         Seen::shown(seen)
     )
 }
 
-/// PRD #2737: what the deck asks a dispatcher whose page has aged past
-/// [`max_age`] when the user opens the fleet view again: not a new page, but
+/// PRD #3014: the rule both requests end with. The Brief tab does not show an
+/// agent's questions or permission prompts; its terminal does.
+const ASK_IN_CONVERSATION: &str = "A question for the user, or anything that needs their approval, belongs in this conversation, because your terminal is where they answer it.";
+
+/// PRD #2737: what the deck asks an agent whose page has aged past
+/// [`max_age`] when the user opens its Brief again: not a new page, but
 /// the sections that changed. Short on purpose, as [`request_text`] is; a
 /// forced Refresh, and a page with no element a section update could
 /// replace, still get [`request_text`].
 ///
 /// `section` is the id of an element the deck can replace
-/// ([`ValidatedView::page_section`]): when nothing changed, the dispatcher
+/// ([`ValidatedView::page_section`]): when nothing changed, the agent
 /// sends that one as it is, so the request is answered with an update the
 /// deck accepts. It is named only when it is short and plain (at most
 /// [`MAX_NAMED_SECTION_CHARS`] of ASCII letters, digits, `-`, `_`, `.` and
-/// `:`), since it is the dispatcher's own text; otherwise the advice names no
+/// `:`), since it is the agent's own text; otherwise the advice names no
 /// id. `seen` is as in [`request_text`].
 pub fn catch_up_text(section: &str, seen: Option<Seen>) -> String {
     let bin = crate::platform::paths::binary_name();
@@ -258,12 +180,22 @@ pub fn catch_up_text(section: &str, seen: Option<Seen>) -> String {
         "one element with an id the page holds once".to_string()
     };
     format!(
-        "The user opened the fleet view again{}, and your page may be out of date. Catch it up: run \
-         \"{bin} fleet get\" to read the page the deck holds, then send only the sections \
-         that changed with \"{bin} fleet send --sections <path>\" (each element keeps its \
-         id). If nothing changed, send {unchanged} as it is. Act on nothing while catching up.",
+        "The user opened your Brief again{}, and your page may be out of date. Catch it up: run \
+         \"{bin} brief get\" to read the page the deck holds, then send only the sections \
+         that changed with \"{bin} brief send --sections <path>\" (each element keeps its \
+         id). If nothing changed, send {unchanged} as it is. {ASK_IN_CONVERSATION} Act on \
+         nothing while catching up.",
         Seen::shown(seen)
     )
+}
+
+/// `text`, a [`request_text`] or [`catch_up_text`], naming the commands as an
+/// older `dot-agent-deck` has them (`fleet …`). What `request-fleet-view` sends
+/// is spelled so: its desktop is from before PRD #3014, and so may be the
+/// command the agent runs, which has no `brief`.
+fn in_legacy_commands(text: &str) -> String {
+    let bin = crate::platform::paths::binary_name();
+    text.replace(&format!("\"{bin} brief "), &format!("\"{bin} fleet "))
 }
 
 /// Issue #2953: the version of its view a dispatcher is told the user is
@@ -278,8 +210,8 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// The clause a request carries after "opened the fleet view": nothing
-    /// for a dispatcher that has sent no view. A busy dispatcher may read it
+    /// The clause a request carries after "opened your Brief": nothing
+    /// for an agent that has sent no view. A busy agent may read it
     /// much later, so the time is given in full and the age is as of the
     /// request.
     fn shown(seen: Option<Seen>) -> String {
@@ -344,14 +276,16 @@ pub struct FleetViewList {
     pub unowned_agents: Vec<String>,
 }
 
-/// One dispatcher's row.
+/// One agent's row: a dispatcher's in [`FleetViewList::dispatchers`], and any
+/// agent's as the answer to `get-brief`, whose `dispatcher_pane_id` is then
+/// that agent's pane.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FleetDispatcher {
     pub dispatcher_pane_id: String,
     pub agent_id: String,
     /// The name the deck shows for it.
     pub name: String,
-    /// Its live status, in the cards' words (`thinking`, `idle`, …).
+    /// Its live status, in the wire's words (`thinking`, `idle`, …).
     pub status: String,
     /// The latest view it composed; `null` before its first.
     pub view: Option<FleetViewSnapshot>,
@@ -371,28 +305,7 @@ pub struct FleetDispatcher {
     /// The panes of its live dispatched units' agents.
     #[serde(default)]
     pub unit_panes: Vec<String>,
-    /// PRD #2737: what the dispatcher answered the user with
-    /// `fleet send --reply`, oldest first, at most [`MAX_REPLIES`]. Absent
-    /// when it has posted none: additive, so no `PROTOCOL_VERSION` bump.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub replies: Vec<FleetReply>,
 }
-
-/// PRD #2737: one reply a dispatcher posted with `fleet send --reply`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FleetReply {
-    /// Exactly the text the dispatcher sent.
-    pub text: String,
-    /// When the deck accepted it.
-    pub at: DateTime<Utc>,
-    /// The `request_id` of the press or message it answers, when the
-    /// dispatcher named one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<String>,
-}
-
-/// PRD #2737: the replies a dispatcher's row keeps, newest last.
-pub const MAX_REPLIES: usize = 20;
 
 /// PRD #2737: the most deck targets of a view's pages the deck checks, each
 /// listed in [`FleetDispatcher::checked_refs`] beside the components' facts.
@@ -453,6 +366,13 @@ pub struct FleetDelivery {
     /// ([`MESSAGE_SOURCE_ID`]), the revision shown when it was sent (0
     /// before the first view).
     pub revision: u64,
+    /// PRD #3038: the decision the press answers, as the app that made it
+    /// named it ([`FleetControlRequest::decision`]). A form's own text is in
+    /// no page the deck holds, so without this an app that did not make the
+    /// press could not hold the decision's other answers. A daemon or an app
+    /// that predates it sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
     /// Issue #2620: the route the press took and, on the typed or native
     /// route, its typed state (`state` keeps the inbox's word for it,
     /// [`crate::typed_delivery::legacy_state`]). All absent for a press made
@@ -465,7 +385,7 @@ pub struct FleetDelivery {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FleetCheckedRef {
-    /// A `pull_request` or `issue` DeckRef: the cards' checked reference,
+    /// A `pull_request` or `issue` DeckRef: its checked reference,
     /// with the component id as its `field`.
     Reference(CheckedReference),
     /// A `main-ci` DeckRef: the repository (once known) and its
@@ -510,8 +430,7 @@ pub struct FleetMessageRequest {
     /// `dispatcher_pane_id`, so a field drawn for a dispatcher that has since
     /// been replaced in the same pane never reaches its replacement.
     pub expected_agent_id: String,
-    /// What the user typed, sent after [`MESSAGE_MARKER`] exactly as it is,
-    /// followed by the line that fits the dispatcher's view ([`ViewLine`]).
+    /// What the user typed, sent after [`MESSAGE_MARKER`] exactly as it is.
     pub text: String,
     pub request_id: String,
 }
@@ -538,6 +457,18 @@ pub struct FleetControlRequest {
     /// ([`crate::fleet_view::ValidatedView::check_control`]).
     pub values: BTreeMap<String, ControlValue>,
     pub request_id: String,
+    /// PRD #3038: the decision this text answers, when it answers one: 1 to
+    /// [`crate::fleet_view::MAX_BUTTON_NAME_CHARS`] characters. Kept with the
+    /// press and listed again; it never reaches the agent.
+    pub decision: Option<String>,
+}
+
+/// Why `decision` cannot name what a press answers, or `None` when it can.
+pub(crate) fn decision_refusal(decision: Option<&str>) -> Option<String> {
+    let max = crate::fleet_view::MAX_BUTTON_NAME_CHARS;
+    decision
+        .filter(|name| name.is_empty() || name.chars().count() > max)
+        .map(|_| format!("a press's decision must be 1 to {max} characters; nothing was sent"))
 }
 
 // ---------------------------------------------------------------------------
@@ -569,7 +500,7 @@ impl StoredView {
     }
 }
 
-/// The `html` of every `HtmlPage` in `messages`.
+/// The `html` of every page in `messages`.
 fn page_htmls(messages: &Value) -> Vec<&str> {
     messages
         .as_array()
@@ -578,9 +509,17 @@ fn page_htmls(messages: &Value) -> Vec<&str> {
         .filter_map(|m| m.pointer("/updateComponents/components"))
         .filter_map(Value::as_array)
         .flatten()
-        .filter(|c| c.get("component").and_then(Value::as_str) == Some("HtmlPage"))
+        .filter(|c| is_page_component(c))
         .filter_map(|c| c.get("html").and_then(Value::as_str))
         .collect()
+}
+
+/// Whether `component` is a page the agent designs in HTML.
+fn is_page_component(component: &Value) -> bool {
+    component
+        .get("component")
+        .and_then(Value::as_str)
+        .is_some_and(crate::fleet_view::is_page)
 }
 
 /// The deck targets the pages of `messages` name, each once, at most
@@ -632,6 +571,7 @@ struct Delivery {
     sent_at: DateTime<Utc>,
     message_id: String,
     revision: u64,
+    decision: Option<String>,
     /// The last state read from the inbox, kept for a message the inbox no
     /// longer lists.
     last: (String, Option<String>),
@@ -653,9 +593,6 @@ struct Slot {
     /// any.
     catalog_version: u32,
     deliveries: VecDeque<Delivery>,
-    /// PRD #2737: the replies it posted, oldest first, at most
-    /// [`MAX_REPLIES`].
-    replies: VecDeque<FleetReply>,
 }
 
 impl Slot {
@@ -667,7 +604,6 @@ impl Slot {
             asked: None,
             catalog_version: crate::fleet_view::CATALOG_VERSION_FIRST,
             deliveries: VecDeque::new(),
-            replies: VecDeque::new(),
         }
     }
 
@@ -758,6 +694,7 @@ struct ControlKey {
     source_component_id: String,
     text: String,
     values: BTreeMap<String, ControlValue>,
+    decision: Option<String>,
 }
 
 struct Remembered {
@@ -818,16 +755,16 @@ impl Inner {
         self.controls.insert(request_id, remembered);
     }
 
-    /// Drop the slots of dispatchers `deck` does not show live.
+    /// Drop the slots of agents `deck` does not show live.
     fn prune(&mut self, deck: &Deck) {
         self.slots
-            .retain(|pane, slot| deck.is_live_dispatcher(pane, &slot.agent_id));
+            .retain(|pane, slot| deck.live(pane, &slot.agent_id).is_some());
         let slots = &self.slots;
         self.rung.retain(|pane, _| slots.contains_key(pane));
     }
 
     /// Keep `view` as the latest of `agent_id` in `pane_id`, when `deck`
-    /// shows that agent as the pane's live dispatcher; its revision, or
+    /// shows that agent live in the pane; its revision, or
     /// `None` when it is not (it was replaced or stopped).
     fn publish(
         &mut self,
@@ -836,9 +773,7 @@ impl Inner {
         agent_id: &str,
         view: ValidatedView,
     ) -> Option<u64> {
-        if !deck.is_live_dispatcher(pane_id, agent_id) {
-            return None;
-        }
+        deck.live(pane_id, agent_id)?;
         let slot = self.slot(pane_id, agent_id);
         slot.revision += 1;
         let revision = slot.revision;
@@ -860,6 +795,10 @@ impl Inner {
 #[derive(Default)]
 pub struct FleetViewStore {
     inner: Mutex<Inner>,
+    /// The checked answers for the references the views name.
+    references: ReferenceChecks,
+    /// The daemon's fan-out to attached clients, once [`Self::install`] ran.
+    broadcast: Mutex<Option<tokio::sync::broadcast::Sender<BroadcastMsg>>>,
     /// One turn at a time for what reads the deck, sends, and records what
     /// it sent: a request, a control, a store.
     serial: tokio::sync::Mutex<()>,
@@ -878,6 +817,10 @@ pub struct FleetViewStore {
     /// findings 1 and 2).
     #[cfg(test)]
     merges: std::sync::atomic::AtomicUsize,
+    /// TEST: the pane and agent of each row built, so a test can tell that
+    /// one agent's read builds one (PRD #3014, review F2).
+    #[cfg(test)]
+    row_builds: Mutex<Vec<(String, String)>>,
 }
 
 impl std::fmt::Debug for FleetViewStore {
@@ -887,6 +830,24 @@ impl std::fmt::Debug for FleetViewStore {
 }
 
 impl FleetViewStore {
+    /// Ring the doorbells on `broadcast`, the daemon's fan-out to attached
+    /// clients.
+    pub fn install(&self, broadcast: tokio::sync::broadcast::Sender<BroadcastMsg>) {
+        *self.broadcast.lock().unwrap_or_else(|e| e.into_inner()) = Some(broadcast);
+    }
+
+    fn sender(&self) -> Option<tokio::sync::broadcast::Sender<BroadcastMsg>> {
+        self.broadcast
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The deck's checked answers for the references the views name.
+    pub fn references(&self) -> &ReferenceChecks {
+        &self.references
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -907,6 +868,12 @@ impl FleetViewStore {
     #[cfg(test)]
     pub(crate) fn merges_for_test(&self) -> usize {
         self.merges.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// TEST: the rows built since this was last asked, by pane and agent.
+    #[cfg(test)]
+    pub(crate) fn take_row_builds_for_test(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.row_builds.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// TEST: hold the [`Self::serial`] turn, as a long Fleet operation would.
@@ -1067,9 +1034,19 @@ impl Deck {
     }
 
     fn is_live_dispatcher(&self, pane_id: &str, agent_id: &str) -> bool {
+        self.live(pane_id, agent_id).is_some_and(|a| a.dispatcher)
+    }
+
+    /// The agent running in `pane_id` now, whatever its role.
+    fn agent_in(&self, pane_id: &str) -> Option<&LiveAgent> {
+        self.agents.iter().find(|a| a.pane_id == pane_id)
+    }
+
+    /// Agent `agent_id`, when it is the one running in `pane_id` now.
+    fn live(&self, pane_id: &str, agent_id: &str) -> Option<&LiveAgent> {
         self.agents
             .iter()
-            .any(|a| a.dispatcher && a.pane_id == pane_id && a.agent_id == agent_id)
+            .find(|a| a.pane_id == pane_id && a.agent_id == agent_id)
     }
 }
 
@@ -1088,17 +1065,20 @@ async fn gather(registry: &Arc<AgentPtyRegistry>, state: &crate::state::SharedSt
     off_runtime(registry, move |registry| gather_blocking(registry, &state)).await
 }
 
-/// [`gather`], plus the states of the deliveries the store shows, read in
-/// the same trip off the runtime ([`delivery_states`] reads the inbox).
+/// [`gather`], plus the states of the deliveries the store shows (of `only`'s
+/// pane, or of every one), read in the same trip off the runtime
+/// ([`delivery_states`] reads the inbox).
 async fn gather_with_deliveries(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
+    only: Option<&str>,
 ) -> (Deck, HashMap<String, (String, Option<String>)>) {
     let state = Arc::clone(state);
+    let only = only.map(str::to_string);
     off_runtime(registry, move |registry| {
         (
             gather_blocking(registry, &state),
-            delivery_states(registry, registry.fleet_views()),
+            delivery_states(registry, registry.fleet_views(), only.as_deref()),
         )
     })
     .await
@@ -1153,9 +1133,7 @@ fn gather_blocking(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Share
                 record
                     .live
                     .as_ref()
-                    .map_or("unknown", |l| {
-                        crate::agent_cards::session_status_name(&l.status)
-                    })
+                    .map_or("unknown", |l| session_status_name(&l.status))
                     .to_string()
             };
             let orchestration_id = match &record.tab_membership {
@@ -1165,7 +1143,7 @@ fn gather_blocking(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Share
                 _ => None,
             };
             agents.push(LiveAgent {
-                name: crate::agent_cards::agent_name(&record, &pane_id),
+                name: agent_name(&record, &pane_id),
                 agent_id: record.id.clone(),
                 dispatcher: record.authoring_kind == Some(AuthoringKind::Dispatcher),
                 pane_id,
@@ -1194,7 +1172,7 @@ fn gather_blocking(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Share
 }
 
 /// The deck's facts for every deck-checked component of `view`, composed by
-/// a dispatcher working in `cwd`. Records in `wanted` what the reference
+/// an agent working in `cwd`. Records in `wanted` what the reference
 /// monitor must resolve or look up for them.
 fn checked_refs(
     view: &ValidatedView,
@@ -1213,14 +1191,9 @@ fn checked_refs(
                 } else {
                     ReferenceKind::Issue
                 };
-                let number = deck_ref.number.unwrap_or_default();
-                let claim = match &deck_ref.repo {
-                    Some(repo) => format!("{repo}#{number}"),
-                    None => format!("#{number}"),
-                };
                 FleetCheckedRef::Reference(crate::reference_check::check_reference(
                     &deck_ref.component_id,
-                    &claim,
+                    &deck_ref_claim(deck_ref),
                     kind,
                     cwd,
                     refs,
@@ -1228,14 +1201,7 @@ fn checked_refs(
                 ))
             }
             DeckRefKind::MainCi => {
-                let repo = match (&deck_ref.repo, cwd) {
-                    (Some(repo), _) => Some(repo.clone()),
-                    (None, Some(cwd)) => {
-                        wanted.cwds.insert(cwd.to_string());
-                        refs.origins.get(cwd).cloned().flatten()
-                    }
-                    (None, None) => None,
-                };
+                let repo = main_ci_repo(deck_ref.repo.as_deref(), cwd, refs, wanted);
                 let result = match &repo {
                     Some(repo) => crate::reference_check::check_main_ci(repo, refs, wanted),
                     // Its folder's origin is not probed yet.
@@ -1244,7 +1210,7 @@ fn checked_refs(
                     }
                     None => MainCiResult::Unavailable {
                         reason: crate::reference_check::REASON_UNRECOGNISED.to_string(),
-                        detail: Some("no GitHub origin for the dispatcher's folder".to_string()),
+                        detail: Some("no GitHub origin for the agent's folder".to_string()),
                     },
                 };
                 FleetCheckedRef::MainCi { repo, result }
@@ -1300,6 +1266,71 @@ fn checked_refs(
     out
 }
 
+/// What [`checked_refs`] records in `wanted` for a view, building none of its
+/// facts.
+fn want_refs(
+    view: &ValidatedView,
+    page_targets: &[(String, crate::fleet_page_html::PageTarget)],
+    cwd: Option<&str>,
+    refs: &crate::reference_check::ReferenceView,
+    wanted: &mut WantedRefs,
+) {
+    use crate::fleet_page_html::PageTarget;
+    use crate::reference_check::{want_main_ci, want_reference};
+    for deck_ref in &view.deck_refs {
+        let kind = match deck_ref.kind {
+            DeckRefKind::PullRequest => ReferenceKind::PullRequest,
+            DeckRefKind::Issue => ReferenceKind::Issue,
+            DeckRefKind::MainCi => {
+                if let Some(repo) = main_ci_repo(deck_ref.repo.as_deref(), cwd, refs, wanted) {
+                    want_main_ci(&repo, wanted);
+                }
+                continue;
+            }
+        };
+        want_reference(&deck_ref_claim(deck_ref), kind, cwd, refs, wanted);
+    }
+    for (key, target) in page_targets {
+        let (kind, number) = match target {
+            PageTarget::PullRequest(number) => (ReferenceKind::PullRequest, number),
+            PageTarget::Issue(number) => (ReferenceKind::Issue, number),
+            PageTarget::Agent(_) => continue,
+        };
+        // A component whose id is the same string keeps its own fact.
+        if !view.deck_refs.iter().any(|r| r.component_id == *key)
+            && !view.agent_refs.iter().any(|r| r.component_id == *key)
+        {
+            want_reference(&format!("#{number}"), kind, cwd, refs, wanted);
+        }
+    }
+}
+
+/// The reference a pull request's or issue's DeckRef names, as an agent would
+/// write it.
+fn deck_ref_claim(deck_ref: &crate::fleet_view::DeckRefSpec) -> String {
+    let number = deck_ref.number.unwrap_or_default();
+    match &deck_ref.repo {
+        Some(repo) => format!("{repo}#{number}"),
+        None => format!("#{number}"),
+    }
+}
+
+/// The repository a default-branch CI DeckRef is of: the one it names, else
+/// the origin of the agent's folder `cwd`, recorded in `wanted`, once known.
+fn main_ci_repo(
+    named: Option<&str>,
+    cwd: Option<&str>,
+    refs: &crate::reference_check::ReferenceView,
+    wanted: &mut WantedRefs,
+) -> Option<String> {
+    if let Some(repo) = named {
+        return Some(repo.to_string());
+    }
+    let cwd = cwd?;
+    wanted.cwds.insert(cwd.to_string());
+    refs.origins.get(cwd).cloned().flatten()
+}
+
 /// The live agent an AgentRef's `agent` names: by name, then pane id, then
 /// name in any case.
 fn find_agent<'a>(agents: &'a [LiveAgent], wanted: &str) -> Option<&'a LiveAgent> {
@@ -1329,46 +1360,129 @@ fn agent_fact(agent: &str, found: Option<&LiveAgent>) -> FleetCheckedRef {
     }
 }
 
-/// Drop the slots of dispatchers that are gone, compute every live
-/// dispatcher's row, and record what the stored views want looked up.
+/// Whether `name` is a status word this listing uses for an agent, "unknown"
+/// aside. A client shows any other word as unknown.
+pub fn is_status_name(name: &str) -> bool {
+    matches!(
+        name,
+        "waiting_for_input"
+            | "blocked"
+            | "error"
+            | "waiting"
+            | "working"
+            | "thinking"
+            | "compacting"
+            | "idle"
+            | "stopped"
+    )
+}
+
+fn session_status_name(status: &crate::state::SessionStatus) -> &'static str {
+    use crate::state::SessionStatus as S;
+    match status {
+        S::Thinking => "thinking",
+        S::Working => "working",
+        S::Compacting => "compacting",
+        S::WaitingForInput => "waiting_for_input",
+        S::Idle => "idle",
+        S::Error => "error",
+        S::Blocked => "blocked",
+        S::Waiting => "waiting",
+        S::Unknown => "unknown",
+    }
+}
+
+/// The name an agent's row shows: the record's display name, else its orchestration
+/// role, else its agent type's name, else its pane id.
+fn agent_name(record: &crate::agent_pty::AgentRecord, pane_id: &str) -> String {
+    if let Some(name) = record
+        .display_name
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+    {
+        return name.to_string();
+    }
+    if let Some(crate::agent_pty::TabMembership::Orchestration { role_name, .. }) =
+        &record.tab_membership
+        && !role_name.trim().is_empty()
+    {
+        return role_name.clone();
+    }
+    let agent_type = record
+        .live
+        .as_ref()
+        .and_then(|l| l.agent_type.clone())
+        .or_else(|| record.agent_type.clone());
+    if let Some(t) = agent_type.filter(|t| *t != crate::event::AgentType::None) {
+        return crate::hook_binary::agent_display_name(&t).to_string();
+    }
+    pane_id.to_string()
+}
+
+/// Drop the slots of agents that are gone, compute the row of every live
+/// dispatcher and of every other agent the store holds something for, and
+/// record what the stored views want looked up.
 ///
-/// The fleet view's wanted set ([`WantedSource::FleetView`]) is the union of
-/// what the **latest view of each live dispatcher** names: it is replaced
-/// every time the rows are computed — a listing, a store, the watcher's tick
-/// — so a dispatcher that goes away takes its references with it at the next
-/// of those, and a dispatcher with no view wants nothing.
-fn compute(
+/// The wanted set ([`crate::reference_check::ReferenceChecks::set_wanted`])
+/// is the union of what the **latest view of each live agent** names: it is
+/// replaced every time the rows are computed — a listing, a read, a store,
+/// the watcher's tick — so an agent that goes away takes its references with
+/// it at the next of those, and an agent with no view wants nothing.
+fn rows(
     registry: &Arc<AgentPtyRegistry>,
     deck: &Deck,
     inner: &mut Inner,
     states: &HashMap<String, (String, Option<String>)>,
-) -> FleetViewList {
+) -> Vec<FleetDispatcher> {
+    rows_of(registry, deck, inner, states, None)
+}
+
+/// [`rows`], or with `only` the row of that agent alone, whatever the store
+/// holds for it: of every other agent just the wanted references are read, so
+/// one agent's read does not copy the pages and facts of the rest.
+fn rows_of(
+    registry: &Arc<AgentPtyRegistry>,
+    deck: &Deck,
+    inner: &mut Inner,
+    states: &HashMap<String, (String, Option<String>)>,
+    only: Option<&LiveAgent>,
+) -> Vec<FleetDispatcher> {
     inner.prune(deck);
-    let refs = registry.agent_cards().references().view();
+    let refs = registry.fleet_views().references().view();
     let mut wanted = WantedRefs::default();
     let now = Instant::now();
     let timeout = answer_timeout();
-    let mut dispatchers = Vec::new();
-    for agent in deck.agents.iter().filter(|a| a.dispatcher) {
+    let mut rows = Vec::new();
+    for agent in &deck.agents {
         let slot = inner
             .slots
             .get_mut(&agent.pane_id)
             .filter(|s| s.agent_id == agent.agent_id);
-        let mut row = FleetDispatcher {
-            dispatcher_pane_id: agent.pane_id.clone(),
-            agent_id: agent.agent_id.clone(),
-            name: agent.name.clone(),
-            status: agent.status.clone(),
-            view: None,
-            checked_refs: BTreeMap::new(),
-            asked_at: None,
-            not_answering: false,
-            deliveries: Vec::new(),
-            unit_panes: unit_panes(deck, agent),
-            replies: Vec::new(),
-        };
+        match only {
+            Some(only) if only.agent_id != agent.agent_id || only.pane_id != agent.pane_id => {
+                if let Some(stored) = slot.as_ref().and_then(|s| s.view.as_ref()) {
+                    want_refs(
+                        &stored.view,
+                        &stored.page_targets,
+                        agent.cwd.as_deref(),
+                        &refs,
+                        &mut wanted,
+                    );
+                }
+                continue;
+            }
+            None if slot.is_none() && !agent.dispatcher => continue,
+            _ => {}
+        }
+        #[cfg(test)]
+        registry
+            .fleet_views()
+            .row_builds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((agent.pane_id.clone(), agent.agent_id.clone()));
+        let mut row = bare_row(deck, agent);
         if let Some(slot) = slot {
-            row.replies = slot.replies.iter().cloned().collect();
             if let Some(stored) = &slot.view {
                 row.view = Some(stored.snapshot());
                 row.checked_refs = checked_refs(
@@ -1430,16 +1544,44 @@ fn compute(
                     detail: d.last.1.clone(),
                     message_id: d.message_id.clone(),
                     revision: d.revision,
+                    decision: d.decision.clone(),
                     typed: d.typed.clone(),
                 })
                 .collect();
         }
-        dispatchers.push(row);
+        rows.push(row);
     }
-    registry
-        .agent_cards()
-        .references()
-        .set_wanted(WantedSource::FleetView, wanted);
+    registry.fleet_views().references().set_wanted(wanted);
+    rows
+}
+
+/// `agent`'s row before anything the store holds about it.
+fn bare_row(deck: &Deck, agent: &LiveAgent) -> FleetDispatcher {
+    FleetDispatcher {
+        dispatcher_pane_id: agent.pane_id.clone(),
+        agent_id: agent.agent_id.clone(),
+        name: agent.name.clone(),
+        status: agent.status.clone(),
+        view: None,
+        checked_refs: BTreeMap::new(),
+        asked_at: None,
+        not_answering: false,
+        deliveries: Vec::new(),
+        unit_panes: if agent.dispatcher {
+            unit_panes(deck, agent)
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// The answer to `list-fleet-views` from `rows`: the dispatchers' alone, as
+/// an older desktop expects, and the agents no dispatcher owns.
+fn listing(deck: &Deck, rows: Vec<FleetDispatcher>) -> FleetViewList {
+    let dispatchers = rows
+        .into_iter()
+        .filter(|row| deck.is_live_dispatcher(&row.dispatcher_pane_id, &row.agent_id))
+        .collect();
     let unowned_agents = deck
         .agents
         .iter()
@@ -1491,26 +1633,28 @@ fn follow_to_inbox(
         .unwrap_or_else(|| ("queued".to_string(), None));
 }
 
-/// The inbox states of every delivery the store tracks, by message id.
+/// The inbox states of every delivery the store tracks (for `only`'s pane, or
+/// for every one), by message id.
 fn delivery_states(
     registry: &Arc<AgentPtyRegistry>,
     store: &FleetViewStore,
+    only: Option<&str>,
 ) -> HashMap<String, (String, Option<String>)> {
     let wanted: HashSet<(String, String)> = store
         .lock()
         .slots
         .iter()
-        .filter(|(_, s)| !s.deliveries.is_empty())
+        .filter(|(pane, s)| !s.deliveries.is_empty() && only.is_none_or(|p| p == pane.as_str()))
         .map(|(pane, s)| (pane.clone(), s.agent_id.clone()))
         .collect();
     if wanted.is_empty() {
         return HashMap::new();
     }
-    crate::agent_cards::inbox_delivery_states(registry, &wanted)
+    crate::deck_message::inbox_delivery_states(registry, &wanted)
 }
 
 fn ring(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: Option<&str>, change: &str) {
-    let Some(tx) = registry.agent_cards().sender() else {
+    let Some(tx) = registry.fleet_views().sender() else {
         return;
     };
     // Errs only when nobody is subscribed, which is not a failure.
@@ -1573,16 +1717,67 @@ pub async fn list(
     let store = registry.fleet_views();
     store
         .turn(
-            gather_with_deliveries(registry, state),
-            |(deck, states), inner| compute(registry, &deck, inner, &states),
+            gather_with_deliveries(registry, state, None),
+            |(deck, states), inner| {
+                let rows = rows(registry, &deck, inner, &states);
+                listing(&deck, rows)
+            },
         )
         .await
 }
 
-/// The watcher's turn, every [`crate::agent_cards::WATCH_INTERVAL`]: while
-/// any dispatcher has a slot, recompute the rows and ring a doorbell for each
-/// row that changed since the last turn — a dispatcher that went unanswered,
-/// a delivery that changed state, a reference answered, a dispatcher gone.
+/// `get-brief` (PRD #3014): the row of agent `agent_id` in `pane_id`, its
+/// `view` `None` while it has sent none. Sends nothing to any agent. Refused
+/// when that agent does not run in the pane now, or when the deck could not
+/// be read within [`TURN_DEADLINE`].
+pub async fn brief(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    agent_id: &str,
+) -> Result<FleetDispatcher, String> {
+    registry
+        .fleet_views()
+        .turn(
+            gather_with_deliveries(registry, state, Some(pane_id)),
+            |(deck, states), inner| {
+                let agent = deck.live(pane_id, agent_id)?;
+                rows_of(registry, &deck, inner, &states, Some(agent)).pop()
+            },
+        )
+        .await
+        .map_err(DeckReadStalled::refusal)?
+        .ok_or_else(|| not_running(pane_id, agent_id))
+}
+
+/// How often the daemon looks for changes to the rows.
+pub const WATCH_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Whether `msg` is a fleet-view doorbell: forwarded only to a subscriber
+/// that opted into them.
+pub fn is_doorbell(msg: &BroadcastMsg) -> bool {
+    matches!(msg, BroadcastMsg::Event(e) if e.event_type == crate::event::EventType::AgentCard)
+}
+
+/// The daemon's watcher: [`tick`], every [`WATCH_INTERVAL`].
+pub fn spawn_watcher(
+    registry: Arc<AgentPtyRegistry>,
+    state: crate::state::SharedState,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(WATCH_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            tick(&registry, &state).await;
+        }
+    })
+}
+
+/// The watcher's turn, every [`WATCH_INTERVAL`]: while any agent has a
+/// slot, recompute the rows and ring a doorbell for each
+/// row that changed since the last turn — an agent that went unanswered,
+/// a delivery that changed state, a reference answered, an agent gone.
 /// Sends nothing to any agent.
 pub async fn tick(registry: &Arc<AgentPtyRegistry>, state: &crate::state::SharedState) {
     let store = registry.fleet_views();
@@ -1592,15 +1787,15 @@ pub async fn tick(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Shared
     // A tick whose read stalled is skipped; the next one reads again.
     let Ok(changed) = store
         .turn(
-            gather_with_deliveries(registry, state),
+            gather_with_deliveries(registry, state, None),
             |(deck, states), inner| {
                 let mut changed = Vec::new();
                 let before: HashSet<String> = inner.slots.keys().cloned().collect();
-                let list = compute(registry, &deck, inner, &states);
+                let rows = rows(registry, &deck, inner, &states);
                 for gone in before.iter().filter(|p| !inner.slots.contains_key(*p)) {
                     changed.push((gone.clone(), None));
                 }
-                for row in &list.dispatchers {
+                for row in &rows {
                     if !inner.slots.contains_key(&row.dispatcher_pane_id) {
                         continue;
                     }
@@ -1628,8 +1823,42 @@ fn row_hash(row: &FleetDispatcher) -> u64 {
     h.finish()
 }
 
-/// `request-fleet-view`: ask the dispatcher in `pane_id` for a view, only if
-/// `force`, or it has none, or its view is older than [`max_age`] — and in
+/// `request-fleet-view`, the verb of desktops from before PRD #3014: [`ask`]
+/// the dispatcher in `pane_id`, whichever agent that is now.
+pub async fn request(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    force: bool,
+    catalog_version: Option<u32>,
+) -> Result<FleetViewRequestResult, String> {
+    ask(registry, state, pane_id, None, force, catalog_version).await
+}
+
+/// `request-brief` (PRD #3014): [`ask`] agent `agent_id` in `pane_id`,
+/// whatever its role. Refused, and nobody asked, when another agent runs in
+/// the pane now.
+pub async fn request_brief(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    agent_id: &str,
+    force: bool,
+    catalog_version: Option<u32>,
+) -> Result<FleetViewRequestResult, String> {
+    ask(
+        registry,
+        state,
+        pane_id,
+        Some(agent_id),
+        force,
+        catalog_version,
+    )
+    .await
+}
+
+/// Ask agent `expected` in `pane_id` for a view (none named: the dispatcher
+/// there), only if `force`, or it has none, or its view is older than [`max_age`] — and in
 /// every case only when no request younger than [`answer_timeout`] is still
 /// unanswered. Without `force`, a request of any age that can still reach it
 /// dedupes too ([`can_still_arrive`]). With [`control`] and [`message`], the
@@ -1640,10 +1869,11 @@ fn row_hash(row: &FleetDispatcher) -> u64 {
 /// build's latest: the latest). While a request is pending, a call naming a
 /// lower version lowers what the dispatcher's next view is validated
 /// against, and sends nothing more ([`Slot::negotiate`]).
-pub async fn request(
+async fn ask(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     pane_id: &str,
+    expected: Option<&str>,
     force: bool,
     catalog_version: Option<u32>,
 ) -> Result<FleetViewRequestResult, String> {
@@ -1660,10 +1890,15 @@ pub async fn request(
     let deck = bounded_gather(deadline, gather(registry, state))
         .await
         .map_err(DeckReadStalled::refusal)?;
-    let Some(dispatcher) = deck.dispatcher(pane_id) else {
-        return Err(not_a_dispatcher(pane_id));
+    let asked = match expected {
+        Some(agent_id) => deck
+            .live(pane_id, agent_id)
+            .ok_or_else(|| not_running(pane_id, agent_id))?,
+        None => deck
+            .dispatcher(pane_id)
+            .ok_or_else(|| not_a_dispatcher(pane_id))?,
     };
-    let agent_id = dispatcher.agent_id.clone();
+    let agent_id = asked.agent_id.clone();
     let now = Instant::now();
     // Refresh past the timeout asks again whatever the first request's state:
     // it is the user's way out when that one never reaches the agent. Read
@@ -1677,7 +1912,7 @@ pub async fn request(
         .map(|a| a.message_id.clone());
     let still_arriving =
         asked_message.is_some_and(|id| request_can_still_arrive(registry, pane_id, &agent_id, &id));
-    let (version, catch_up, seen) = {
+    let (version, aged, seen) = {
         let mut inner = store.lock();
         let slot = inner.slot(pane_id, &agent_id);
         // A pending request is lowered whether or not this call sends
@@ -1710,35 +1945,36 @@ pub async fn request(
         } else {
             requested
         };
-        // PRD #2737: an aged page on an ordinary open is caught up section
-        // by section; Refresh, a view with no page, a page with no element a
-        // section update could replace, or an app that cannot draw a page
-        // gets the whole compose request.
-        let catch_up = slot
+        let aged = slot
             .view
             .as_ref()
-            .filter(|v| {
-                !force
-                    && version >= crate::fleet_view::CATALOG_VERSION_HTML
-                    && !v.view.html_pages.is_empty()
-            })
-            .and_then(|v| v.view.page_section.clone());
+            .filter(|_| !force)
+            .map(|v| Arc::clone(&v.view));
         let seen = slot.view.as_ref().map(|v| Seen {
             revision: v.revision,
             at: v.accepted_at,
             age: now.saturating_duration_since(v.accepted),
         });
-        (version, catch_up, seen)
+        (version, aged, seen)
     };
-    let message_id = crate::agent_cards::post_card_message(
+    // PRD #2737: an aged page on an ordinary open is caught up section by
+    // section; Refresh, and a view no section update could bring up to date
+    // at this version, gets the whole compose request.
+    let catch_up = aged.and_then(|view| catch_up_section(&view, version));
+    let text = match catch_up {
+        Some(section) => catch_up_text(&section, seen),
+        None => request_text(version, seen),
+    };
+    let message_id = crate::deck_message::post_message(
         registry,
         pane_id,
         &agent_id,
         REQUEST_POST_REASON,
-        "fleet view request".to_string(),
-        match catch_up {
-            Some(section) => catch_up_text(&section, seen),
-            None => request_text(version, seen),
+        "brief request".to_string(),
+        // Only `request-fleet-view` names no agent.
+        match expected {
+            Some(_) => text,
+            None => in_legacy_commands(&text),
         },
     )?;
     let asked = Asked {
@@ -1760,10 +1996,34 @@ pub async fn request(
     })
 }
 
+/// The section an update of `view` at catalog version `version` could name as
+/// its example. `None` when the deck could not take one: the view has no page,
+/// or none with an element to replace, or (PRD #3038) the page itself is not
+/// valid at that version, which every update is checked against whole. So an
+/// app that cannot draw a `ScriptPage`, and one for which an `HtmlPage` may no
+/// longer hold scripts, get a new page rather than sections the deck refuses.
+fn catch_up_section(view: &ValidatedView, version: u32) -> Option<String> {
+    if version < crate::fleet_view::CATALOG_VERSION_HTML || view.html_pages.is_empty() {
+        return None;
+    }
+    let section = view.page_section.clone()?;
+    let holds = view.catalog_version == version
+        || serde_json::to_vec(&view.messages)
+            .is_ok_and(|bytes| crate::fleet_view::validate_view_at(&bytes, version).is_ok());
+    holds.then_some(section)
+}
+
+/// The refusal of a verb that reaches dispatchers only.
 fn not_a_dispatcher(pane_id: &str) -> String {
+    format!("pane {pane_id} holds no running dispatcher; nothing was sent")
+}
+
+/// The refusal of a request or a read naming an agent that does not run in
+/// the pane now (PRD #3014), so a late open never reaches its successor.
+fn not_running(pane_id: &str, agent_id: &str) -> String {
     format!(
-        "pane {pane_id} holds no running dispatcher; only dispatchers compose a fleet view, \
-         and nothing was sent"
+        "agent {agent_id} is no longer running in pane {pane_id}: it ended or was replaced; \
+         nothing was sent"
     )
 }
 
@@ -1788,14 +2048,12 @@ fn sendable(text: &str) -> bool {
         && crate::fleet_view::first_forbidden_char(text).is_none()
 }
 
-/// `fleet-control`: send exactly `text` to the dispatcher's inbox, bound to
-/// its live agent, as the press of control `source_component_id` in the view
+/// `fleet-control`: send exactly `text`, and nothing else, to the inbox of
+/// the agent whose page it is, bound to that live agent, as the press of control `source_component_id` in the view
 /// `view_id` (revision `revision`). The text must be what that control shows:
 /// a PromptButton's text filled with `values`, each checked against the
 /// input bound to its path, or what the user typed in a TextField
-/// ([`crate::fleet_view::ValidatedView::check_control`]). The delivered body
-/// ends with the line for what was pressed ([`ViewLine`]); the ledger keeps `text` alone. A repeat
-/// of `request_id` answers the first press's message id and sends nothing
+/// ([`crate::fleet_view::ValidatedView::check_control`]). A repeat of `request_id` answers the first press's message id and sends nothing
 /// again.
 pub async fn control(
     registry: &Arc<AgentPtyRegistry>,
@@ -1826,6 +2084,7 @@ pub async fn control(
         source_component_id: request.source_component_id.clone(),
         text: request.text.clone(),
         values: request.values.clone(),
+        decision: request.decision.clone(),
     };
     {
         let mut inner = store.lock();
@@ -1843,17 +2102,17 @@ pub async fn control(
             };
         }
     }
-    let (agent_id, line) = validate_control(registry, state, deadline, &request, false)
+    let agent_id = validate_control(registry, state, deadline, &request, false)
         .await
         .map_err(|(_, why)| why)?;
     let pane_id = request.dispatcher_pane_id.as_str();
-    let message_id = crate::agent_cards::post_card_message(
+    let message_id = crate::deck_message::post_message(
         registry,
         pane_id,
         &agent_id,
         CONTROL_POST_REASON,
-        format!("fleet control: {}", request.source_component_id),
-        line.under(&request.text),
+        format!("brief control: {}", request.source_component_id),
+        request.text.clone(),
     )?;
     {
         let mut inner = store.lock();
@@ -1865,6 +2124,7 @@ pub async fn control(
             sent_at: Utc::now(),
             message_id: message_id.clone(),
             revision: request.revision,
+            decision: request.decision.clone(),
             last: ("queued".to_string(), None),
             typed: crate::typed_delivery::TypedLedger::default(),
         });
@@ -1886,9 +2146,8 @@ pub async fn control(
 
 /// Issue #2620: the checks a control press passes before anything is sent,
 /// shared by `fleet-control` and the typed press: its text, the view it
-/// names, the pane's live dispatcher, and the control and values against
-/// that view. The dispatcher's agent id and the line the press gets
-/// ([`ViewLine`]), or the typed refusal code and the sentence
+/// names, the pane's live agent, and the control and values against that
+/// view. That agent's id, or the typed refusal code and the sentence
 /// `fleet-control` answers. The caller holds the store's turn.
 /// With `typed`, also what only a typed press refuses
 /// ([`crate::fleet_view::ValidatedView::typed_control_refusal`]).
@@ -1898,12 +2157,15 @@ pub(crate) async fn validate_control(
     deadline: tokio::time::Instant,
     request: &FleetControlRequest,
     typed: bool,
-) -> Result<(String, ViewLine), (&'static str, String)> {
+) -> Result<String, (&'static str, String)> {
     use crate::typed_delivery::{
-        CODE_CONTROL_INVALID, CODE_NOT_DISPATCHER, CODE_REQUEST_INVALID, CODE_STALE_VIEW,
+        CODE_AGENT_GONE, CODE_CONTROL_INVALID, CODE_REQUEST_INVALID, CODE_STALE_VIEW,
         CODE_TEXT_INVALID,
     };
     let store = registry.fleet_views();
+    if let Some(why) = decision_refusal(request.decision.as_deref()) {
+        return Err((CODE_REQUEST_INVALID, why));
+    }
     if !sendable(&request.text) {
         let why = crate::fleet_view::first_forbidden_char(&request.text)
             .map(|c| format!(" (it has U+{:04X})", c as u32))
@@ -1919,7 +2181,7 @@ pub(crate) async fn validate_control(
     let Some(view_id) = request.view_id.as_deref().filter(|v| !v.is_empty()) else {
         return Err((
             CODE_REQUEST_INVALID,
-            "a control must name the view it was pressed in (view_id, from list-fleet-views); nothing was sent"
+            "a control must name the view it was pressed in (view_id); nothing was sent"
                 .to_string(),
         ));
     };
@@ -1927,10 +2189,13 @@ pub(crate) async fn validate_control(
         .await
         .map_err(|stalled| (CODE_DECK_BUSY, stalled.refusal()))?;
     let pane_id = request.dispatcher_pane_id.as_str();
-    let Some(dispatcher) = deck.dispatcher(pane_id) else {
-        return Err((CODE_NOT_DISPATCHER, not_a_dispatcher(pane_id)));
+    let Some(agent) = deck.agent_in(pane_id) else {
+        return Err((
+            CODE_AGENT_GONE,
+            format!("no agent runs in pane {pane_id} now; nothing was sent"),
+        ));
     };
-    let agent_id = dispatcher.agent_id.clone();
+    let agent_id = agent.agent_id.clone();
     // Read what the check needs, then check outside the store's lock.
     let (stored_view_id, stored_revision, view) = {
         let inner = store.lock();
@@ -1942,7 +2207,7 @@ pub(crate) async fn validate_control(
         else {
             return Err((
                 CODE_STALE_VIEW,
-                format!("the dispatcher in pane {pane_id} has no fleet view; nothing was sent"),
+                format!("the agent in pane {pane_id} has no page; nothing was sent"),
             ));
         };
         (
@@ -1955,7 +2220,7 @@ pub(crate) async fn validate_control(
         return Err((
             CODE_STALE_VIEW,
             format!(
-                "the view this control was pressed in (revision {}) is no longer shown: the dispatcher in pane {pane_id} composed another view or was restarted (it is at revision {stored_revision}); nothing was sent",
+                "the view this control was pressed in (revision {}) is no longer shown: the agent in pane {pane_id} composed another view or was restarted (it is at revision {stored_revision}); nothing was sent",
                 request.revision
             ),
         ));
@@ -1967,22 +2232,20 @@ pub(crate) async fn validate_control(
     {
         return Err((CODE_TEXT_INVALID, format!("{why}; nothing was sent")));
     }
-    let line = ViewLine::of_control(&view, &request.source_component_id);
-    Ok((agent_id, line))
+    Ok(agent_id)
 }
 
 /// Issue #2620: the checks a message passes before anything is sent, shared
 /// by `send-fleet-view-message` and the typed press: its text, the pane's
 /// live dispatcher, and that it is still the one the message was written
-/// for. The dispatcher's agent id and the line the message gets
-/// ([`ViewLine`]), or the typed refusal code and the sentence the inbox verb
-/// answers. The caller holds the store's turn.
+/// for. The dispatcher's agent id, or the typed refusal code and the
+/// sentence the inbox verb answers. The caller holds the store's turn.
 pub(crate) async fn validate_message(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     deadline: tokio::time::Instant,
     request: &FleetMessageRequest,
-) -> Result<(String, ViewLine), (&'static str, String)> {
+) -> Result<String, (&'static str, String)> {
     use crate::typed_delivery::{CODE_NOT_DISPATCHER, CODE_REPLACED, CODE_TEXT_INVALID};
     if let Some(refusal) = message_refusal(&request.text) {
         return Err((CODE_TEXT_INVALID, refusal));
@@ -1997,17 +2260,7 @@ pub(crate) async fn validate_message(
     if dispatcher.agent_id != request.expected_agent_id {
         return Err((CODE_REPLACED, replaced_dispatcher(pane_id)));
     }
-    let agent_id = dispatcher.agent_id.clone();
-    let line = {
-        let inner = registry.fleet_views().lock();
-        let view = inner
-            .slots
-            .get(pane_id)
-            .filter(|s| s.agent_id == agent_id)
-            .and_then(|s| s.view.as_ref());
-        ViewLine::of_message(view.map(|stored| &*stored.view))
-    };
-    Ok((agent_id, line))
+    Ok(dispatcher.agent_id.clone())
 }
 
 /// Issue #2620: the store's turn, for a typed press that checks and records
@@ -2038,6 +2291,7 @@ pub(crate) fn record_typed(
     source_component_id: &str,
     text: &str,
     revision: Option<u64>,
+    decision: Option<&str>,
     message_id: &str,
     typed: crate::typed_delivery::TypedLedger,
 ) {
@@ -2065,6 +2319,7 @@ pub(crate) fn record_typed(
                 sent_at: Utc::now(),
                 message_id: message_id.to_string(),
                 revision,
+                decision: decision.map(str::to_string),
                 last: (last_state.to_string(), None),
                 typed,
             });
@@ -2083,9 +2338,8 @@ pub(crate) fn record_typed(
 /// record moved.
 ///
 /// Second review, reviewer B1: only the slot `agent_id` itself holds is
-/// looked in. A pane the store holds no slot for (an agent card's press to a
-/// worker, which is no dispatcher) gets none, and a slot a newer dispatcher
-/// generation holds in the pane is left as it is.
+/// looked in. A pane the store holds no slot for gets none, and a slot a
+/// newer generation holds in the pane is left as it is.
 pub(crate) fn move_typed_to_inbox(
     registry: &Arc<AgentPtyRegistry>,
     pane_id: &str,
@@ -2136,7 +2390,7 @@ pub(crate) enum ViewCheck {
 /// is still the view `agent_id` last stored in `pane_id`, in the store's
 /// turn, the one a publication ([`store`]) takes too, so no view is stored
 /// between the comparison and the end of `step`. With no `view_id` (a
-/// message, a card press: not bound to a view) `step` runs at once.
+/// message: not bound to a view) `step` runs at once.
 pub(crate) async fn with_view_current<R>(
     registry: &Arc<AgentPtyRegistry>,
     pane_id: &str,
@@ -2260,9 +2514,9 @@ fn message_refusal(text: &str) -> Option<String> {
 /// says the user wrote in the "Message the dispatcher" field under the fleet
 /// view of the dispatcher in
 /// `request.dispatcher_pane_id` to that dispatcher's inbox only, bound to its
-/// live agent, as [`MESSAGE_MARKER`] followed by the text exactly as typed
-/// and the line that fits its view ([`ViewLine`]). It is tracked in the dispatcher's delivery
-/// ledger under [`MESSAGE_SOURCE_ID`] with the user's text alone, as a
+/// live agent, as [`MESSAGE_MARKER`] followed by the text exactly as typed.
+/// Only a desktop from before PRD #3014 sends it: the Brief tab has no such
+/// field. It is tracked in the dispatcher's delivery ledger under [`MESSAGE_SOURCE_ID`] with the user's text alone, as a
 /// control press is, and a repeat of `request_id` answers the first send's
 /// message id and sends nothing again. The dispatcher need not have a view
 /// yet, and the catalog version it is asked for is left as it was.
@@ -2301,6 +2555,7 @@ pub async fn message(
         source_component_id: MESSAGE_SOURCE_ID.to_string(),
         text: request.text.clone(),
         values: BTreeMap::new(),
+        decision: None,
     };
     {
         let mut inner = store.lock();
@@ -2318,17 +2573,17 @@ pub async fn message(
             };
         }
     }
-    let (agent_id, line) = validate_message(registry, state, deadline, &request)
+    let agent_id = validate_message(registry, state, deadline, &request)
         .await
         .map_err(|(_, why)| why)?;
     let pane_id = request.dispatcher_pane_id.as_str();
-    let message_id = crate::agent_cards::post_card_message(
+    let message_id = crate::deck_message::post_message(
         registry,
         pane_id,
         &agent_id,
         MESSAGE_POST_REASON,
         "fleet view message".to_string(),
-        line.under(&format!("{MESSAGE_MARKER}{}", request.text)),
+        format!("{MESSAGE_MARKER}{}", request.text),
     )?;
     {
         let mut inner = store.lock();
@@ -2341,6 +2596,7 @@ pub async fn message(
             sent_at: Utc::now(),
             message_id: message_id.clone(),
             revision,
+            decision: None,
             last: ("queued".to_string(), None),
             typed: crate::typed_delivery::TypedLedger::default(),
         });
@@ -2360,25 +2616,24 @@ pub async fn message(
     Ok(FleetControlResult { message_id })
 }
 
-/// The refusal code of a view sent by a pane that is not a dispatcher.
-pub const CODE_NOT_DISPATCHER: &str = "not_dispatcher";
+/// The refusal code of a send or a read whose agent stopped running in its
+/// pane, or was replaced there, before the deck got to it.
+pub use crate::typed_delivery::CODE_AGENT_GONE;
 
 /// The refusal code of a view the validator refused.
 pub const CODE_VIEW_INVALID: &str = "view_invalid";
 
-/// What a pane that is not a dispatcher is told.
-pub const NOT_DISPATCHER_MESSAGE: &str = "only dispatchers compose a fleet view; this pane was not started as a dispatcher, so nothing was stored";
-
-/// `fleet send`, admitted by the hook socket for `agent_id` in `pane_id`:
-/// validate the view and keep it as that dispatcher's latest. Sends nothing
+/// `brief send --file`, admitted by the hook socket for `agent_id` in
+/// `pane_id`, whatever its role: validate the view and keep it as that
+/// agent's latest. Sends nothing
 /// to any agent; answers the stored revision, or every refusal.
 ///
 /// The view is validated before the turn; whether `agent_id` is still the
-/// pane's live dispatcher is read inside it, after any listing or
+/// pane's live agent is read inside it, after any listing or
 /// publication ahead of it, so a publication by a generation replaced while
 /// it waited is refused rather than stored over its successor's slot.
 ///
-/// Issue #2616: it is validated against the dispatcher's catalog version
+/// Issue #2616: it is validated against the agent's catalog version
 /// ([`Slot::catalog_version`]), read before the turn and read again inside
 /// it; when a request changed it in between, the view is validated again
 /// against the version read inside the turn.
@@ -2403,7 +2658,7 @@ pub async fn store(
     let validated = crate::fleet_view::validate_view_at(view.as_bytes(), before);
     let outcome = store
         .turn(
-            gather_with_deliveries(registry, state),
+            gather_with_deliveries(registry, state, None),
             |(deck, states), inner| {
                 let now = version_now(inner);
                 let validated = if now == before {
@@ -2411,27 +2666,20 @@ pub async fn store(
                 } else {
                     crate::fleet_view::validate_view_at(view.as_bytes(), now)
                 };
-                let not_dispatcher = || {
-                    crate::event::FleetViewSendReply::refused(
-                        CODE_NOT_DISPATCHER,
-                        NOT_DISPATCHER_MESSAGE,
-                        Vec::new(),
-                    )
-                };
-                if !deck.is_live_dispatcher(pane_id, agent_id) {
-                    return Err(not_dispatcher());
+                if deck.live(pane_id, agent_id).is_none() {
+                    return Err(agent_gone_reply());
                 }
                 let validated = validated.map_err(|refusals| {
                     crate::event::FleetViewSendReply::refused(
                         CODE_VIEW_INVALID,
-                        "the fleet view was not accepted; fix every reason and send it again",
+                        "the Brief was not accepted; fix every reason and send it again",
                         refusals.iter().map(ToString::to_string).collect(),
                     )
                 })?;
                 let revision = inner
                     .publish(&deck, pane_id, agent_id, validated)
-                    .ok_or_else(not_dispatcher)?;
-                compute(registry, &deck, inner, &states);
+                    .ok_or_else(agent_gone_reply)?;
+                rows(registry, &deck, inner, &states);
                 Ok(revision)
             },
         )
@@ -2460,16 +2708,22 @@ pub async fn store(
 pub const CODE_SECTIONS_INVALID: &str = "sections_invalid";
 
 /// PRD #2737: the refusal code of a section update, or a read, with no page
-/// or view stored for the dispatcher.
+/// or view stored for the agent.
 pub const CODE_NO_VIEW: &str = "no_view";
 
-/// PRD #2737: the refusal code of a reply the deck would not keep.
-pub const CODE_REPLY_INVALID: &str = "reply_invalid";
+/// PRD #3014: the refusal code of a reply (`send --reply`), which the deck no
+/// longer keeps. The hook kind still parses, so that the command line of an
+/// earlier release, or an agent whose instructions name it, is told so
+/// instead of failing to be understood.
+pub const CODE_REPLY_REMOVED: &str = "reply_removed";
 
-fn not_dispatcher_reply() -> crate::event::FleetViewSendReply {
+/// What a sender of a reply is told, here and by this build's own CLI.
+pub const REPLY_REMOVED_MESSAGE: &str = "replies beside the page were removed, and nothing was sent; answer the user in your conversation";
+
+fn agent_gone_reply() -> crate::event::FleetViewSendReply {
     crate::event::FleetViewSendReply::refused(
-        CODE_NOT_DISPATCHER,
-        NOT_DISPATCHER_MESSAGE,
+        CODE_AGENT_GONE,
+        "this pane now runs another agent, or none, so nothing was stored",
         Vec::new(),
     )
 }
@@ -2480,8 +2734,9 @@ fn busy_reply(stalled: DeckReadStalled) -> crate::event::FleetViewSendReply {
 
 /// PRD #2737: a `fleet_view_send` from `agent_id`, whom the hook socket
 /// attested in `request.pane_id`, by its kind: a whole view ([`store`]),
-/// sections ([`store_sections`]), a reply ([`reply`]) or a read of the held
-/// view ([`get`]).
+/// sections ([`store_sections`]) or a read of the held view ([`get`]). A
+/// reply is refused ([`CODE_REPLY_REMOVED`]): nothing is stored and no
+/// doorbell rings.
 pub async fn handle_send(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
@@ -2497,23 +2752,17 @@ pub async fn handle_send(
         FleetViewSendKind::Sections => {
             store_sections(registry, state, pane_id, agent_id, &request.fleet_view).await
         }
-        FleetViewSendKind::Reply => {
-            reply(
-                registry,
-                state,
-                pane_id,
-                agent_id,
-                &request.fleet_view,
-                request.answers.as_deref(),
-            )
-            .await
-        }
+        FleetViewSendKind::Reply => crate::event::FleetViewSendReply::refused(
+            CODE_REPLY_REMOVED,
+            REPLY_REMOVED_MESSAGE,
+            Vec::new(),
+        ),
         FleetViewSendKind::Get => get(registry, state, pane_id, agent_id).await,
     }
 }
 
 /// PRD #2737: `messages` with each of `sections` replacing the element of
-/// its `HtmlPage` that has its `id`, as a string splice; every reason it
+/// its page that has its `id`, as a string splice; every reason it
 /// cannot, otherwise. Each page is scanned once ([`IdIndex`]), every id is
 /// checked before anything is spliced, and an id must name exactly one
 /// element across the view's pages, before the update and after it, as must
@@ -2532,7 +2781,7 @@ fn merge_sections(
             .pointer("/updateComponents/components")
             .and_then(Value::as_array);
         for (j, component) in components.into_iter().flatten().enumerate() {
-            if component.get("component").and_then(Value::as_str) != Some("HtmlPage") {
+            if !is_page_component(component) {
                 continue;
             }
             if let Some(html) = component.get("html").and_then(Value::as_str) {
@@ -2551,13 +2800,13 @@ fn merge_sections(
         match locate(&indexes, id) {
             Ok((page, span)) => edits[page].push((span, section)),
             Err(SpliceRefusal::Missing) => problems.push(format!(
-                "section `{id}` is not in the page the deck holds: run `fleet get` to read the page's ids, or send the whole view with `fleet send --file` to add it"
+                "section `{id}` is not in the page the deck holds: run `brief get` to read the page's ids, or send the whole view with `brief send --file` to add it"
             )),
             Err(SpliceRefusal::Ambiguous(more)) => problems.push(format!(
                 "section `{id}` names {more} elements of the page; an id names one element"
             )),
             Err(SpliceRefusal::Unclosed) => problems.push(format!(
-                "the page's element `{id}` has no end tag, so it cannot be replaced: send the whole view with `fleet send --file`"
+                "the page's element `{id}` has no end tag, so it cannot be replaced: send the whole view with `brief send --file`"
             )),
         }
     }
@@ -2624,8 +2873,8 @@ fn merge_sections(
 /// merged against changed before it could be kept.
 const SECTION_ATTEMPTS: usize = 3;
 
-/// PRD #2737: `fleet send --sections`: replace each section of `fragment`
-/// in the `HtmlPage` the deck holds for `agent_id` in `pane_id`, validate
+/// PRD #2737: `brief send --sections`: replace each section of `fragment`
+/// in the page the deck holds for `agent_id` in `pane_id`, validate
 /// the merged view against the dispatcher's catalog version, and keep it as
 /// a new revision, exactly as [`store`] keeps a whole view. Refused, with
 /// nothing changed, when the deck holds no page for it, when an id is not
@@ -2724,10 +2973,10 @@ pub async fn store_sections(
         }
         let kept = store
             .turn(
-                gather_with_deliveries(registry, state),
+                gather_with_deliveries(registry, state, None),
                 |(deck, states), inner| {
-                    if !deck.is_live_dispatcher(pane_id, agent_id) {
-                        return Kept::Refused(not_dispatcher_reply());
+                    if deck.live(pane_id, agent_id).is_none() {
+                        return Kept::Refused(agent_gone_reply());
                     }
                     let now = held_page(inner).map(|(revision, version, _)| (revision, version));
                     if now != based_on {
@@ -2737,7 +2986,7 @@ pub async fn store_sections(
                         None => {
                             return Kept::Refused(FleetViewSendReply::refused(
                                 CODE_NO_VIEW,
-                                "the deck holds no page for this dispatcher to update; send the whole view with `fleet send --file` first",
+                                "the deck holds no page of yours to update; send the whole view with `brief send --file` first",
                                 Vec::new(),
                             ));
                         }
@@ -2746,10 +2995,10 @@ pub async fn store_sections(
                     };
                     match inner.publish(&deck, pane_id, agent_id, validated) {
                         Some(revision) => {
-                            compute(registry, &deck, inner, &states);
+                            rows(registry, &deck, inner, &states);
                             Kept::Revision(revision)
                         }
-                        None => Kept::Refused(not_dispatcher_reply()),
+                        None => Kept::Refused(agent_gone_reply()),
                     }
                 },
             )
@@ -2770,80 +3019,13 @@ pub async fn store_sections(
     }
     FleetViewSendReply::refused(
         CODE_DECK_BUSY,
-        "the page changed while these sections were applied; read it again with `fleet get` and send the sections again",
+        "the page changed while these sections were applied; read it again with `brief get` and send the sections again",
         Vec::new(),
     )
 }
 
-/// PRD #2737: `fleet send --reply`: keep `text` as the newest of the
-/// replies the dispatcher's row carries ([`FleetDispatcher::replies`]),
-/// dropping the oldest past [`MAX_REPLIES`]. Sends nothing to any agent.
-/// The text follows a press's rules ([`sendable`]); `answers`, when
-/// given, is a request id.
-pub async fn reply(
-    registry: &Arc<AgentPtyRegistry>,
-    state: &crate::state::SharedState,
-    pane_id: &str,
-    agent_id: &str,
-    text: &str,
-    answers: Option<&str>,
-) -> crate::event::FleetViewSendReply {
-    use crate::event::FleetViewSendReply;
-    if !sendable(text) {
-        let why = crate::fleet_view::first_forbidden_char(text)
-            .map(|c| format!(" (it has U+{:04X})", c as u32))
-            .unwrap_or_default();
-        return FleetViewSendReply::refused(
-            CODE_REPLY_INVALID,
-            &format!(
-                "a reply must be 1 to {} characters with no control characters but newlines and tabs, and no text-direction or invisible characters{why}; nothing was kept",
-                crate::fleet_view::MAX_SENT_TEXT_CHARS
-            ),
-            Vec::new(),
-        );
-    }
-    if let Some(answers) = answers
-        && !valid_request_id(answers)
-    {
-        return FleetViewSendReply::refused(
-            CODE_REPLY_INVALID,
-            "`--answers` names a press or message by its request id: letters, digits, `-`, `_`, `.` and `:`",
-            Vec::new(),
-        );
-    }
-    let store = registry.fleet_views();
-    let outcome = store
-        .turn(gather(registry, state), |deck, inner| {
-            if !deck.is_live_dispatcher(pane_id, agent_id) {
-                return Err(not_dispatcher_reply());
-            }
-            let slot = inner.slot(pane_id, agent_id);
-            slot.replies.push_back(FleetReply {
-                text: text.to_string(),
-                at: Utc::now(),
-                answers: answers.map(str::to_string),
-            });
-            while slot.replies.len() > MAX_REPLIES {
-                slot.replies.pop_front();
-            }
-            Ok(())
-        })
-        .await
-        .unwrap_or_else(|stalled| Err(busy_reply(stalled)));
-    match outcome {
-        Ok(()) => {
-            ring(registry, pane_id, Some(agent_id), CHANGE_STATE);
-            FleetViewSendReply {
-                accepted: true,
-                ..Default::default()
-            }
-        }
-        Err(reply) => reply,
-    }
-}
-
-/// PRD #2737: `fleet get`: the view the deck holds for `agent_id` in
-/// `pane_id`, the dispatcher the hook socket attested, and no other's.
+/// PRD #2737: `brief get`: the view the deck holds for `agent_id` in
+/// `pane_id`, the agent the hook socket attested, and no other's.
 /// Refused [`CODE_NO_VIEW`] while it holds none. Sends nothing.
 pub async fn get(
     registry: &Arc<AgentPtyRegistry>,
@@ -2855,8 +3037,8 @@ pub async fn get(
     let store = registry.fleet_views();
     let outcome = store
         .turn(gather(registry, state), |deck, inner| {
-            if !deck.is_live_dispatcher(pane_id, agent_id) {
-                return Err(not_dispatcher_reply());
+            if deck.live(pane_id, agent_id).is_none() {
+                return Err(agent_gone_reply());
             }
             inner
                 .slots
@@ -2867,7 +3049,7 @@ pub async fn get(
                 .ok_or_else(|| {
                     FleetViewSendReply::refused(
                         CODE_NO_VIEW,
-                        "the deck holds no fleet view for this dispatcher yet; send one with `fleet send --file`",
+                        "the deck holds no page of yours yet; send one with `brief send --file`",
                         Vec::new(),
                     )
                 })
@@ -2902,10 +3084,16 @@ mod tests {
             assert!(text.len() < 1024, "{text}");
             let bin = crate::platform::paths::binary_name();
             assert!(
-                text.contains(&format!("{bin} fleet catalog --catalog-version {version}")),
+                text.contains(&format!("{bin} brief catalog --catalog-version {version}")),
                 "{text}"
             );
-            assert!(text.contains(&format!("{bin} fleet send --file")), "{text}");
+            assert!(text.contains(&format!("{bin} brief send --file")), "{text}");
+            // PRD #3014: said to whichever agent is asked, with no word of
+            // the retired reply, message field or Fleet view.
+            assert!(text.contains(ASK_IN_CONVERSATION), "{text}");
+            for gone in ["fleet", "Fleet", "dispatcher", "--reply"] {
+                assert!(!text.contains(gone), "{gone:?} in {text}");
+            }
             // The catalog is not carried.
             for c in crate::fleet_view::COMPONENTS {
                 if c.name.len() > 4 {
@@ -2913,12 +3101,11 @@ mod tests {
                 }
             }
         }
-        // Issue #2616: at most one sentence more than before versions.
         let sentences = |t: &str| t.matches(". ").count();
         let whole = |version| request_text(version, None);
-        assert_eq!(sentences(&whole(2)), 3, "{}", whole(2));
+        assert_eq!(sentences(&whole(2)), 4, "{}", whole(2));
         // PRD #2737: version 3 adds the one sentence making a page the default.
-        assert_eq!(sentences(&whole(3)), 4, "{}", whole(3));
+        assert_eq!(sentences(&whole(3)), 5, "{}", whole(3));
         assert!(whole(3).contains("Design the page freely in HTML by default."));
         assert!(!whole(2).contains("HTML"));
     }
@@ -3095,6 +3282,44 @@ mod tests {
         assert!(inner.controls.contains_key("new"));
     }
 
+    /// PRD #3038: a decision is 1 to 256 characters, counted as characters.
+    #[test]
+    fn a_press_names_a_decision_the_deck_can_keep() {
+        let most = "é".repeat(crate::fleet_view::MAX_BUTTON_NAME_CHARS);
+        assert!(decision_refusal(None).is_none());
+        assert!(decision_refusal(Some("share")).is_none());
+        assert!(decision_refusal(Some(&most)).is_none());
+        for refused in [String::new(), format!("{most}é")] {
+            let why = decision_refusal(Some(&refused)).expect("refused");
+            assert!(why.contains("nothing was sent"), "{why}");
+        }
+    }
+
+    /// PRD #3038: `decision` on a listed press is additive. One without it is
+    /// byte for byte what was listed before, a listing without it reads as
+    /// none, and a reader that does not know it ignores it, as this one does
+    /// a field it does not know.
+    #[test]
+    fn a_listed_decision_is_optional_in_both_directions() {
+        let old = serde_json::json!({
+            "request_id": "r1", "source_component_id": "page", "text": "Keep 14 days",
+            "sent_at": "2026-12-28T10:00:00Z", "state": "queued", "message_id": "m1", "revision": 3
+        });
+        let read: FleetDelivery = serde_json::from_value(old.clone()).expect("an older listing");
+        assert_eq!(read.decision, None);
+        assert!(
+            serde_json::to_value(&read)
+                .unwrap()
+                .get("decision")
+                .is_none()
+        );
+        let mut newer = old;
+        newer["decision"] = "log-retention".into();
+        newer["field_from_the_future"] = true.into();
+        let read: FleetDelivery = serde_json::from_value(newer).expect("a newer listing");
+        assert_eq!(read.decision.as_deref(), Some("log-retention"));
+    }
+
     fn control_key(text: &str) -> ControlKey {
         ControlKey {
             pane_id: "p".into(),
@@ -3104,6 +3329,7 @@ mod tests {
             source_component_id: "b".into(),
             text: text.into(),
             values: BTreeMap::new(),
+            decision: None,
         }
     }
 
@@ -3192,6 +3418,7 @@ mod tests {
             text: text.into(),
             values: BTreeMap::new(),
             request_id: "r-0".into(),
+            decision: None,
         };
         let again = control(&registry, &state, request("t0"))
             .await
@@ -3564,6 +3791,7 @@ mod tests {
             text: "Merge #41.".into(),
             values: BTreeMap::new(),
             request_id: "fleet-queued-press".into(),
+            decision: None,
         };
         let refused =
             tokio::time::timeout(Duration::from_secs(15), control(&registry, &state, request))
@@ -3604,6 +3832,7 @@ mod tests {
             sent_at: Utc::now(),
             message_id: delivery_id.into(),
             revision: 1,
+            decision: None,
             last: ("queued".into(), None),
             typed: crate::typed_delivery::TypedLedger {
                 route: Some(crate::typed_delivery::Route::Typed),
@@ -3619,7 +3848,7 @@ mod tests {
         ))
     }
 
-    /// Scenario: The deck posts a typed press to the inbox and moves its Fleet record, for a pane the store holds no dispatcher slot for (a worker's card press) and for a pane a newer dispatcher generation has since taken. No slot is created for the unknown pane, the newer dispatcher's slot keeps its view, revision and records, and only the generation's own slot has its record moved (issue #2736, second review: reviewer B1).
+    /// Scenario: The deck posts a typed press to the inbox and moves its Fleet record, for a pane the store holds no dispatcher slot for (a worker's press) and for a pane a newer dispatcher generation has since taken. No slot is created for the unknown pane, the newer dispatcher's slot keeps its view, revision and records, and only the generation's own slot has its record moved (issue #2736, second review: reviewer B1).
     #[test]
     fn typed_delivery_moving_a_press_to_the_inbox_never_creates_or_replaces_a_slot() {
         let registry = Arc::new(AgentPtyRegistry::new());
@@ -3741,7 +3970,7 @@ mod tests {
             .deliveries
             .push_back(typed_record(&d.id));
         let listed = |inner: &mut Inner, states: &HashMap<String, (String, Option<String>)>| {
-            let list = compute(&registry, &deck, inner, states);
+            let list = listing(&deck, rows(&registry, &deck, inner, states));
             list.dispatchers[0].deliveries[0].clone()
         };
         let _claim = typed.claim_inbox_post(&d.id, overdue).expect("due");
@@ -3945,11 +4174,6 @@ mod tests {
                 not_answering: false,
                 deliveries: vec![],
                 unit_panes: vec![],
-                replies: vec![FleetReply {
-                    text: "Held #2616.".into(),
-                    at: "2026-12-19T10:00:00Z".parse().unwrap(),
-                    answers: Some("r-1".into()),
-                }],
             }],
             unowned_agents: vec!["p9".into()],
         };
@@ -3964,21 +4188,16 @@ mod tests {
             json["dispatchers"][0]["checked_refs"]["main"]["type"],
             "main_ci"
         );
-        // PRD #2737: replies ride on the row, and a row without any carries
-        // no `replies` key, as an older daemon's does.
-        assert_eq!(json["dispatchers"][0]["replies"][0]["text"], "Held #2616.");
-        assert_eq!(json["dispatchers"][0]["replies"][0]["answers"], "r-1");
+        // PRD #3014: a row carries no `replies` key, which an older desktop
+        // reads as none.
+        assert!(json["dispatchers"][0].get("replies").is_none());
         let back: FleetViewList = serde_json::from_value(json).unwrap();
         assert_eq!(back, list);
-        let mut bare = list.clone();
-        bare.dispatchers[0].replies.clear();
-        let bare = serde_json::to_value(&bare).unwrap();
-        assert!(bare["dispatchers"][0].get("replies").is_none());
     }
 
     /// PRD #2737: the catch-up names the read and the section update, is
     /// short, and is not the compose request; the compose request never
-    /// mentions `fleet get`.
+    /// mentions `brief get`.
     #[test]
     fn the_catch_up_is_short_and_names_get_and_sections() {
         let text = catch_up_text("release-train", None);
@@ -3996,11 +4215,11 @@ mod tests {
             );
         }
         assert!(text.len() < 1024, "{}", text.len());
-        for words in ["fleet get", "fleet send --sections", "changed"] {
+        for words in ["brief get", "brief send --sections", "changed"] {
             assert!(text.contains(words), "{words}");
         }
         for version in 1..=crate::fleet_view::CATALOG_VERSION_LATEST {
-            assert!(!request_text(version, None).contains("fleet get"));
+            assert!(!request_text(version, None).contains("brief get"));
         }
     }
 
@@ -4282,19 +4501,25 @@ mod tests {
     }
 
     #[test]
-    fn a_doorbell_names_the_dispatcher_and_rides_the_card_doorbell() {
+    fn a_doorbell_names_its_dispatcher() {
         let event = doorbell_event("p1", Some("3"), CHANGE_VIEW);
         assert_eq!(doorbell_dispatcher(&event), Some("p1"));
         assert_eq!(event.metadata[DOORBELL_CHANGE_METADATA_KEY], CHANGE_VIEW);
-        assert!(crate::agent_cards::is_doorbell(&BroadcastMsg::Event(
-            event.clone()
-        )));
-        // Not a card's: it names no card key.
-        assert!(
-            !event
-                .metadata
-                .contains_key(crate::agent_cards::AGENT_CARD_KEY_METADATA_KEY)
-        );
+        assert!(is_doorbell(&BroadcastMsg::Event(event.clone())));
+        // It reaches only a subscription that opted in: a client from before
+        // fleet views does not read it.
+        let msg = BroadcastMsg::Event(event.clone());
+        let frame = |agent_cards| {
+            crate::daemon_protocol::event_frame(
+                &msg,
+                crate::daemon_protocol::EventFrames {
+                    agent_cards,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(frame(false).is_none());
+        assert!(frame(true).is_some_and(|frame| frame.is_ok()));
         let mut plain = event;
         plain.metadata.clear();
         assert_eq!(doorbell_dispatcher(&plain), None);
@@ -4328,5 +4553,123 @@ mod tests {
         assert!(deck.is_live_dispatcher("p1", "p1-agent"));
         assert!(!deck.is_live_dispatcher("p1", "other"));
         assert!(deck.dispatcher("p2").is_none());
+    }
+
+    /// PRD #3014: an agent that is no dispatcher keeps a page of its own,
+    /// only while it is the one in its pane, and an older desktop's listing
+    /// still has the dispatchers alone.
+    #[test]
+    fn any_live_agent_keeps_a_page_and_the_listing_keeps_dispatchers() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let deck = Deck {
+            agents: vec![
+                agent("p1", "dispatcher", "idle", true),
+                agent("p2", "worker", "idle", false),
+                agent("p3", "quiet", "idle", false),
+            ],
+            units: Vec::new(),
+        };
+        let mut inner = Inner::default();
+        assert_eq!(
+            inner.publish(&deck, "p2", "p2-agent", view(DISPATCHER_VIEW)),
+            Some(1)
+        );
+        assert_eq!(
+            inner.publish(&deck, "p2", "another", view(DISPATCHER_VIEW)),
+            None,
+            "a replaced agent stores nothing"
+        );
+        let all = rows(&registry, &deck, &mut inner, &HashMap::new());
+        let panes: Vec<&str> = all.iter().map(|r| r.dispatcher_pane_id.as_str()).collect();
+        assert_eq!(panes, ["p1", "p2"], "a row for each page and dispatcher");
+        assert!(all[1].view.is_some());
+        let list = listing(&deck, all);
+        assert_eq!(list.dispatchers.len(), 1);
+        assert_eq!(list.dispatchers[0].dispatcher_pane_id, "p1");
+        assert_eq!(list.unowned_agents, ["p2", "p3"]);
+        // The page goes with its agent.
+        let gone = Deck {
+            agents: vec![agent("p1", "dispatcher", "idle", true)],
+            units: Vec::new(),
+        };
+        rows(&registry, &gone, &mut inner, &HashMap::new());
+        assert!(!inner.slots.contains_key("p2"));
+    }
+    /// Scenario: 32 ordinary agents hold separate pages and references, and the desktop reads each agent's Brief. Each read builds only its requested row, while the reference monitor keeps the union for all live pages; removing another page's reference updates that union without building its row.
+    #[tokio::test]
+    async fn brief_read_001_materializes_only_the_requested_row_and_keeps_wanted_refs() {
+        const AGENTS: usize = 32;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: crate::state::SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let mut owners = Vec::new();
+        for n in 0..AGENTS {
+            let pane = format!("brief-count-{n}");
+            let agent = registry.insert_idle_member_for_test(&pane, "brief-count-team", n == 0);
+            registry
+                .set_agent_label(
+                    &agent,
+                    Some(format!("Agent {n}")),
+                    Some(format!("/brief-fixture/{n}")),
+                )
+                .unwrap();
+            owners.push((pane, agent));
+        }
+        let deck = gather(&registry, &state).await;
+        {
+            let mut inner = registry.fleet_views().lock();
+            for (n, (pane, agent)) in owners.iter().enumerate() {
+                let messages = serde_json::json!([
+                    {"version":"1.0", "createSurface":{"surfaceId":"fleet", "catalogId":"https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+                    {"version":"1.0", "updateComponents":{"surfaceId":"fleet", "components":[
+                        {"id":"root", "component":"Column", "children":["text", "ref"]},
+                        {"id":"text", "component":"Text", "text":format!("PAGE-{n}")},
+                        {"id":"ref", "component":"DeckRef", "kind":"pull_request", "number":n + 1}
+                    ]}},
+                    {"version":"1.0", "updateDataModel":{"surfaceId":"fleet", "path":"/composedAt", "value":"2026-12-27T00:00:00Z"}}
+                ]);
+                assert_eq!(
+                    inner.publish(&deck, pane, agent, view(&messages.to_string())),
+                    Some(1)
+                );
+            }
+        }
+        let store = registry.fleet_views();
+        store.take_row_builds_for_test();
+        for (n, (pane, agent)) in owners.iter().enumerate() {
+            let row = brief(&registry, &state, pane, agent).await.unwrap();
+            assert_eq!(row.agent_id, *agent);
+            assert!(
+                row.view
+                    .unwrap()
+                    .messages
+                    .to_string()
+                    .contains(&format!("\"text\":\"PAGE-{n}\""))
+            );
+            assert_eq!(
+                store.take_row_builds_for_test(),
+                vec![(pane.clone(), agent.clone())],
+                "only the requested row was materialized, including snapshot and checked facts"
+            );
+            let wanted = store.references().wanted();
+            let expected: std::collections::BTreeSet<String> =
+                (0..AGENTS).map(|i| format!("/brief-fixture/{i}")).collect();
+            assert_eq!(wanted.cwds, expected);
+        }
+        store.lock().slots.get_mut(&owners[17].0).unwrap().view = None;
+        store.take_row_builds_for_test();
+        brief(&registry, &state, &owners[0].0, &owners[0].1)
+            .await
+            .unwrap();
+        assert_eq!(store.take_row_builds_for_test(), vec![owners[0].clone()]);
+        let expected: std::collections::BTreeSet<String> = (0..AGENTS)
+            .filter(|i| *i != 17)
+            .map(|i| format!("/brief-fixture/{i}"))
+            .collect();
+        assert_eq!(
+            store.references().wanted().cwds,
+            expected,
+            "wanted references track all latest pages, including an unrelated page dropping its reference"
+        );
     }
 }

@@ -1,9 +1,6 @@
 //! Pure authoring policy and old-daemon client compatibility for Fleet presses.
 dot_agent_deck_test_harness::link!();
-#[path = "support/fleet_view_lines.rs"]
-mod lines;
 
-use dot_agent_deck::agent_cards::{AgentReport, CardBatchMode};
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
 use dot_agent_deck::daemon_protocol::{
     AttachResponse, CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, CAP_TYPED_PRESSES, PROTOCOL_VERSION,
@@ -12,9 +9,8 @@ use dot_agent_deck::daemon_protocol::{
 use dot_agent_deck::event::AgentType;
 use dot_agent_deck::typed_delivery::{
     Admission, AdmissionFacts, ComposerReading, PressSource, Route, StatusClass, TypedPressRequest,
-    WaitReason, admit, route_for, typed_text,
+    WaitReason, admit, author_of, press_text_refusal, route_for,
 };
-use lines::MESSAGE_PAGE;
 use serde_json::{Value, json};
 use spec::spec;
 use std::sync::{
@@ -70,11 +66,11 @@ fn typed_006_transient_probe_failure_waits_with_a_reason() {
     assert_eq!(admit(&facts), Admission::Type);
 }
 
-/// Scenario: Resolve delivery for Devin and unidentified agents, which lack an input signal or a native user-turn integration. They use the inbox route instead of waiting forever, while agents with a usable input-box signal use typing.
+/// Scenario: Resolve delivery for unidentified agents, which lack an input signal and a native user-turn integration. They use the inbox route instead of waiting forever, while agents with a usable input-box signal use typing.
 #[test]
 #[spec("fleet-view/typed/006")]
 fn typed_006_agents_without_an_input_signal_use_the_inbox() {
-    for agent in [Some(AgentType::Devin), Some(AgentType::None), None] {
+    for agent in [Some(AgentType::None), None] {
         assert_eq!(route_for(agent.clone()), Route::Inbox, "agent {agent:?}");
     }
     for agent in [
@@ -128,47 +124,12 @@ fn typed_007_fleet_compose_refuses_agent_written_commands() {
     }
 }
 
-/// Scenario: Publish custom card suggestions whose prompts begin with slash, bang or hash after whitespace. Both the CLI schema validator and the resolved-catalog validator reject them with an action-specific reason, and accept a normal suggestion.
-#[test]
-#[spec("fleet-view/typed/007")]
-fn typed_007_card_publish_refuses_agent_written_commands() {
-    let catalog = dot_agent_deck::card_catalog::resolve(None);
-    let report = |text| {
-        AgentReport::parse_json(
-            &json!({"actions":[
-                {"name":"typed-go","label":"Go ahead","prompt":text}
-            ]})
-            .to_string(),
-        )
-        .unwrap()
-    };
-    assert!(report("Merge #2620").validate_schema().is_ok());
-    assert!(report("Merge #2620").validate(&catalog).is_ok());
-    for text in ["/prd-next", "  !touch sentinel", "\n#remember this"] {
-        let r = report(text);
-        for result in [r.validate_schema(), r.validate(&catalog)] {
-            assert!(
-                result.is_err(),
-                "agent-written card command must be refused: {text:?}"
-            );
-            let reason = result.unwrap_err().message;
-            assert!(
-                reason.contains("typed-go"),
-                "action-specific reason: {reason}"
-            );
-        }
-    }
-}
-
-/// Scenario: Type slash, bang and hash messages in Fleet's message field. The typed body preserves their leading characters and whitespace exactly, appending only the line for a dispatcher that has a page, without the inbox's message marker.
+/// Scenario: Send slash, bang and hash messages from an older desktop's Fleet message field. The policy counts them as the user's own words and refuses none of them, so each is typed as it was written.
 #[test]
 #[spec("fleet-view/typed/007")]
 fn typed_007_user_written_commands_keep_their_exact_text() {
     for shown in ["/prd-next", "  !touch sentinel", "\n#remember this"] {
-        assert_eq!(
-            typed_text(&message(shown), shown),
-            format!("{shown}\n{MESSAGE_PAGE}")
-        );
+        assert_eq!(press_text_refusal(author_of(&message(shown)), shown), None);
     }
 }
 
@@ -177,7 +138,7 @@ static BIND: Mutex<()> = Mutex::new(());
 /// Numbers each Windows pipe name this file binds, so no two collide.
 static PIPES: AtomicUsize = AtomicUsize::new(0);
 
-/// Scenario: Connect the typed press, batch and cancel clients to a daemon advertising various capability combinations. Unless Hello has both typed-presses and hello-follow-on, each client returns Unsupported without sending a command; with both it sends exactly one and decodes the answer.
+/// Scenario: Connect the typed press and cancel clients to a daemon advertising various capability combinations. Unless Hello has both typed-presses and hello-follow-on, each client returns Unsupported without sending a command; with both it sends exactly one and decodes the answer.
 #[test]
 #[spec("fleet-view/typed/008")]
 fn typed_008_clients_withhold_new_verbs_from_old_daemons() {
@@ -195,7 +156,7 @@ fn typed_008_clients_withhold_new_verbs_from_old_daemons() {
                 let supported = capabilities.as_ref().is_some_and(|caps| {
                     caps.contains(&CAP_TYPED_PRESSES) && caps.contains(&CAP_HELLO_FOLLOW_ON)
                 });
-                for method in 0..3 {
+                for method in 0..2 {
                     let (dir, path, listener) = {
                         let _lock = BIND.lock().unwrap();
                         let dir = common::harness_tempdir().unwrap();
@@ -218,8 +179,6 @@ fn typed_008_clients_withhold_new_verbs_from_old_daemons() {
                     let (stop, mut stopped) = tokio::sync::oneshot::channel();
                     let server = tokio::spawn(async move {
                         loop {
-                            // Instance-bound card clients first learn capabilities
-                            // on one connection, then admit the command's own Hello.
                             let mut stream = tokio::select! {
                                 connection = listener.accept() => connection.unwrap(),
                                 _ = &mut stopped => break,
@@ -247,30 +206,15 @@ fn typed_008_clients_withhold_new_verbs_from_old_daemons() {
                                     .as_str()
                                     .unwrap()
                                     .to_owned();
-                                assert_eq!(
-                                    op,
-                                    [
-                                        "typed-press",
-                                        "typed-card-action-batch",
-                                        "cancel-typed-press"
-                                    ][method]
-                                );
+                                assert_eq!(op, ["typed-press", "cancel-typed-press"][method]);
                                 let mut reply = AttachResponse::ok();
-                                if method == 1 {
-                                    reply.card_action_batch =
-                                        Some(dot_agent_deck::agent_cards::CardBatchResult {
-                                            request_id: "r".into(),
-                                            entries: vec![],
-                                        });
-                                } else {
-                                    reply.typed_press =
-                                        Some(dot_agent_deck::typed_delivery::TypedPressResult {
-                                            request_id: "r".into(),
-                                            outcome: "accepted".into(),
-                                            delivery_id: Some("t-1".into()),
-                                            ..Default::default()
-                                        });
-                                }
+                                reply.typed_press =
+                                    Some(dot_agent_deck::typed_delivery::TypedPressResult {
+                                        request_id: "r".into(),
+                                        outcome: "accepted".into(),
+                                        delivery_id: Some("t-1".into()),
+                                        ..Default::default()
+                                    });
                                 write_resp(&mut stream, &reply).await.unwrap();
                             }
                         }
@@ -283,19 +227,6 @@ fn typed_008_clients_withhold_new_verbs_from_old_daemons() {
                                     request_id: "r".into(),
                                     press: message("hi")
                                 })
-                                .await
-                                .unwrap(),
-                            GatedQuery::Answered(_)
-                        ),
-                        1 => matches!(
-                            client
-                                .typed_card_action_batch(
-                                    "typed-instance",
-                                    CardBatchMode::Preview,
-                                    "go",
-                                    "r",
-                                    vec![]
-                                )
                                 .await
                                 .unwrap(),
                             GatedQuery::Answered(_)

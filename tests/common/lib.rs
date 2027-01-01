@@ -442,7 +442,6 @@ enum CredentialImport {
     ClaudeCode,
     OpenCode,
     Codex,
-    Devin,
     Pi,
 }
 
@@ -653,15 +652,6 @@ impl TuiDeckBuilder {
         if let Some((key, value)) = pi_env_key() {
             self = self.with_env(key, value);
         }
-        self
-    }
-
-    /// Import the host user's Devin credentials into the isolated per-test HOME
-    /// and seed a config that runs unattended (setup wizard skipped, workspace
-    /// trust waived). Pair with [`check_devin_available`] so a host without
-    /// Devin skips cleanly instead of failing during TUI launch.
-    pub fn with_imported_devin_credentials(mut self) -> Self {
-        self.credential_imports.push(CredentialImport::Devin);
         self
     }
 
@@ -1157,7 +1147,7 @@ impl TuiDeck {
                         .extend(import_opencode_credentials(&home).map_err(|e| e.to_string())?);
                 }
                 // Issue #502/#785 audit S2: the Codex importer now returns
-                // redactions like the OpenCode and Devin ones. It used to
+                // redactions like the OpenCode one. It used to
                 // return none at all — and since a key-only host provisions
                 // `~/.codex/auth.json` FROM the raw OPENAI_API_KEY, and this
                 // importer copies those bytes into every isolated Codex HOME,
@@ -1166,10 +1156,6 @@ impl TuiDeck {
                 CredentialImport::Codex => {
                     recording_redactions
                         .extend(import_codex_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                CredentialImport::Devin => {
-                    recording_redactions
-                        .extend(import_devin_credentials(&home).map_err(|e| e.to_string())?);
                 }
                 CredentialImport::Pi => {
                     recording_redactions.extend(
@@ -1180,7 +1166,7 @@ impl TuiDeck {
             }
         }
         // Issue #502/#785 — the API-key sink, closed the same way the OpenCode
-        // and Devin ones are. Two strings, both registered whenever a key is
+        // one is. Two strings, both registered whenever a key is
         // present, because `inherit_pass` now puts the key into every deck this
         // harness spawns:
         //
@@ -1205,9 +1191,8 @@ impl TuiDeck {
         // free — this used to say it costs one failed substring search, and the
         // matcher can instead drive repeated bounded continuation scans
         // wherever the value shares a prefix with rendered bytes. Realistic
-        // artifacts stay in the hundreds of milliseconds; the adversarial shape
-        // measured in `docs/develop/e2e-lanes.md` is ~25 s for 1.6 MB, and
-        // #810 carries the indexed rewrite and the fail-closed cost budget.
+        // artifacts stay in the hundreds of milliseconds, and a scan that
+        // exhausts the per-artifact cost budget (#810) withholds the artifact.
         if let Some(key) = anthropic_api_key() {
             recording_redactions.extend(api_key_recording_redactions(&key));
         }
@@ -1334,7 +1319,7 @@ impl TuiDeck {
         let startup_notice_path = work.join("startup-notice-state.json");
         // Pin the XDG config root inside the isolated HOME. `env_clear` above
         // already drops the host's value, but an agent adapter that resolves its
-        // config the XDG way (Devin does — see `devin_hooks_manage`) would then
+        // config the XDG way (OpenCode does) would then
         // fall back to `$HOME/.config` only by luck of the variable being unset.
         // Setting it explicitly makes the isolation intentional, so no test can
         // ever write hooks into the developer's real config.
@@ -6051,8 +6036,8 @@ pub fn contain_path(path: &str) -> String {
 
 /// Whether the `PATH` entry `dir` is a deck's telemetry shim directory, as
 /// `telemetry::shim::install` writes one, whichever deck wrote it: it can be
-/// read, and everything in it a lookup by name can reach is a `codex` or
-/// `devin` that reads as a shim script ([`is_deck_telemetry_shim_script`]),
+/// read, and everything in it a lookup by name can reach is an agent's
+/// name that reads as a shim script ([`is_deck_telemetry_shim_script`]),
 /// at least one of them. Anything else in it (a real agent binary, another
 /// program, a file that cannot be read or a link that does not resolve) keeps
 /// the directory: a lookup by name may need it.
@@ -6075,13 +6060,15 @@ pub fn is_deck_telemetry_shim_dir(dir: &Path) -> bool {
         // Any other hidden file is a program a lookup by name can reach.
         let staged = name.strip_prefix('.').and_then(|rest| rest.split_once('.'));
         if staged.is_some_and(|(program, pid)| {
-            shim::PROGRAMS.contains(&program)
+            shim::shimmed_programs().any(|p| p == program)
                 && !pid.is_empty()
                 && pid.bytes().all(|b| b.is_ascii_digit())
         }) {
             continue;
         }
-        if !shim::PROGRAMS.contains(&name) || !is_deck_telemetry_shim_script(&entry.path()) {
+        if !shim::shimmed_programs().any(|p| p == name)
+            || !is_deck_telemetry_shim_script(&entry.path())
+        {
             return false;
         }
         shims += 1;
@@ -7036,8 +7023,8 @@ pub(crate) fn claude_scratch_login(
 /// stricter than the CLI, exactly as claude's was.
 ///
 /// It is offered ONLY for an `anthropic/…` test model, and that restriction is
-/// load-bearing rather than cautious: `inherit_pass` forwards
-/// `ANTHROPIC_API_KEY` and nothing else, so accepting an Anthropic key for an
+/// load-bearing rather than cautious: `inherit_pass` forwards the Anthropic
+/// and Gemini keys and no OpenAI one, so accepting an Anthropic key for an
 /// OpenAI-backed model would open the gate on a credential the spawned agent
 /// could not use — turning a clean skip into a failure deep in a PTY wait,
 /// which is the outcome this whole family of checks exists to prevent. What
@@ -7076,8 +7063,6 @@ pub(crate) fn claude_scratch_login(
 /// Every test gated on this function pays the probe, each in its own nextest
 /// process, so the cost is one cheap turn per gated test that a lane-2 run
 /// selects (`grep -rn 'check_opencode_available()' tests/` lists them).
-/// [`check_devin_available`] documents the case where that trade goes the other
-/// way.
 pub fn check_opencode_available() -> Result<(), String> {
     install_credential_redaction();
     // PRD #2050: the binary `DOT_AGENT_DECK_OPENCODE_TEST_BIN` picks, and its
@@ -7371,6 +7356,97 @@ pub fn codex_test_model() -> &'static str {
 pub(crate) fn codex_probe_refused_model(lower_output: &str) -> bool {
     lower_output.contains("model is not supported when using codex")
         || lower_output.contains("model not found")
+}
+
+/// What [`check_codex_available`]'s one-turn probe showed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CodexProbeOutcome {
+    /// Codex exited 0 and gave the requested reply.
+    Answered,
+    /// Codex refused the model ([`codex_probe_refused_model`]).
+    ModelRefused,
+    /// Anything else: a rejected login, the network, a quota.
+    Failed,
+}
+
+/// The reply [`check_codex_available`]'s probe asks for.
+pub(crate) const CODEX_PROBE_ANSWER: &str = "CODEX_AUTH_OK";
+
+/// Judge a finished probe from whether it exited 0, its last message and its
+/// whole output.
+///
+/// **An exit of 0 with the requested reply is a working login, whatever else
+/// the output says.** The output carries a random session id, and until
+/// 2026-12-25 a `401` anywhere in it read as a rejected login. Of 36 probes
+/// started twelve at a time that day, all 36 answered, and that match would
+/// have refused one, for session id `01a2ace8-997d-7401-874d-e4dd2d788ce3`. No status is matched for
+/// the other outcomes either: they are one skip, whose reason shows the output
+/// ([`probe_failure_evidence`]).
+pub(crate) fn codex_probe_outcome(
+    exited_ok: bool,
+    model_reply: &str,
+    output: &str,
+) -> CodexProbeOutcome {
+    match (exited_ok, model_reply.contains(CODEX_PROBE_ANSWER)) {
+        (true, true) => CodexProbeOutcome::Answered,
+        (_, false) if codex_probe_refused_model(&output.to_ascii_lowercase()) => {
+            CodexProbeOutcome::ModelRefused
+        }
+        _ => CodexProbeOutcome::Failed,
+    }
+}
+
+/// What a failed preflight probe showed, for its skip reason: the exit status
+/// and the last lines of its output, at most [`PROBE_EVIDENCE_LINES`] and
+/// [`PROBE_EVIDENCE_BYTES`].
+///
+/// Credentials go before the bounds are applied, since a bound that cut one
+/// first would leave a piece that matches nothing: the registered values
+/// ([`redact_credentials_for_output`]), then anything shaped like a key
+/// ([`redact_key_shaped`]), because a CLI can print a value no importer read.
+pub(crate) fn probe_failure_evidence(status: &str, output: &str) -> String {
+    let clean = redact_key_shaped(&redact_credentials_for_output(output));
+    let lines: Vec<&str> = clean
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return format!("The probe ended with {status} and no output.");
+    }
+    let tail = lines[lines.len().saturating_sub(PROBE_EVIDENCE_LINES)..].join("\n");
+    let mut start = tail.len().saturating_sub(PROBE_EVIDENCE_BYTES);
+    while !tail.is_char_boundary(start) {
+        start += 1;
+    }
+    format!(
+        "The probe ended with {status}. The end of its output:\n{}",
+        &tail[start..]
+    )
+}
+
+const PROBE_EVIDENCE_LINES: usize = 12;
+const PROBE_EVIDENCE_BYTES: usize = 1200;
+
+/// Replace every word that starts like an API key (`sk-`) or a JWT (`eyJ`). A
+/// word is a run of the characters those are written in, plus the `*` a
+/// provider masks one with.
+fn redact_key_shaped(text: &str) -> String {
+    let in_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '*');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let word = in_word(first);
+        let end = rest.find(|c| in_word(c) != word).unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        if run.starts_with("sk-") || run.starts_with("eyJ") {
+            out.push_str("[REDACTED-CREDENTIAL]");
+        } else {
+            out.push_str(run);
+        }
+        rest = after;
+    }
+    out
 }
 
 /// Env var that overrides [`pi_test_model`], as `<provider>/<model>` — e.g.
@@ -7771,7 +7847,8 @@ pub fn check_pi_available() -> Result<(), String> {
     if !status.success() || !output.contains("PI_AUTH_OK") {
         return Err(format!(
             "Pi could not complete a one-turn probe on {model} (expired login, network or \
-             quota); run `pi` and `/login`, or set {PI_TEST_MODEL_ENV}"
+             quota); run `pi` and `/login`, or set {PI_TEST_MODEL_ENV}. {}",
+            probe_failure_evidence(&status.to_string(), &output)
         ));
     }
     Ok(())
@@ -7811,8 +7888,8 @@ pub fn check_pi_available() -> Result<(), String> {
 ///   red above stops recurring.
 /// * It is the only provider the harness can authorise **from the environment
 ///   alone**, with no credential file on the host. [`INHERIT_PASS`] is
-///   `["PATH", ANTHROPIC_API_KEY_ENV]` — that key and nothing else crosses the
-///   `TuiDeck` `env_clear` — so with an `anthropic/…` default a host holding
+///   `PATH`, that key and `GEMINI_API_KEY`, and it is what crosses the
+///   `TuiDeck` `env_clear`, so with an `anthropic/…` default a host holding
 ///   just that key can now RUN this coverage where it previously skipped. See
 ///   [`opencode_env_key_authorises`], whose provider match this default now
 ///   satisfies instead of being the case it excludes. An `openai/…` or
@@ -8365,13 +8442,14 @@ pub fn check_codex_available() -> Result<(), String> {
         ])
         .arg("--output-last-message")
         .arg(final_message.path())
-        .arg("Reply with exactly CODEX_AUTH_OK and do not use tools.")
+        .arg(format!(
+            "Reply with exactly {CODEX_PROBE_ANSWER} and do not use tools."
+        ))
         .env("CODEX_HOME", &codex_home);
     let (probe_status, probe_text) = run_codex_preflight(&mut probe, deadline)?;
     let Some(probe_status) = probe_status else {
         return Err(timed_out("codex exec"));
     };
-    let lower = probe_text.to_ascii_lowercase();
     let model_reply = std::fs::read_to_string(final_message.path()).unwrap_or_default();
     // Issue #656: a refused MODEL fails the test instead of skipping it. By this
     // point Codex is installed and logged in, so the developer has what these
@@ -8380,7 +8458,8 @@ pub fn check_codex_available() -> Result<(), String> {
     // skipped test as passed and hides its `SKIP:` line, which is how the
     // previous default ran no Codex coverage on every ChatGPT-login host while
     // reporting green. A credential, network or quota failure still skips below.
-    if !model_reply.contains("CODEX_AUTH_OK") && codex_probe_refused_model(&lower) {
+    let outcome = codex_probe_outcome(probe_status.success(), &model_reply, &probe_text);
+    if outcome == CodexProbeOutcome::ModelRefused {
         discard_previous_recording(&current_test_name());
         panic!(
             "Codex is installed and logged in (auth_mode {:?}), but it refused model {:?}, so \
@@ -8394,135 +8473,17 @@ pub fn check_codex_available() -> Result<(), String> {
             CODEX_TEST_MODEL_API_KEY_DEFAULT,
         );
     }
-    if !probe_status.success()
-        || !model_reply.contains("CODEX_AUTH_OK")
-        || [
-            "401",
-            "unauthorized",
-            "not logged in",
-            "authentication required",
-        ]
-        .iter()
-        .any(|marker| lower.contains(marker))
-    {
+    if outcome != CodexProbeOutcome::Answered {
         return Err(format!(
             "Codex could not complete a one-turn probe on model {} with the current \
              authentication (expired login, network or quota). Run `codex login status`, \
-             and if the model is the problem set {} to one these credentials can reach",
+             and if the model is the problem set {} to one these credentials can reach. {}",
             codex_test_model(),
             CODEX_TEST_MODEL_ENV,
+            probe_failure_evidence(&probe_status.to_string(), &probe_text),
         ));
     }
     Ok(())
-}
-
-/// Whether a real Devin CLI can run in this environment. Pair with
-/// `skip_unless!` so a host without Devin skips the real-agent test cleanly.
-///
-/// Deliberately does NOT run a model probe the way [`check_codex_available`]
-/// does. Devin bills every inference call to the user's Cognition account, so a
-/// probe would spend real money on every `cargo test-e2e` run just to decide
-/// whether to spend more. `devin auth status` reaches the account without
-/// inference and distinguishes a logged-out host from a logged-in one.
-pub fn check_devin_available() -> Result<(), String> {
-    install_credential_redaction();
-    if !cli_invocable("devin") {
-        return Err("Devin CLI not installed (could not invoke `devin --version`)".into());
-    }
-
-    let creds = host_home()
-        .join(".local")
-        .join("share")
-        .join("devin")
-        .join("credentials.toml");
-    let creds_is_regular = std::fs::symlink_metadata(&creds)
-        .map(|meta| meta.file_type().is_file())
-        .unwrap_or(false);
-    if !creds_is_regular {
-        return Err("Devin credentials not found at \
-                    ~/.local/share/devin/credentials.toml — log in with `devin auth login`"
-            .into());
-    }
-
-    let status = std::process::Command::new("devin")
-        .args(["auth", "status"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("could not check Devin auth status: {e}"))?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&status.stdout),
-        String::from_utf8_lossy(&status.stderr)
-    );
-    if !status.status.success() || !text.to_ascii_lowercase().contains("logged in") {
-        return Err("Devin is not authenticated — log in with `devin auth login`".into());
-    }
-    Ok(())
-}
-
-/// Import the host user's Devin credentials into the isolated per-test HOME and
-/// seed a config that can run unattended. Returns the strings a successful-run
-/// recording must redact.
-///
-/// Two pieces are non-obvious, and both were measured against devin 3000.3.27
-/// rather than inferred:
-///
-/// - The host `config.json` is copied for its `version` / `devin.org_id` /
-///   `shell.setup_complete` keys. Without them Devin runs its first-run setup
-///   wizard instead of the prompt, and the run ends without doing any work.
-/// - `respect_workspace_trust` is written `false`. Devin refuses to run in an
-///   untrusted directory and the per-test fixture dir is always untrusted. This
-///   is belt-and-braces alongside the CLI flag the test passes — only the flag
-///   is documented to take effect in print mode.
-///
-/// `devin.org_id` identifies the user's Cognition org, so it is returned as a
-/// redaction rather than being allowed into a recorded cast.
-pub fn import_devin_credentials(test_home: &Path) -> std::io::Result<Vec<String>> {
-    let share = host_home().join(".local").join("share").join("devin");
-    let bytes = read_credential_file_no_symlink(
-        &share.join("credentials.toml"),
-        "Devin credentials not found at ~/.local/share/devin/credentials.toml — log in with \
-         `devin auth login`",
-        "~/.local/share/devin/credentials.toml",
-    )?;
-    let dst_share = test_home.join(".local").join("share").join("devin");
-    std::fs::create_dir_all(&dst_share)?;
-    write_credential_file_atomic_0o600(&dst_share.join("credentials.toml"), &bytes)?;
-
-    // Seed the config from the host's so the setup wizard stays out of the way.
-    // A missing or unparsable host config is fine: those keys are simply absent
-    // on a machine that has never run setup, and `check_devin_available` has
-    // already established the account itself is usable.
-    let host_config = host_home()
-        .join(".config")
-        .join("devin")
-        .join("config.json");
-    let mut root: serde_json::Value = std::fs::read(&host_config)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !root.is_object() {
-        root = serde_json::json!({});
-    }
-    let mut redactions = Vec::new();
-    if let Some(org) = root
-        .get("devin")
-        .and_then(|d| d.get("org_id"))
-        .and_then(|v| v.as_str())
-        && !org.is_empty()
-    {
-        redactions.push(org.to_string());
-    }
-    root["respect_workspace_trust"] = serde_json::Value::Bool(false);
-
-    let dst_config_dir = test_home.join(".config").join("devin");
-    std::fs::create_dir_all(&dst_config_dir)?;
-    write_credential_file_atomic_0o600(
-        &dst_config_dir.join("config.json"),
-        serde_json::to_string_pretty(&root)?.as_bytes(),
-    )?;
-    register_diagnostic_redactions(redactions.clone());
-    Ok(redactions)
 }
 
 /// Helper: returns true when `bin --version` exits 0, false otherwise
@@ -8681,8 +8642,8 @@ fn host_home() -> PathBuf {
 ///
 /// # Returns the credential values the recording must redact (issue #502/#785)
 ///
-/// Same contract as [`import_codex_credentials`], [`import_opencode_credentials`]
-/// and [`import_devin_credentials`], and it is the last of the four to get one.
+/// Same contract as [`import_codex_credentials`] and
+/// [`import_opencode_credentials`], and it is the last of them to get one.
 /// This importer used to register NOTHING from the documents it copies, on the
 /// stated ground that "the Claude credential set itself is never rendered (it is
 /// a file the agent reads)". The security audit of PR #805 named that as a
@@ -9629,7 +9590,7 @@ fn write_credential_file_atomic_0o600(dst: &Path, bytes: &[u8]) -> std::io::Resu
 #[derive(Clone, Copy)]
 pub(crate) enum CredentialScope {
     /// Every string of 16 bytes or more, sensitive key name or not. Right for an
-    /// AUTH document — `~/.codex/auth.json`, OpenCode's `auth.json`, Devin's,
+    /// AUTH document — `~/.codex/auth.json`, OpenCode's `auth.json`,
     /// `~/.claude/.credentials.json` — where the floor is what sweeps up
     /// whatever token-shaped field a future release adds under a name this code
     /// does not know. It over-redacts on purpose; the reasoning is in the
@@ -9673,7 +9634,7 @@ pub(crate) enum CredentialScope {
     /// values out of every artifact a developer reads, which is a certain harm
     /// against a narrow one; the residual is real and is covered by the
     /// blocklist framing in
-    /// `docs/develop/e2e-lanes.md` rather than argued away. The way out, if it
+    /// `docs/develop/e2e-credentials.md` rather than argued away. The way out, if it
     /// is ever worth taking, is to widen the high-confidence name fragments or
     /// to treat short values exact-only when the surrounding context is strong
     /// — not to drop the floor globally.
@@ -10010,7 +9971,7 @@ fn import_opencode_credentials(test_home: &Path) -> std::io::Result<Vec<String>>
 /// this function copies those bytes verbatim into every isolated Codex HOME, so
 /// anything that renders codex's auth state — codex itself, an API error body,
 /// a test dumping the file — puts the raw key into `final-grid.*` and
-/// `full-stream.cast`. Same treatment as the OpenCode and Devin importers,
+/// `full-stream.cast`. Same treatment as the OpenCode importer,
 /// through the same `collect_credential_values` policy, and registered for
 /// DIAGNOSTIC redaction here as well so an in-process caller with no `TuiDeck`
 /// (`e2e_codex_worker.rs`) is covered without having to remember to.
@@ -12844,7 +12805,11 @@ impl DaemonProc {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             let out = self.run_schedule_cli(&["run-now", "--name", name]);
-            if out.status.success() {
+            // A run that starts nothing fails too, and says so: its schedule is
+            // registered all the same.
+            if out.status.success()
+                || String::from_utf8_lossy(&out.stderr).starts_with("not started ")
+            {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -13128,12 +13093,6 @@ impl EventSub {
     /// once the subscription is provably live, like that one.
     pub fn subscribe(attach_socket: &Path) -> Self {
         Self::open(attach_socket, false).expect("open SubscribeEvents stream")
-    }
-
-    /// [`Self::subscribe`], opted into the agent-card doorbells (PRD #2374),
-    /// which a plain subscription is never sent.
-    pub fn subscribe_with_agent_cards(attach_socket: &Path) -> Self {
-        Self::open(attach_socket, true).expect("open SubscribeEvents stream")
     }
 
     /// Send a `SubscribeEvents` request, read the `KIND_RESP` ack synchronously

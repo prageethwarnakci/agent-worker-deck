@@ -85,7 +85,7 @@ This sample is biased toward success: it holds only merged PRs. The declared dep
 
 ### The `/land-prs` Step 3 incidents (2026-09-26 and 27)
 
-`/land-prs` Step 3 keeps the instructions; these are the runs each one came from.
+`/land-prs` Step 3 keeps the instructions; these are the runs each one came from. The incidents behind its other steps are in [`merge-procedure-history.md`](merge-procedure-history.md#landing-a-batch).
 
 - **Simulate, do not guess from file lists.** Guessing the order from file overlap held six approved PRs back for no reason on 2026-09-26.
 - **Stack the awaiting-review PRs together.** On 2026-09-26 #1338 and #1331 each merged cleanly on top of the ready stack, and #1331 went `CONFLICTING` the moment #1338 landed.

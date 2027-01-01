@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   BellRing,
@@ -6,7 +6,7 @@ import {
   ChevronRight,
   CircleStop,
   FileCog,
-  IdCard,
+  FileText,
   SquareTerminal,
   Unplug,
   X,
@@ -17,7 +17,6 @@ import type {
   AgentSession,
   AgentTarget,
   InboxAttentionItem,
-  PanelTab,
   RuntimeMode,
   TerminalFeed,
 } from "../types";
@@ -25,31 +24,15 @@ import { terminalInputState, type AgentRecordFreshness, type NoTerminalState } f
 import { blockedReasonText } from "../lib/blockedReason";
 import { restoreWarningText } from "../lib/restoreWarning";
 import { attentionReason, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_ATTENTION_TUI_HINT, INBOX_WORDS } from "../lib/inboxWords";
-import { displayBackgroundWork, displayUptime } from "../lib/displayText";
+import { displayBackgroundWork, displayUptime, plainPath } from "../lib/displayText";
 import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
 import { PullRequestBadge } from "./PullRequestBadge";
-import { OpenPullRequest } from "../lib/prBrowser";
+import { OpenPullRequest } from "../lib/githubLinks";
 import { questionBadgeText } from "../lib/questionAge";
 import { TerminalViewport } from "./TerminalViewport";
 import { reportRefusal, type AppControls } from "../lib/appControls";
-
-const tabs: { id: PanelTab; label: string; icon: typeof SquareTerminal }[] = [
-  { id: "terminal", label: "Terminal", icon: SquareTerminal },
-  /* PR #2491 decision 2026-11-26 — offered wherever the pane has the agent's
-     card (`cardTab`), with or without the experimental flag. */
-  { id: "card", label: "Card", icon: IdCard },
-];
-
-/**
- * The tab this agent's pane actually shows: Card only where the pane has the
- * agent's card (`hasCard`, PR #2491 decision 2026-11-26), Terminal otherwise.
- * Derived, never written back. `App`'s list of shown terminals reads this too,
- * so the two cannot disagree about which panes mounted one.
- */
-function shownPanelTab(tab: PanelTab, hasCard = false): PanelTab {
-  return tab === "card" && hasCard ? "card" : "terminal";
-}
+import type { PaneSteps } from "../lib/paneSteps";
 
 /**
  * Issue #1400 — ONE clock for every tile's TIME reading, however many tiles
@@ -112,22 +95,9 @@ function useTileClock(ticking: boolean): number {
 
 export interface AgentTileProps {
   agent: AgentSession;
-  /**
-   * PR #2491 decision 2026-11-25 — the overview pane's navigation (previous,
-   * next and next needing-you agent), in the header, when the agent's daemon
-   * shows cards.
-   */
-  cardHeader?: { controls: Pick<AppControls, "stepAgentCard"> & Partial<Pick<AppControls, "reportRefused">> };
-  /**
-   * PR #2491 decision 2026-11-26 — the agent's Card tab, beside Terminal:
-   * `panel` is what it shows (rendered only while it is the shown tab), and
-   * `needsYou` puts a bell on the tab and says so in its name. The terminal
-   * stays mounted, in the same box, under the Card tab, so switching tabs
-   * never resizes it.
-   */
-  cardTab?: { panel: ReactNode; needsYou: boolean };
+  /** The pane's moves between agents (previous, next and next needing you) in the header, and why the last one did not happen. */
+  steps?: PaneSteps;
   mode: RuntimeMode;
-  tab: PanelTab;
   terminalFeed?: TerminalFeed;
   /**
    * PRD #1105 — set when this pane has no terminal at all, and why.
@@ -155,7 +125,6 @@ export interface AgentTileProps {
    * and they do not decay the way a status does.
    */
   recordFreshness?: AgentRecordFreshness;
-  onTabChange: (tab: PanelTab) => void;
   /**
    * Both take the COMPOSITE identity since PRD #1105's cross-deck pane: this
    * tile's agent may be on a deck that is not the selected one, and an id alone
@@ -179,6 +148,21 @@ export interface AgentTileProps {
    * not hidden behind it.
    */
   generateConfig?: { context?: Pick<AppControls, "confirmGenerateConfig"> & Partial<Pick<AppControls, "reportRefused">>; notice?: string };
+  /** PRD #3014 — the agent's Brief tab. */
+  brief?: AgentTileBrief;
+}
+
+/** PRD #3014 — the Brief tab beside the terminal, as the shell keeps it for the open agent (`useBriefTab`). */
+export interface AgentTileBrief {
+  /** Whether Brief is the selected tab. */
+  selected: boolean;
+  select: (selected: boolean) => void;
+  /** Whether the agent waits for the user in its terminal. */
+  needsYou: boolean;
+  /** Whether the user opened Brief on this agent since its pane opened: its page is then kept behind the terminal, so what they typed or opened in it is there when they come back. */
+  opened: boolean;
+  /** What the tab draws, given how to go to the terminal. Behind the terminal (`selected` false) it takes no focus and sends nothing. */
+  render: (openTerminal: () => void) => ReactNode;
 }
 
 /**
@@ -202,23 +186,22 @@ function formatTokens(tokens: number): string {
 
 export function AgentTile({
   agent,
-  cardHeader,
-  cardTab,
+  steps,
   mode,
-  tab: storedTab,
   terminalFeed,
   noTerminal,
   recordFreshness = "live",
-  onTabChange,
   onTerminalInput,
   onTerminalResize,
   appliedGeometry,
   onClose,
   stopContext,
   generateConfig,
+  brief,
 }: AgentTileProps) {
+  const briefSelected = brief?.selected === true;
   const generateContext = generateConfig?.context;
-  /* PRD #1401 — the badge opens the in-app browser where the shell offers one. */
+  /* PRD #1401 — the badge opens the pull request where the shell offers it. */
   const openPullRequest = useContext(OpenPullRequest);
   /* PRD #1666 part 2 (G-fix6): keystrokes and sizes carry the incarnation of
      the record this tile renders, so they reach the session attached for that
@@ -235,9 +218,6 @@ export function AgentTile({
   // inline status condition and the composer's own copy of it could.
   const input = terminalInputState(agent);
   const fixture = mode === "fixture";
-  const tab = shownPanelTab(storedTab, cardTab !== undefined);
-  /* The tabs on offer: Terminal, and Card where the pane has the agent's card. */
-  const offeredTabs = tabs.filter(({ id }) => id === "terminal" || cardTab !== undefined);
   /* Issue #1143 — read once, so the header's two live-colour cues and its
      wording cannot disagree about the same record. */
   const held = recordFreshness === "held";
@@ -306,7 +286,7 @@ export function AgentTile({
   /*
    * Issue #2685 — opening an agent's pane puts the keyboard in its terminal,
    * so the user types a prompt without clicking the terminal first. Every way
-   * into one agent's view (a row, a card, the New agent dialog) mounts
+   * into one agent's view (a row, the New agent dialog) mounts
    * this pane, so this is the one place that has to ask, and it asks through
    * the viewport's `focusToken`.
    *
@@ -318,15 +298,17 @@ export function AgentTile({
    * the agent.
    *
    * The deliberate exceptions, each read at the moment the pane opens:
-   * - the pane opens on its Card tab, where the terminal is covered;
    * - the agent has no terminal here (`noTerminal`), or its terminal is
    *   read-only, whose helper textarea is disabled and cannot take focus — so
    *   `Escape` still leaves such a pane;
    * - another dialog has the keyboard (a confirmation), which keeps it.
+   *
+   * While Brief is the selected tab the terminal takes no keyboard at all
+   * (PRD #3014): it is mounted behind it, inert.
    */
   const tileRef = useRef<HTMLElement>(null);
   const focusOnOpen = useRef(false);
-  focusOnOpen.current = tab === "terminal" && !noTerminal && !input.readOnly;
+  focusOnOpen.current = !noTerminal && !input.readOnly && !briefSelected;
   /*
    * One focus request at a time, handed to the viewport for ONE commit and
    * then withdrawn (PR #2686 review). The viewport focuses whenever its token
@@ -393,6 +375,82 @@ export function AgentTile({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [request]);
+  /*
+   * PRD #3014 — a Brief kept behind Terminal is inert, which keeps the user's
+   * keyboard out of it, but not a script of its page: that can still focus
+   * something in the page's frame. The window then hears a blur while the
+   * document still has focus, and the keyboard goes back to what had it.
+   * `document.activeElement` does not tell: it can name the terminal while the
+   * keys go to the frame. The window hears a focus once they really are back,
+   * so it is looked at again until then: the script's focus and this one cross.
+   */
+  const briefPanel = useRef<HTMLDivElement>(null);
+  const briefBehind = brief !== undefined && brief.opened && !briefSelected;
+  useEffect(() => {
+    if (!briefBehind) return;
+    const inBrief = (node: Element | null) => briefPanel.current?.contains(node) === true;
+    let last = inBrief(document.activeElement) ? null : document.activeElement;
+    let taken = false;
+    let checks: number[] = [];
+    const stop = () => { checks.forEach((check) => window.clearTimeout(check)); checks = []; };
+    const giveBack = () => {
+      /* No focus in the document at all is another application's window. */
+      if (!taken || !document.hasFocus()) return;
+      const active = document.activeElement;
+      /* Focusing what the document already calls active does nothing. */
+      if (active instanceof HTMLElement) active.blur();
+      window.focus();
+      if (last instanceof HTMLElement && last.isConnected) last.focus({ preventScroll: true });
+    };
+    const onFocusIn = () => { if (!inBrief(document.activeElement)) last = document.activeElement; };
+    const onFocus = () => { taken = false; };
+    const onBlur = () => {
+      taken = true;
+      stop();
+      checks = [0, 50, 250].map((after) => window.setTimeout(giveBack, after));
+    };
+    document.addEventListener("focusin", onFocusIn);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      stop();
+      document.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [briefBehind]);
+  /*
+   * PRD #3014 — the tab strip. Arrow keys, Home and End move the keyboard
+   * along it, and Enter, Space or a click selects: selecting Brief may ask the
+   * agent for a page, so passing over it asks nothing. Choosing Terminal, here
+   * or from the Brief, puts the keyboard back in the terminal when it takes any.
+   */
+  const tabsId = useId();
+  const terminalTab = useRef<HTMLButtonElement>(null);
+  const briefTab = useRef<HTMLButtonElement>(null);
+  const openTerminal = () => {
+    if (briefSelected) brief?.select(false);
+    if (!noTerminal && !input.readOnly) request();
+    else terminalTab.current?.focus();
+  };
+  const openBrief = () => {
+    briefTab.current?.focus();
+    if (!briefSelected) brief?.select(true);
+  };
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, select: () => void) => {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      select();
+      return;
+    }
+    const other = event.currentTarget === terminalTab.current ? briefTab.current : terminalTab.current;
+    const target = event.key === "ArrowLeft" || event.key === "ArrowRight" ? other : event.key === "Home" ? terminalTab.current : event.key === "End" ? briefTab.current : undefined;
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+  };
+  const terminalNeedsYou = brief?.needsYou === true;
 
   return (
     <article
@@ -409,8 +467,7 @@ export function AgentTile({
         was true earlier. Two facts, two attributes.
       */
       data-agent-record={recordFreshness}
-      /* The seam the stylesheet's pane rules key off, shared with
-         `EndedCardPane`. An attribute selector outranks a bare class even
+      /* The seam the stylesheet's pane rules key off. An attribute selector outranks a bare class even
          inside a media query, so `[data-presentation="overlay"]` overrides the
          `.agent-*` base rules with no stylesheet reordering. */
       data-presentation="overlay"
@@ -526,8 +583,9 @@ export function AgentTile({
         </div>
         <div className="agent-header-actions">
           {/* PR #2491 decision 2026-11-25 — the moves between agents, in the dashboard's order. */}
-          {cardHeader && (
-            <div className="agent-pane-card-nav" role="group" aria-label="Agents">
+          {steps && (
+            <div className="agent-pane-nav" role="group" aria-label="Agents">
+              {steps.notice && <span className="agent-pane-nav-notice" role="status" data-testid="agent-pane-nav-notice">{steps.notice}</span>}
               <button
                 type="button"
                 className="agent-pane-control"
@@ -535,7 +593,7 @@ export function AgentTile({
                 aria-label="Previous agent"
                 title="Previous agent ([)"
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => reportRefusal(cardHeader.controls.stepAgentCard("previous"), cardHeader.controls.reportRefused)}
+                onClick={() => reportRefusal(steps.controls.stepAgent("previous"), steps.controls.reportRefused)}
               ><ChevronLeft size={14} /></button>
               <button
                 type="button"
@@ -544,7 +602,7 @@ export function AgentTile({
                 aria-label="Next agent"
                 title="Next agent (])"
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => reportRefusal(cardHeader.controls.stepAgentCard("next"), cardHeader.controls.reportRefused)}
+                onClick={() => reportRefusal(steps.controls.stepAgent("next"), steps.controls.reportRefused)}
               ><ChevronRight size={14} /></button>
               <button
                 type="button"
@@ -552,7 +610,7 @@ export function AgentTile({
                 data-testid="agent-pane-next-needs-you"
                 title="Next agent that needs you (n)"
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => reportRefusal(cardHeader.controls.stepAgentCard("needs-you"), cardHeader.controls.reportRefused)}
+                onClick={() => reportRefusal(steps.controls.stepAgent("needs-you"), steps.controls.reportRefused)}
               ><BellRing size={13} aria-hidden="true" /><span className="agent-pane-needs-you-words">Next needing you</span></button>
             </div>
           )}
@@ -613,106 +671,125 @@ export function AgentTile({
       </div>
 
       <div className="agent-tabs" role="tablist" aria-label={`${title.shown} details`}>
-        {offeredTabs.map(({ id, label, icon: Icon }) => {
-          /* PR #2491 decision 2026-11-26 — the Card tab's bell while the agent needs you and said in its name. */
-          const named = id === "card" && cardTab?.needsYou ? "Card, needs you" : label;
-          return (
-            <button
-              key={id}
-              className={tab === id ? "is-active" : ""}
-              role="tab"
-              aria-selected={tab === id}
-              aria-label={named}
-              title={named}
-              data-testid={id === "card" ? "agent-card-tab" : undefined}
-              onMouseDown={(event) => event.stopPropagation()}
-              onClick={() => onTabChange(id)}
-            >
-              <Icon size={13} aria-hidden="true" />
-              <span>{label}</span>
-              {id === "card" && cardTab?.needsYou && <em className="agent-tab-bell" data-testid="card-tab-bell"><BellRing size={10} aria-hidden="true" /></em>}
-            </button>
-          );
-        })}
+        <button
+          ref={terminalTab}
+          type="button"
+          id={`${tabsId}-terminal`}
+          className={["is-terminal", briefSelected ? "" : "is-active", terminalNeedsYou ? "needs-you" : ""].filter(Boolean).join(" ")}
+          role="tab"
+          aria-selected={!briefSelected}
+          aria-controls={`${tabsId}-terminal-panel`}
+          tabIndex={briefSelected ? -1 : 0}
+          aria-label={terminalNeedsYou ? "Terminal, Needs you" : "Terminal"}
+          title={terminalNeedsYou ? "Terminal: this agent needs you there" : "Terminal"}
+          onMouseDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => onTabKeyDown(event, openTerminal)}
+          onClick={openTerminal}
+        >
+          <SquareTerminal size={16} aria-hidden="true" />
+          <span>Terminal</span>
+          {terminalNeedsYou && <span className="agent-tab-needs-you"><BellRing size={13} aria-hidden="true" /> Needs you</span>}
+        </button>
+        {brief && (
+          <button
+            ref={briefTab}
+            type="button"
+            id={`${tabsId}-brief`}
+            className={briefSelected ? "is-active" : undefined}
+            role="tab"
+            aria-selected={briefSelected}
+            aria-controls={briefSelected || brief.opened ? `${tabsId}-brief-panel` : undefined}
+            tabIndex={briefSelected ? 0 : -1}
+            aria-label="Brief"
+            title="Brief: the page this agent keeps for you"
+            onMouseDown={(event) => event.stopPropagation()}
+            onKeyDown={(event) => onTabKeyDown(event, openBrief)}
+            onClick={openBrief}
+          >
+            <FileText size={16} aria-hidden="true" />
+            <span>Brief</span>
+          </button>
+        )}
       </div>
 
-      <div className="agent-panel" role="tabpanel" aria-label={tab === "card" ? `${title.shown}'s card` : undefined}>
-        {(tab === "terminal" || tab === "card") && (
-          /*
-            PRD #1105 — `data-terminal-state` is the sibling of the viewport's
-            own `data-input-state`, and it answers the outer question: is there
-            a terminal here at all. `"attached"` is written positively rather
-            than left absent so both directions can be asserted, and so a
-            reader of the DOM never has to infer a state from a missing
-            attribute.
-
-            PR #2491 decision 2026-11-26 — kept mounted, in its own box, while
-            the Card tab is drawn over it (`is-covered` hides it without
-            changing its size), so switching tabs never resizes the agent's
-            terminal.
-          */
-          <div className={`agent-terminal-stack${tab === "card" ? " is-covered" : ""}`} data-terminal-state={noTerminal?.reason ?? "attached"}>
-            {noTerminal ? (
-              /*
-                No `TerminalViewport` — this is the whole point rather than a
-                saving. One mounted here would allocate an xterm and a WebGL
-                context to render nothing, and what the user would read off that
-                black rectangle is a claim about the agent. The box carries the
-                sentence itself and is its own live region: there is no terminal
-                beside it for the sentence to be beside.
-              */
-              <div
-                className="panel-empty terminal-absent"
-                data-testid={`terminal-absent-${agent.id}`}
-                role="status"
-                /* The exact instant behind the sentence's relative age, the
-                   same pairing every other relativised instant in this app
-                   uses (`ActivityDisplay`) — and labelled here rather than
-                   left bare, exactly as the overview's activity and uptime
-                   cells label theirs, because an ISO string alone in a tooltip
-                   says nothing about what it is the time OF. Absent where
-                   there is no held record to date. */
-                title={noTerminal.noticeTitle && `Last reported by the daemon at: ${noTerminal.noticeTitle}`}
-              >
-                <Unplug size={15} aria-hidden="true" />
-                <span>{noTerminal.notice}</span>
-              </div>
-            ) : (
-              <>
-                <TerminalViewport
-                  agentId={agent.id}
-                  /* The agent's OWN deck, never the selected one: the feed is keyed
-                     by the composite identity because ids collide across decks. */
-                  deckId={agent.daemonId}
-                  /* And its daemon process (PRD #1666 part 2, G-fix7): a
-                     restarted deck's agent with the same id has a feed and an
-                     xterm of its own. */
-                  incarnation={agent.incarnation}
-                  label={title.shown}
-                  transcript={agent.transcript}
-                  terminalFeed={terminalFeed}
-                  readOnly={input.readOnly}
-                  inputState={input.state}
-                  focusToken={focusRequest.live ? focusRequest.token : 0}
-                  onInput={handleInput}
-                  onResize={handleResize}
-                  applied={appliedGeometry}
-                />
-                {input.notice && (
-                  <p
-                    className={`terminal-input-status is-${input.tone}`}
-                    data-testid={`terminal-input-status-${agent.id}`}
-                    role="status"
-                  >
-                    <AlertTriangle size={12} aria-hidden="true" />
-                    {input.notice}
-                  </p>
-                )}
-              </>
-            )}
-          </div>
-        )}
-        {tab === "card" && cardTab && <div className="agent-card-tab">{cardTab.panel}</div>}
+      <div className="agent-panels">
+      {/* PRD #3014 — while Brief is selected the terminal stays mounted behind it at its own size, so switching neither restarts it, clears it nor resizes the agent's; hidden and inert, it takes no key and is not read out. */}
+      <div className={`agent-panel${briefSelected ? " is-behind" : ""}`} role="tabpanel" id={`${tabsId}-terminal-panel`} aria-labelledby={`${tabsId}-terminal`} inert={briefSelected} aria-hidden={briefSelected || undefined}>
+        {/*
+          PRD #1105 — `data-terminal-state` is the sibling of the viewport's
+          own `data-input-state`, and it answers the outer question: is there
+          a terminal here at all. `"attached"` is written positively rather
+          than left absent so both directions can be asserted, and so a
+          reader of the DOM never has to infer a state from a missing
+          attribute.
+        */}
+        <div className="agent-terminal-stack" data-terminal-state={noTerminal?.reason ?? "attached"}>
+          {noTerminal ? (
+            /*
+              No `TerminalViewport` — this is the whole point rather than a
+              saving. One mounted here would allocate an xterm and a WebGL
+              context to render nothing, and what the user would read off that
+              black rectangle is a claim about the agent. The box carries the
+              sentence itself and is its own live region: there is no terminal
+              beside it for the sentence to be beside.
+            */
+            <div
+              className="panel-empty terminal-absent"
+              data-testid={`terminal-absent-${agent.id}`}
+              role="status"
+              /* The exact instant behind the sentence's relative age, the
+                 same pairing every other relativised instant in this app
+                 uses (`ActivityDisplay`) — and labelled here rather than
+                 left bare, exactly as the overview's activity and uptime
+                 cells label theirs, because an ISO string alone in a tooltip
+                 says nothing about what it is the time OF. Absent where
+                 there is no held record to date. */
+              title={noTerminal.noticeTitle && `Last reported by the daemon at: ${noTerminal.noticeTitle}`}
+            >
+              <Unplug size={15} aria-hidden="true" />
+              <span>{noTerminal.notice}</span>
+            </div>
+          ) : (
+            <>
+              <TerminalViewport
+                agentId={agent.id}
+                /* The agent's OWN deck, never the selected one: the feed is keyed
+                   by the composite identity because ids collide across decks. */
+                deckId={agent.daemonId}
+                /* And its daemon process (PRD #1666 part 2, G-fix7): a
+                   restarted deck's agent with the same id has a feed and an
+                   xterm of its own. */
+                incarnation={agent.incarnation}
+                label={title.shown}
+                transcript={agent.transcript}
+                terminalFeed={terminalFeed}
+                readOnly={input.readOnly}
+                inputState={input.state}
+                focusToken={focusRequest.live ? focusRequest.token : 0}
+                onInput={handleInput}
+                onResize={handleResize}
+                applied={appliedGeometry}
+              />
+              {input.notice && (
+                <p
+                  className={`terminal-input-status is-${input.tone}`}
+                  data-testid={`terminal-input-status-${agent.id}`}
+                  role="status"
+                >
+                  <AlertTriangle size={12} aria-hidden="true" />
+                  {input.notice}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+      {brief && (briefSelected || brief.opened) && (
+        /* Hidden without leaving the layout: a page's frame loses its document, and what was typed in it, when it is removed, and its height when it has no box. */
+        <div ref={briefPanel} className={`agent-brief${briefSelected ? "" : " is-behind"}`} role="tabpanel" id={`${tabsId}-brief-panel`} aria-labelledby={`${tabsId}-brief`} inert={!briefSelected} aria-hidden={!briefSelected || undefined}>
+          {brief.render(openTerminal)}
+        </div>
+      )}
       </div>
 
       <footer className="agent-footer">
@@ -730,7 +807,7 @@ export function AgentTile({
           lives here, where it is printed, so nothing matches on it. No `title`
           in that case — there is no path to put in one.
         */}
-        <span title={agent.cwd}>{fixture ? agent.worktree : agent.cwd ?? UNREPORTED}</span>
+        <span title={agent.cwd && plainPath(agent.cwd)}>{fixture ? agent.worktree : agent.cwd == null ? UNREPORTED : plainPath(agent.cwd)}</span>
         {agent.activeTool && <strong>{agent.activeTool}</strong>}
       </footer>
     </article>

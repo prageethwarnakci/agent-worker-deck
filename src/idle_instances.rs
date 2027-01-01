@@ -21,7 +21,7 @@
 //! **Idle** ([`is_idle`]) is narrower than `instance list`'s `idle`, which
 //! only says the instance owes no report: the agent must also have no unread
 //! message, and not be working,
-//! waiting for the user (its own hook, or a card it published as `waiting`),
+//! waiting for the user (its own hook, or `dot-agent-deck waiting`),
 //! waiting for a command it started, stopped on an error or blocked by its
 //! provider. An agent that reports no status is idle when it owes nothing.
 //!
@@ -70,10 +70,10 @@ pub struct IdleInstance {
 
 /// Whether an instance is idle: it owes no report and has no unread message
 /// (`busy`), it has not
-/// published a card saying it waits for the user (`card_waiting`), and its
+/// said that it waits for the user (`asks_the_user`), and its
 /// status, when the deck has one, is `Idle`.
-pub fn is_idle(status: Option<&SessionStatus>, busy: bool, card_waiting: bool) -> bool {
-    !busy && !card_waiting && matches!(status, None | Some(SessionStatus::Idle))
+pub fn is_idle(status: Option<&SessionStatus>, busy: bool, asks_the_user: bool) -> bool {
+    !busy && !asks_the_user && matches!(status, None | Some(SessionStatus::Idle))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -263,11 +263,11 @@ fn idle_of(registry: &AgentPtyRegistry, open: Vec<Open>) -> Vec<IdleInstance> {
             // An instance whose agent exited holds no memory and has nothing
             // to come back.
             let agent_id = registry.pane_current_agent_id(&pane)?;
-            let card_waiting = registry
-                .agent_cards()
+            let asks_the_user = registry
+                .agent_waits()
                 .outstanding_waiting(&pane, &agent_id)
                 .is_some();
-            is_idle(status.as_ref(), busy.contains(&pane), card_waiting).then_some(IdleInstance {
+            is_idle(status.as_ref(), busy.contains(&pane), asks_the_user).then_some(IdleInstance {
                 agent_id,
                 orchestration,
             })
@@ -491,6 +491,47 @@ mod tests {
         );
     }
 
+    /// Scenario: Two instances of one orchestration go idle ten minutes apart and stay idle for a week. Each is reminded about at its own four steps, and neither after its last.
+    #[test]
+    #[spec("orchestration/on-demand/022")]
+    fn on_demand_022_instances_idle_apart_keep_their_own_steps() {
+        let mut reminders = Reminders::new(SCHEDULE.to_vec());
+        let at = reminded_at(&mut reminders, Instant::now(), 0..=7 * 24 * 60, |minute| {
+            if minute < 10 {
+                vec![idle("1", "a")]
+            } else {
+                vec![idle("1", "a"), idle("2", "a")]
+            }
+        });
+        assert_eq!(at, [30, 40, 90, 100, 450, 460, 1890, 1900]);
+    }
+
+    /// Scenario: On a schedule of two steps, two instances go idle a minute apart and the first reminder, about the earlier one, waits unread until both are due. One reminder then covers both; it is the earlier one's last, and the later one is reminded about once more and then never.
+    #[test]
+    #[spec("orchestration/on-demand/022")]
+    fn on_demand_022_a_reminder_held_back_covers_instances_at_different_steps() {
+        let start = Instant::now();
+        let mut reminders = Reminders::new(SCHEDULE[..2].to_vec());
+        reminders.observe(&[idle("1", "a")], start);
+        let both = [idle("1", "a"), idle("2", "a")];
+        reminders.observe(&both, start + MIN);
+        let first = start + MIN * 30;
+        assert_eq!(reminders.observe(&both, first), [team("a")]);
+        assert_eq!(reminders.reminded(&both, &team("a"), first), ["1"]);
+        let read = start + MIN * 95;
+        assert_eq!(reminders.observe(&both, read), [team("a")]);
+        assert_eq!(reminders.reminded(&both, &team("a"), read), ["1", "2"]);
+        assert!(reminders.observe(&both, read + MIN * 59).is_empty());
+        let last = read + MIN * 60;
+        assert_eq!(reminders.observe(&both, last), [team("a")]);
+        assert_eq!(reminders.reminded(&both, &team("a"), last), ["2"]);
+        assert!(
+            reminders
+                .observe(&both, last + MIN * 7 * 24 * 60)
+                .is_empty()
+        );
+    }
+
     /// Scenario: A reminder cannot be posted. It stays owed and is due again a minute later, and an instance that was not due yet when another was reminded about keeps its own schedule.
     #[test]
     #[spec("orchestration/on-demand/022")]
@@ -534,7 +575,7 @@ mod tests {
         assert_eq!(reminders.observe(&all, now + MIN * 61), [team("a")]);
     }
 
-    /// Scenario: An instance counts as idle only when it owes no report, has not said on its card that it waits for the user, and its status is Idle or unknown to the deck. Working, waiting, errored and blocked instances never count.
+    /// Scenario: An instance counts as idle only when it owes no report, has not said that it waits for the user, and its status is Idle or unknown to the deck. Working, waiting, errored and blocked instances never count.
     #[test]
     #[spec("orchestration/on-demand/022")]
     fn on_demand_022_only_an_idle_instance_counts() {

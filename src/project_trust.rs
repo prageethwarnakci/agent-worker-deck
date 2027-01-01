@@ -18,6 +18,14 @@
 //! voids the approval; a comment, an unrelated key (`subscribe`,
 //! `take_offers`, `worker_response_timeout_minutes`, …) or a *different*
 //! orchestration changing does not, because none of those reach this record.
+//!
+//! **Versions (issue #3058).** Approving one text does not take back another:
+//! the store keeps every approved text of an orchestration as its own
+//! [`Approval`], so two worktrees on two approved versions both run. A version
+//! counts while a running team uses it and for [`UNUSED_APPROVAL_DAYS`] days
+//! after the last such team stopped ([`Approval::counts`]); after that a team
+//! starting on it is asked again. [`crate::trust_usage`] records the use.
+//!
 //! The store keeps the text itself, so a prompt can say which roles changed;
 //! [`digest`] is SHA-256 over that text and is only ever used to make sure a
 //! client approves exactly what it showed. The config revision
@@ -51,10 +59,11 @@
 //! this user — agents included — can still write the file. Closing that is
 //! control-plane scoping's (#1886), not this module's.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -73,6 +82,24 @@ const STORE_VERSION: u32 = 1;
 /// text of one orchestration), and small enough that a hostile file cannot
 /// make every spawn check allocate without bound.
 const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How many days an approved version keeps counting after the last running
+/// team that used it stopped (issue #3058).
+pub const UNUSED_APPROVAL_DAYS: i64 = 7;
+
+/// How long a [`TeamUse`] is believed without being refreshed. The daemon
+/// refreshes it every [`crate::trust_usage::STAMP_EVERY_MINUTES`], so an older one is
+/// of a daemon that ended without saying so.
+pub const TEAM_USE_FRESH_MINUTES: i64 = 15;
+
+/// How many expired versions of one orchestration are kept, the last used
+/// first. A review needs one to say that its text expired, and a daemon whose
+/// machine slept finds its team's version here.
+const KEPT_EXPIRED: usize = 20;
+/// How many characters of a version's digest `trust list` shows.
+const VERSION_CHARS: usize = 12;
+/// The fewest characters of a version `trust revoke --version` takes.
+pub const MIN_VERSION_CHARS: usize = 6;
 
 /// The CLI verb a refusal names as the fix.
 pub const APPROVE_VERB: &str = "agent-worker-deck trust approve";
@@ -122,7 +149,28 @@ pub fn role_texts(orchestration: &OrchestrationConfig) -> Vec<ApprovedRole> {
         .collect()
 }
 
-/// One remembered approval.
+/// A running team that uses an approved version, as a daemon last saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamUse {
+    /// The team's per-tab token ([`crate::state::OrchestrationIdentity::id`]).
+    pub id: String,
+    /// The title the user knows it by.
+    pub name: String,
+    /// The directory whose config it runs from.
+    pub dir: PathBuf,
+    /// The attach endpoint of the daemon it runs under: a daemon changes only
+    /// its own teams, since two can share one state directory.
+    pub deck: String,
+    pub seen_at: DateTime<Utc>,
+}
+
+impl TeamUse {
+    fn is_fresh(&self, now: DateTime<Utc>) -> bool {
+        now.signed_duration_since(self.seen_at) <= chrono::Duration::minutes(TEAM_USE_FRESH_MINUTES)
+    }
+}
+
+/// One remembered approval: one exact text ("version") of one orchestration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
     /// [`project_identity`] of the config it was given for.
@@ -131,6 +179,77 @@ pub struct Approval {
     /// RFC 3339, UTC.
     pub approved_at: String,
     pub roles: Vec<ApprovedRole>,
+    /// Issue #3058: when a running team last used it, or when it was approved.
+    /// Additive: `None` in an entry an older build wrote, which counts until
+    /// the daemon first records it ([`ApprovalStore::record_use`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<DateTime<Utc>>,
+    /// Issue #3058: the running teams that use it. Additive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<TeamUse>,
+}
+
+impl Approval {
+    fn is_of(&self, project: &Path, orchestration: &str) -> bool {
+        self.project == project && self.orchestration == orchestration
+    }
+
+    /// [`digest`] of the approved text.
+    pub fn digest(&self) -> String {
+        digest(&self.project, &self.orchestration, &self.roles)
+    }
+
+    /// The short name `trust list` shows and `trust revoke --version` takes.
+    pub fn version(&self) -> String {
+        self.digest().chars().take(VERSION_CHARS).collect()
+    }
+
+    /// When it stops counting unless a team uses it before then.
+    pub fn expires_at(&self) -> Option<DateTime<Utc>> {
+        self.last_used_at?
+            .checked_add_signed(chrono::Duration::days(UNUSED_APPROVAL_DAYS))
+    }
+
+    /// Whether it still approves its text: a running team uses it, or the last
+    /// one stopped (or it was approved) at most [`UNUSED_APPROVAL_DAYS`] ago.
+    /// `in_use` holds the digests this process's own teams use: a daemon whose
+    /// machine slept for longer than that has a stale record of teams that
+    /// never stopped.
+    pub fn counts(&self, now: DateTime<Utc>, in_use: &BTreeSet<String>) -> bool {
+        self.last_used_at.is_none()
+            || self.expires_at().is_some_and(|expires| now <= expires)
+            || (!in_use.is_empty() && in_use.contains(&self.digest()))
+    }
+
+    /// The running teams that use it, as far as the record is fresh.
+    pub fn running_teams(&self, now: DateTime<Utc>) -> impl Iterator<Item = &TeamUse> {
+        self.teams.iter().filter(move |team| team.is_fresh(now))
+    }
+}
+
+/// A running team as the daemon sees it now, for [`ApprovalStore::record_use`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningTeam {
+    pub id: String,
+    pub name: String,
+    pub dir: PathBuf,
+    /// The project, approval name and role texts its config reads now; `None`
+    /// when the config cannot be read or no longer names the orchestration.
+    pub reads: Option<(PathBuf, String, Vec<ApprovedRole>)>,
+    /// The [`digest`] of the version this process last knew the team to use,
+    /// or else the one its start was checked against
+    /// ([`crate::trust_usage::checked`]): for a file that was edited before the
+    /// store first recorded the team.
+    pub last: Option<String>,
+}
+
+/// What [`ApprovalStore::revoke_version`] could not do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionNotRevoked {
+    /// No approval has that version.
+    Unknown,
+    /// More than one does.
+    Ambiguous,
 }
 
 /// The whole store, as the file holds it.
@@ -176,6 +295,9 @@ pub enum TrustVerdict {
     Approved,
     /// Nothing was ever approved for this orchestration of this project.
     NeverApproved,
+    /// Issue #3058: exactly this text was approved, but no team used it for
+    /// [`UNUSED_APPROVAL_DAYS`] days, so it is asked about again.
+    Expired,
     /// An approval exists, for different text. `roles` names each current role
     /// whose text differs or that is new; `removed` each approved role the
     /// orchestration no longer has. Both can be empty when only the roles'
@@ -191,11 +313,13 @@ impl TrustVerdict {
         matches!(self, TrustVerdict::Approved)
     }
 
-    /// The wire / CLI word for this verdict.
+    /// The wire / log word for this verdict. An expired approval is
+    /// `never_approved` to a client, which may be older than
+    /// [`ProjectTrustView::expired`] and knows no other word for "ask".
     pub fn word(&self) -> &'static str {
         match self {
             TrustVerdict::Approved => "approved",
-            TrustVerdict::NeverApproved => "never_approved",
+            TrustVerdict::NeverApproved | TrustVerdict::Expired => "never_approved",
             TrustVerdict::Changed { .. } => "changed",
         }
     }
@@ -213,26 +337,55 @@ impl TrustVerdict {
 }
 
 impl ApprovalStore {
-    pub fn find(&self, project: &Path, orchestration: &str) -> Option<&Approval> {
+    /// The approved versions of `orchestration` of `project`, newest approval
+    /// first.
+    pub fn versions<'a>(
+        &'a self,
+        project: &'a Path,
+        orchestration: &'a str,
+    ) -> impl Iterator<Item = &'a Approval> {
         self.approvals
             .iter()
-            .find(|a| a.project == project && a.orchestration == orchestration)
+            .filter(move |a| a.is_of(project, orchestration))
     }
 
-    /// Compare `current` (the orchestration's role texts now) with what was
-    /// approved for `orchestration` of `project`.
+    /// Compare `current` (the orchestration's role texts now, in the config of
+    /// `config_dir`) with every version approved for `orchestration` of
+    /// `project`. For a [`TrustVerdict::Changed`], also answers the approved
+    /// text it was compared with: the version the team in `config_dir` uses,
+    /// else the newest that counts, else the newest.
     pub fn evaluate(
         &self,
         project: &Path,
         orchestration: &str,
+        config_dir: &Path,
         current: &[ApprovedRole],
-    ) -> TrustVerdict {
-        let Some(approval) = self.find(project, orchestration) else {
-            return TrustVerdict::NeverApproved;
-        };
-        if approval.roles == current {
-            return TrustVerdict::Approved;
+        now: DateTime<Utc>,
+        in_use: &BTreeSet<String>,
+    ) -> (TrustVerdict, Option<Vec<ApprovedRole>>) {
+        let versions: Vec<(&Approval, bool)> = self
+            .versions(project, orchestration)
+            .map(|a| (a, a.counts(now, in_use)))
+            .collect();
+        if let Some((_, counts)) = versions.iter().find(|(a, _)| a.roles == current) {
+            let verdict = if *counts {
+                TrustVerdict::Approved
+            } else {
+                TrustVerdict::Expired
+            };
+            return (verdict, None);
         }
+        // The record holds canonical directories.
+        let here = std::fs::canonicalize(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
+        let used_here = |a: &Approval| a.running_teams(now).any(|team| team.dir == here);
+        let Some((approval, _)) = versions
+            .iter()
+            .find(|(a, counts)| *counts && used_here(a))
+            .or_else(|| versions.iter().find(|(_, counts)| *counts))
+            .or_else(|| versions.first())
+        else {
+            return (TrustVerdict::NeverApproved, None);
+        };
         let mut roles = Vec::new();
         for role in current {
             match approval.roles.iter().find(|r| r.name == role.name) {
@@ -249,26 +402,205 @@ impl ApprovalStore {
             .filter(|r| !current.iter().any(|c| c.name == r.name))
             .map(|r| r.name.clone())
             .collect();
-        TrustVerdict::Changed { roles, removed }
+        (
+            TrustVerdict::Changed { roles, removed },
+            Some(approval.roles.clone()),
+        )
     }
 
-    /// Record `roles` as the approved text of `orchestration` of `project`,
-    /// replacing any earlier approval of it.
+    /// Record `roles` as an approved version of `orchestration` of `project`,
+    /// beside its other versions. It goes before them, because a build older
+    /// than issue #3058 reads only the first entry of an orchestration, which
+    /// for it must be the latest approval.
     pub fn approve(
         &mut self,
         project: &Path,
         orchestration: &str,
         roles: Vec<ApprovedRole>,
-        approved_at: chrono::DateTime<chrono::Utc>,
+        approved_at: DateTime<Utc>,
     ) {
-        self.approvals
-            .retain(|a| !(a.project == project && a.orchestration == orchestration));
-        self.approvals.push(Approval {
-            project: project.to_path_buf(),
-            orchestration: orchestration.to_string(),
-            approved_at: approved_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            roles,
+        let mut teams = Vec::new();
+        self.approvals.retain_mut(|a| {
+            let same = a.is_of(project, orchestration) && a.roles == roles;
+            if same {
+                teams.append(&mut a.teams);
+            }
+            !same
         });
+        let at = self
+            .approvals
+            .iter()
+            .position(|a| a.is_of(project, orchestration))
+            .unwrap_or(self.approvals.len());
+        self.approvals.insert(
+            at,
+            Approval {
+                project: project.to_path_buf(),
+                orchestration: orchestration.to_string(),
+                approved_at: approved_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                roles,
+                last_used_at: Some(approved_at),
+                teams,
+            },
+        );
+    }
+
+    /// Issue #3058: record that `teams` are all the teams running under the
+    /// daemon at `deck` now, and drop the oldest expired versions past
+    /// [`KEPT_EXPIRED`]. `in_use` holds the digests that count whatever the
+    /// clock says: those this process recorded last time, and those a start was
+    /// just checked against. Answers whether anything changed that is worth
+    /// writing, and the digest each of `teams` uses, by team id.
+    ///
+    /// A team uses the version its config reads now. When that text is not
+    /// approved (an edit nobody answered yet) or cannot be read, it still uses
+    /// the version it used before. It never brings an expired version back.
+    ///
+    /// Another daemon's version is not dropped for having expired: after a
+    /// sleep its teams may still run, and that daemon has yet to say so.
+    pub fn record_use(
+        &mut self,
+        deck: &str,
+        teams: &[RunningTeam],
+        now: DateTime<Utc>,
+        in_use: &BTreeSet<String>,
+    ) -> (bool, BTreeMap<String, String>) {
+        let counts: Vec<bool> = self
+            .approvals
+            .iter()
+            .map(|a| a.counts(now, in_use))
+            .collect();
+        let find = |wanted: &dyn Fn(&Approval) -> bool| {
+            self.approvals
+                .iter()
+                .zip(&counts)
+                .position(|(a, counts)| *counts && wanted(a))
+        };
+        let mut used_by: Vec<Vec<TeamUse>> = vec![Vec::new(); self.approvals.len()];
+        for team in teams {
+            let reads = team.reads.as_ref().and_then(|(project, name, roles)| {
+                find(&|a| a.is_of(project, name) && a.roles == *roles)
+            });
+            let at = reads
+                .or_else(|| find(&|a| a.teams.iter().any(|t| t.deck == deck && t.id == team.id)))
+                .or_else(|| {
+                    let last = team.last.as_ref()?;
+                    find(&|a| a.digest() == *last)
+                });
+            if let Some(at) = at {
+                used_by[at].push(TeamUse {
+                    id: team.id.clone(),
+                    name: team.name.clone(),
+                    dir: team.dir.clone(),
+                    deck: deck.to_string(),
+                    seen_at: now,
+                });
+            }
+        }
+
+        let mut changed = false;
+        let mut now_used = BTreeMap::new();
+        for (approval, mut ours) in self.approvals.iter_mut().zip(used_by) {
+            let (before, others): (Vec<TeamUse>, Vec<TeamUse>) = approval
+                .teams
+                .iter()
+                .cloned()
+                .partition(|team| team.deck == deck);
+            let fresh: Vec<TeamUse> = others
+                .iter()
+                .filter(|team| team.is_fresh(now))
+                .cloned()
+                .collect();
+            let who = |teams: &[TeamUse]| -> BTreeSet<(String, String, PathBuf)> {
+                teams
+                    .iter()
+                    .map(|t| (t.id.clone(), t.name.clone(), t.dir.clone()))
+                    .collect()
+            };
+            let digest = (!ours.is_empty() || !before.is_empty()).then(|| approval.digest());
+            let due = !ours.is_empty()
+                && approval.last_used_at.is_none_or(|last| {
+                    now.signed_duration_since(last)
+                        >= chrono::Duration::minutes(crate::trust_usage::STAMP_EVERY_MINUTES)
+                });
+            // A team that stopped while this daemon watched stopped now; one
+            // left over from an earlier daemon stopped when that one last saw it.
+            let stopped = ours.is_empty()
+                && !before.is_empty()
+                && digest.as_ref().is_some_and(|d| in_use.contains(d));
+            if let Some(digest) = &digest {
+                now_used.extend(ours.iter().map(|t| (t.id.clone(), digest.clone())));
+            }
+            if who(&before) != who(&ours)
+                || fresh.len() != others.len()
+                || due
+                || approval.last_used_at.is_none()
+            {
+                changed = true;
+                if !ours.is_empty() || stopped || approval.last_used_at.is_none() {
+                    approval.last_used_at = Some(now);
+                }
+                ours.extend(fresh);
+                approval.teams = ours;
+            }
+        }
+
+        let used: BTreeSet<String> = now_used.values().cloned().collect();
+        let mut expired: Vec<usize> = (0..self.approvals.len())
+            .filter(|&at| !self.approvals[at].counts(now, &used))
+            .collect();
+        expired.sort_by_key(|&at| std::cmp::Reverse(self.approvals[at].last_used_at));
+        let mut kept: BTreeMap<(&Path, &str), usize> = BTreeMap::new();
+        let mut dropped = BTreeSet::new();
+        for at in expired {
+            let approval = &self.approvals[at];
+            let of = kept
+                .entry((approval.project.as_path(), approval.orchestration.as_str()))
+                .or_default();
+            *of += 1;
+            if *of > KEPT_EXPIRED {
+                dropped.insert(at);
+            }
+        }
+        if !dropped.is_empty() {
+            changed = true;
+            let mut at = 0;
+            self.approvals.retain(|_| {
+                at += 1;
+                !dropped.contains(&(at - 1))
+            });
+        }
+        (changed, now_used)
+    }
+
+    /// The project a person who typed `typed` means to revoke, where
+    /// `resolved` is its [`project_key_for_revoke`].
+    ///
+    /// `trust list` prints a Windows project without the `\\?\` it is stored
+    /// with ([`plain`]), and a folder that is gone cannot be resolved back to
+    /// that spelling. So an approval listed as exactly `typed` is the one meant,
+    /// before `resolved` is asked: Windows resolves `C:\proj.` to `C:\proj`,
+    /// which can be another project. No project is stored with that prefix on
+    /// another platform, and there this answers `resolved`.
+    pub fn key_to_revoke(&self, typed: &Path, resolved: PathBuf) -> PathBuf {
+        let stored = || self.approvals.iter().map(|a| &a.project);
+        let listed_as = |shown: &Path| {
+            stored().find(|project| {
+                // Not `plain`, which would make two names that are not
+                // Unicode the same one.
+                project.to_str().is_some_and(|text| {
+                    let plain = crate::platform::paths::without_verbatim_prefix(text);
+                    plain != text && Path::new(plain.as_ref()) == shown
+                })
+            })
+        };
+        if let Some(project) = listed_as(typed) {
+            return project.clone();
+        }
+        if stored().any(|project| *project == resolved) {
+            return resolved;
+        }
+        listed_as(&resolved).cloned().unwrap_or(resolved)
     }
 
     /// Remove the approvals of `project` — of `orchestration` only, when
@@ -279,6 +611,33 @@ impl ApprovalStore {
             !(a.project == project && orchestration.is_none_or(|name| a.orchestration == name))
         });
         before - self.approvals.len()
+    }
+
+    /// Issue #3058: remove the one approval whose [`Approval::digest`] starts
+    /// with `version`, of `project` and `orchestration` only when named, and
+    /// answer it.
+    pub fn revoke_version(
+        &mut self,
+        version: &str,
+        project: Option<&Path>,
+        orchestration: Option<&str>,
+    ) -> Result<Approval, VersionNotRevoked> {
+        let version = version.to_ascii_lowercase();
+        if version.len() < MIN_VERSION_CHARS {
+            return Err(VersionNotRevoked::Unknown);
+        }
+        let mut matching = self.approvals.iter().enumerate().filter(|(_, a)| {
+            project.is_none_or(|p| a.project == p)
+                && orchestration.is_none_or(|o| a.orchestration == o)
+                && a.digest().starts_with(&version)
+        });
+        let Some((at, _)) = matching.next() else {
+            return Err(VersionNotRevoked::Unknown);
+        };
+        if matching.next().is_some() {
+            return Err(VersionNotRevoked::Ambiguous);
+        }
+        Ok(self.approvals.remove(at))
     }
 }
 
@@ -358,6 +717,7 @@ pub fn approval_name(project: &Path, config_dir: &Path, loaded_name: &str) -> St
 /// The best spelling of `dir` for a store key when it may no longer exist
 /// (revoking an approval whose project is gone): its identity when it
 /// resolves, otherwise the path made absolute as written.
+/// [`ApprovalStore::key_to_revoke`] finds the stored spelling of it.
 pub fn project_key_for_revoke(dir: &Path) -> PathBuf {
     match project_identity(dir) {
         Ok(project) => project,
@@ -508,6 +868,13 @@ fn read_store(dir: &TrustedDir) -> io::Result<ApprovalStore> {
 
 fn write_store(dir: &TrustedDir, store: &ApprovalStore) -> io::Result<()> {
     let text = serde_json::to_string_pretty(store).map_err(io::Error::other)?;
+    // One byte for the newline. Written larger, no check could read it again.
+    if text.len() as u64 + 1 > MAX_STORE_BYTES {
+        return Err(io::Error::other(
+            "the approved texts are larger together than the store may be; remove versions you \
+             no longer need with agent-worker-deck trust revoke --version",
+        ));
+    }
     write_replacing(dir, STORE_FILE, &text)
 }
 
@@ -612,19 +979,26 @@ impl TrustCheck {
     ) -> Self {
         let roles = role_texts(orchestration);
         let name = approval_name(&project, config_dir, &orchestration.name);
-        let verdict = store.evaluate(&project, &name, &roles);
-        let approved_roles = match &verdict {
-            TrustVerdict::Changed { .. } => store.find(&project, &name).map(|a| a.roles.clone()),
-            TrustVerdict::Approved | TrustVerdict::NeverApproved => None,
-        };
-        TrustCheck {
+        let (verdict, approved_roles) = store.evaluate(
+            &project,
+            &name,
+            config_dir,
+            &roles,
+            Utc::now(),
+            &crate::trust_usage::in_use(),
+        );
+        let check = TrustCheck {
             project,
             config_dir: config_dir.to_path_buf(),
             orchestration: name,
             roles,
             verdict,
             approved_roles,
+        };
+        if check.verdict.is_approved() {
+            crate::trust_usage::checked(&check);
         }
+        check
     }
 
     /// [`digest`] of this check's text.
@@ -644,6 +1018,99 @@ impl TrustCheck {
             &self.verdict,
         ))
     }
+
+    /// [`Self::refusal`] for a lead that is brought back in the folder it was
+    /// in, `loaded_name` being its team's name in the config there. That folder
+    /// cannot be renamed: a running lead is in it, and an interrupted one would
+    /// not be found again. So where no command can hold it, the person approves
+    /// the team in the New Agent form, which gives the folder to no shell.
+    /// Blocking.
+    pub fn restore_refusal(&self, loaded_name: &str) -> Option<String> {
+        self.restore_refusal_for(loaded_name, cfg!(windows))
+    }
+
+    /// [`Self::restore_refusal`] with the host as a parameter.
+    fn restore_refusal_for(&self, loaded_name: &str, windows_host: bool) -> Option<String> {
+        if self.verdict.is_approved() {
+            return None;
+        }
+        let how = self.approve_where_it_is(loaded_name, ", then try again.", windows_host);
+        Some(refusal_with(
+            &self.project,
+            &self.orchestration,
+            &self.verdict,
+            &how,
+        ))
+    }
+
+    /// [`Self::refusal`] for an orchestrator that runs, whose instructions are
+    /// not sent again. As in [`Self::restore_refusal`], its folder cannot be
+    /// renamed. Blocking.
+    pub fn rearm_refusal(&self, loaded_name: &str, windows_host: bool) -> Option<String> {
+        if self.verdict.is_approved() {
+            return None;
+        }
+        Some(refusal_with(
+            &self.project,
+            &self.orchestration,
+            &self.verdict,
+            &self.approve_a_running(loaded_name, windows_host),
+        ))
+    }
+
+    /// How a person approves the text of an orchestrator that runs, and when it
+    /// then gets its instructions.
+    fn approve_a_running(&self, loaded_name: &str, windows_host: bool) -> String {
+        const THEN: &str = ". The coordinator gets its instructions after its next compaction or \
+                            /clear.";
+        self.approve_where_it_is(loaded_name, THEN, windows_host)
+    }
+
+    /// How a person approves this text while its folder keeps its name: with
+    /// the command, or, where none can hold the folder, in the New Agent form,
+    /// `then` ending that sentence.
+    fn approve_where_it_is(&self, loaded_name: &str, then: &str, windows_host: bool) -> String {
+        let from_the_form =
+            match from_terminal_for(&self.config_dir, &self.orchestration, windows_host) {
+                FromTerminal::Run { .. } => None,
+                FromTerminal::First(_) => self.where_the_form_approves(loaded_name),
+            };
+        match from_the_form {
+            Some((folder, name)) => format!(
+                "Approve it in the deck: open the New Agent form on the folder {}, choose \
+                 '{name}' and approve it. That also starts the team there: close that one{then}",
+                plain(&folder)
+            ),
+            None => how_to_approve_for(
+                ApproveAfter::Refused,
+                &self.config_dir,
+                &self.orchestration,
+                windows_host,
+            ),
+        }
+    }
+
+    /// The folder on which the New Agent form approves exactly this text, and
+    /// the orchestration's name there: the project's, while its config has the
+    /// same team, else the one the text was read in, since an approval covers
+    /// one text. `None` when the form lists neither.
+    fn where_the_form_approves(&self, loaded_name: &str) -> Option<(PathBuf, String)> {
+        let in_project = || {
+            let config = read_config(&self.project).ok()?;
+            let same = config.orchestrations.iter().find(|orchestration| {
+                approval_name(&self.project, &self.project, &orchestration.name)
+                    == self.orchestration
+                    && role_texts(orchestration) == self.roles
+            })?;
+            Some((self.project.clone(), same.name.clone()))
+        };
+        let listed = |(folder, _): &(PathBuf, String)| {
+            crate::authoring_seeds::is_safe_authoring_path(&plain(folder))
+        };
+        in_project()
+            .filter(listed)
+            .or_else(|| Some((self.config_dir.clone(), loaded_name.to_string())).filter(listed))
+    }
 }
 
 /// The refusal text: names the orchestration, the project, whether it was never
@@ -661,14 +1128,23 @@ pub fn refusal_text(
     orchestration: &str,
     verdict: &TrustVerdict,
 ) -> String {
+    refusal_with(
+        project,
+        orchestration,
+        verdict,
+        &how_to_approve(ApproveAfter::Refused, config_dir, orchestration),
+    )
+}
+
+/// [`refusal_text`] with what the person does as `how`.
+fn refusal_with(project: &Path, orchestration: &str, verdict: &TrustVerdict, how: &str) -> String {
     let Some(state) = verdict_phrase(verdict) else {
         return String::new();
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{orchestration}' of project {} {state}, so nothing from it was \
-         started. Review and approve it from a terminal outside the deck with: {}",
-        project.display(),
-        approve_command(config_dir, orchestration)
+         started. {how}",
+        plain(project),
     ))
 }
 
@@ -688,17 +1164,20 @@ pub fn requested_refusal_text(check: &TrustCheck, told: bool) -> String {
         return String::new();
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
-        "orchestration '{}' of project {} {state}, so nothing from it was started. {} {} \
-         Or approve it from a terminal outside the deck with: {}",
+        "orchestration '{}' of project {} {state}, so nothing from it was started. {} {} {}",
         check.orchestration,
-        check.project.display(),
+        plain(&check.project),
         REQUESTED_IN_DECK,
         if told {
             REQUESTED_WILL_TELL
         } else {
             REQUESTED_RETRY
         },
-        approve_command(&check.config_dir, &check.orchestration)
+        how_to_approve(
+            ApproveAfter::Requested,
+            &check.config_dir,
+            &check.orchestration
+        )
     ))
 }
 
@@ -753,9 +1232,8 @@ pub fn request_answer_notice(
             "approval request closed",
             format!(
                 "The deck's request to approve orchestration '{orchestration}' of project \
-                 {project} closed without an answer: its .dot-agent-deck.toml now reads \
-                 differently, here or in another worktree of the project, or no longer names \
-                 it. Retry your {verbs} if you still need it; if that is refused too, the deck \
+                 {project} closed without an answer: the .dot-agent-deck.toml it was read from \
+                 now reads differently or no longer names it. Retry your {verbs} if you still need it; if that is refused too, the deck \
                  asks the user again."
             ),
         ),
@@ -779,11 +1257,14 @@ pub fn declined_refusal_text(check: &TrustCheck) -> String {
     };
     crate::untrusted_text::escape_control_and_bidi(&format!(
         "orchestration '{}' of project {} {state} and {DECLINED_IN_DECK}, so nothing from it \
-         was started. To start it, approve it from the deck's New Agent form or from a \
-         terminal outside the deck with: {}",
+         was started. {}",
         check.orchestration,
-        check.project.display(),
-        approve_command(&check.config_dir, &check.orchestration)
+        plain(&check.project),
+        how_to_approve(
+            ApproveAfter::Declined,
+            &check.config_dir,
+            &check.orchestration
+        )
     ))
 }
 
@@ -794,6 +1275,10 @@ pub fn verdict_phrase(verdict: &TrustVerdict) -> Option<String> {
     Some(match verdict {
         TrustVerdict::Approved => return None,
         TrustVerdict::NeverApproved => "was never approved".to_string(),
+        TrustVerdict::Expired => format!(
+            "was approved, but that approval expired (no running team used it for \
+             {UNUSED_APPROVAL_DAYS} days)"
+        ),
         TrustVerdict::Changed { roles, removed } => {
             let mut named: Vec<String> = roles
                 .iter()
@@ -812,14 +1297,135 @@ pub fn verdict_phrase(verdict: &TrustVerdict) -> Option<String> {
     })
 }
 
+/// `path` as a user knows it, without the prefix Windows' canonical paths carry.
+pub(crate) fn plain(path: &Path) -> String {
+    crate::platform::paths::without_verbatim_prefix(&path.to_string_lossy()).into_owned()
+}
+
+/// How a person approves an orchestration from a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FromTerminal {
+    /// By running this command.
+    Run {
+        command: String,
+        /// The orchestration's name is left out, so the command covers every
+        /// orchestration of the project.
+        every: bool,
+    },
+    /// Not before doing this ([`crate::platform::paths::pasted_untrusted_folder`]):
+    /// no command can hold the folder.
+    First(String),
+}
+
 /// `dot-agent-deck trust approve <dir> --orchestration <name>`, each argument
-/// quoted for a POSIX shell when it needs it.
-pub fn approve_command(config_dir: &Path, orchestration: &str) -> String {
-    format!(
-        "{APPROVE_VERB} {} --orchestration {}",
-        crate::platform::paths::shell_quote_if_needed(&config_dir.to_string_lossy()),
-        crate::platform::paths::shell_quote_if_needed(orchestration)
-    )
+/// quoted for the terminal a person pastes it into when it needs it.
+///
+/// Both come from the project, which is not trusted when this is shown. So on
+/// Windows ([`crate::platform::paths::pasted_untrusted_word`]) a name a shell
+/// could take for something else is left out, and the command then shows every
+/// orchestration of the folder before it asks; and for such a folder there is
+/// no command. The person is then never sent into the folder to run one there:
+/// `cmd.exe` looks for a program in the current folder first, so it would run
+/// the project's own `dot-agent-deck.bat`.
+pub fn from_terminal(config_dir: &Path, orchestration: &str) -> FromTerminal {
+    from_terminal_for(config_dir, orchestration, cfg!(windows))
+}
+
+/// [`from_terminal`] with the host as a parameter, so both spellings are
+/// tested on every host.
+fn from_terminal_for(config_dir: &Path, orchestration: &str, windows_host: bool) -> FromTerminal {
+    use crate::platform::paths::{pasted_untrusted_folder, pasted_untrusted_word};
+    let folder = match pasted_untrusted_folder(&config_dir.to_string_lossy(), windows_host) {
+        Ok(folder) => folder,
+        Err(first) => return FromTerminal::First(first),
+    };
+    match pasted_untrusted_word(orchestration, windows_host) {
+        Some(name) => FromTerminal::Run {
+            command: format!("{APPROVE_VERB} {folder} --orchestration {name}"),
+            every: false,
+        },
+        None => FromTerminal::Run {
+            command: format!("{APPROVE_VERB} {folder}"),
+            every: true,
+        },
+    }
+}
+
+/// The command of [`from_terminal`], or `None` when there is none.
+pub fn approve_command(config_dir: &Path, orchestration: &str) -> Option<String> {
+    approve_command_for(config_dir, orchestration, cfg!(windows))
+}
+
+/// [`approve_command`] with the host as a parameter.
+pub(crate) fn approve_command_for(
+    config_dir: &Path,
+    orchestration: &str,
+    windows_host: bool,
+) -> Option<String> {
+    match from_terminal_for(config_dir, orchestration, windows_host) {
+        FromTerminal::Run { command, .. } => Some(command),
+        FromTerminal::First(_) => None,
+    }
+}
+
+/// What a message says of a command with [`FromTerminal::Run`]'s `every`.
+pub const COVERS_EVERY: &str = "which covers every orchestration of the project";
+
+/// What follows [`FromTerminal::First`] in a message.
+pub const THEN_APPROVE: &str = "then start the orchestration again and approve it.";
+
+/// The message a [`from_terminal`] ends, which decides how it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApproveAfter {
+    /// The message names no other way: [`refusal_text`], a refused re-arm.
+    Refused,
+    /// The deck asked the attached clients: [`requested_refusal_text`].
+    Requested,
+    /// The user declined it: [`declined_refusal_text`].
+    Declined,
+}
+
+/// The end of a refusal: how a person approves `orchestration` of the config in
+/// `config_dir`. It ends in the command when there is one.
+pub fn how_to_approve(after: ApproveAfter, config_dir: &Path, orchestration: &str) -> String {
+    how_to_approve_for(after, config_dir, orchestration, cfg!(windows))
+}
+
+/// [`how_to_approve`] with the host as a parameter.
+fn how_to_approve_for(
+    after: ApproveAfter,
+    config_dir: &Path,
+    orchestration: &str,
+    windows_host: bool,
+) -> String {
+    match from_terminal_for(config_dir, orchestration, windows_host) {
+        FromTerminal::Run { command, every } => {
+            let lead = match after {
+                ApproveAfter::Refused => "Review and approve it",
+                ApproveAfter::Requested => "Or approve it",
+                ApproveAfter::Declined => {
+                    "To start it, approve it from the deck's New Agent form or"
+                }
+            };
+            let with = if every {
+                format!("with this command, {COVERS_EVERY}")
+            } else {
+                "with".to_string()
+            };
+            format!("{lead} from a terminal outside the deck {with}: {command}")
+        }
+        FromTerminal::First(first) => {
+            let lead = match after {
+                ApproveAfter::Refused => "First",
+                ApproveAfter::Requested => "Or, to approve it from a terminal, first",
+                ApproveAfter::Declined => {
+                    "To start it, approve it from the deck's New Agent form. To approve it from a \
+                     terminal instead, first"
+                }
+            };
+            format!("{lead} {first}, {THEN_APPROVE}")
+        }
+    }
 }
 
 /// The one check every daemon-resolved unattended spawn makes: re-read the
@@ -871,7 +1477,7 @@ pub fn log_refusal(path: &str, check: &TrustCheck) {
         tracing::warn!(
             path,
             project = %crate::untrusted_text::escape_control_and_bidi(
-                &check.project.display().to_string()
+                &plain(&check.project)
             ),
             orchestration = %crate::untrusted_text::escape_control_and_bidi(&check.orchestration),
             verdict = check.verdict.word(),
@@ -1005,16 +1611,14 @@ impl std::fmt::Display for TrustError {
             TrustError::NoConfig(dir) => write!(
                 f,
                 "{} has no {}",
-                dir.display(),
+                plain(dir),
                 crate::project_config::CONFIG_FILE_NAME
             ),
             TrustError::Config(e) => write!(f, "{e}"),
             TrustError::NoOrchestration { config_dir, name } => write!(
                 f,
                 "{} declares no orchestration named '{name}'",
-                config_dir
-                    .join(crate::project_config::CONFIG_FILE_NAME)
-                    .display()
+                plain(&config_dir.join(crate::project_config::CONFIG_FILE_NAME))
             ),
             TrustError::Store(e) => write!(f, "the project trust store: {e}"),
         }
@@ -1086,11 +1690,16 @@ pub struct ProjectTrustView {
     /// `approved`, `never_approved` or `changed`.
     pub state: String,
     pub roles: Vec<TrustRoleView>,
+    /// Issue #3058: the state is `never_approved` because the approval of
+    /// exactly this text expired ([`TrustVerdict::Expired`]). Additive and
+    /// optional: a client that does not know it says "not approved before".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
     /// Roles the approval had that the orchestration no longer has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_roles: Vec<String>,
-    /// Issue #2936: the full text of every role as it was approved, in the
-    /// approval's order, when `state` is `changed`, so a client can show what
+    /// Issue #2936: the full text of every role of the approved version it is
+    /// compared with ([`ApprovalStore::evaluate`]), in the approval's order, when `state` is `changed`, so a client can show what
     /// changed ([`crate::trust_diff::ReviewChange::of`]). Only shown: it is no
     /// part of `digest` and nothing of it is approved. Additive and optional:
     /// absent from a daemon older than the field and past
@@ -1109,6 +1718,23 @@ pub struct ProjectTrustView {
     pub config_revision: Option<String>,
 }
 
+impl ProjectTrustView {
+    /// How a person approves this text for an orchestrator that runs in
+    /// [`Self::config_dir`], whose team is called `loaded_name` in the config
+    /// there ([`TrustCheck::rearm_refusal`]). Blocking.
+    pub fn how_to_approve_a_running(&self, loaded_name: &str, windows_host: bool) -> String {
+        TrustCheck {
+            project: PathBuf::from(&self.project),
+            config_dir: PathBuf::from(&self.config_dir),
+            orchestration: self.orchestration.clone(),
+            roles: self.roles.iter().map(|role| role.text.clone()).collect(),
+            verdict: TrustVerdict::NeverApproved,
+            approved_roles: None,
+        }
+        .approve_a_running(loaded_name, windows_host)
+    }
+}
+
 /// One role in a [`ProjectTrustView`]: its recorded text and how it compares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustRoleView {
@@ -1124,10 +1750,11 @@ impl TrustCheck {
     /// This check as a client is shown it.
     pub fn view(&self) -> ProjectTrustView {
         ProjectTrustView {
-            project: self.project.display().to_string(),
-            config_dir: self.config_dir.display().to_string(),
+            project: plain(&self.project),
+            config_dir: plain(&self.config_dir),
             orchestration: self.orchestration.clone(),
             state: self.verdict.word().to_string(),
+            expired: self.verdict == TrustVerdict::Expired,
             roles: self
                 .roles
                 .iter()
@@ -1287,20 +1914,11 @@ start = true
             .expect("an unapproved orchestration is refused");
         assert!(refusal.contains("'team'"), "{refusal}");
         assert!(refusal.contains("never approved"), "{refusal}");
-        assert!(
-            refusal.contains(&check.project.display().to_string()),
-            "{refusal}"
-        );
-        // The folder is quoted for the shell when it needs it, as every
-        // Windows path does for its `\`.
-        let folder = if cfg!(windows) {
-            format!("'{}'", project.display())
-        } else {
-            project.display().to_string()
-        };
+        assert!(refusal.contains(&plain(&check.project)), "{refusal}");
         assert!(
             refusal.contains(&format!(
-                "agent-worker-deck trust approve {folder} --orchestration team"
+                "agent-worker-deck trust approve {} --orchestration team",
+                project.display()
             )),
             "{refusal}"
         );
@@ -1650,6 +2268,72 @@ prompt_template = "Be brief."
         );
     }
 
+    /// PRD #2828: a lead that is brought back stays in its folder, so when no
+    /// command can hold that folder its refusal does not say to rename it, but
+    /// names a folder to approve the team on in the New Agent form. That is the
+    /// project's while its team is the lead's, and approving it there covers the
+    /// lead's worktree. Once the two differ it does not, and the worktree is
+    /// named, whose approval does.
+    #[test]
+    fn a_lead_in_a_hostile_folder_is_approved_from_the_form() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let store = TrustStore::at(scratch.path().join("state"));
+        let repo = scratch.path().join("repo");
+        write_config(&repo, TEAM);
+        git(&repo, scratch.path(), &["init", "--quiet"]);
+        crate::worktree_owner::pin_fixture_eol(&repo, scratch.path());
+        git(&repo, scratch.path(), &["add", "."]);
+        git(&repo, scratch.path(), &["commit", "--quiet", "-m", "init"]);
+        let unit = scratch.path().join("repo-$unit");
+        let path = unit.to_string_lossy().into_owned();
+        let args = ["worktree", "add", "--quiet", "-b", "unit", &path];
+        git(&repo, scratch.path(), &args);
+        let main = std::fs::canonicalize(&repo).unwrap();
+        let refusal = |windows| {
+            let check = inspect(&store, &unit, "team").unwrap();
+            check.restore_refusal_for("team", windows)
+        };
+        let form_on = |folder: &Path| format!("New Agent form on the folder {},", plain(folder));
+
+        let told = refusal(true).unwrap();
+        assert!(told.contains(&form_on(&main)), "{told}");
+        assert!(!told.contains("rename"), "{told}");
+        assert!(told.contains("close that one, then try again"), "{told}");
+        approve_now(&store, &repo, "team");
+        assert_eq!(refusal(true), None, "what it says to do is enough");
+
+        write_config(&unit, &TEAM.replace("claude", "claude --yolo"));
+        let told = refusal(true).unwrap();
+        assert!(told.contains(&form_on(&unit)), "{told}");
+        approve_now(&store, &unit, "team");
+        assert_eq!(refusal(true), None, "what it says to do is enough");
+
+        // An orchestrator that runs there is told the same, and when it gets
+        // its instructions, whichever check refused it.
+        write_config(&unit, &TEAM.replace("claude", "claude --other"));
+        let check = inspect(&store, &unit, "team").unwrap();
+        for told in [
+            check.rearm_refusal("team", true).unwrap(),
+            check.view().how_to_approve_a_running("team", true),
+        ] {
+            assert!(told.contains(&form_on(&unit)), "{told}");
+            assert!(!told.contains("rename"), "{told}");
+            assert!(told.ends_with("next compaction or /clear."), "{told}");
+        }
+        approve_now(&store, &unit, "team");
+        let check = inspect(&store, &unit, "team").unwrap();
+        assert_eq!(check.rearm_refusal("team", true), None);
+
+        // Issue #3058: the project's own text, approved first, still counts.
+        write_config(&unit, TEAM);
+        assert_eq!(refusal(false), None);
+
+        // Where a command can hold the folder, it is still the command.
+        write_config(&unit, &TEAM.replace("claude", "claude --never-approved"));
+        let told = refusal(false).unwrap();
+        assert!(told.contains(APPROVE_VERB), "{told}");
+    }
+
     /// Qodo's finding on PR #2256: an orchestration with no `name` is loaded
     /// under the directory's basename, which differs in a linked worktree, so
     /// its approval is keyed on the project's basename instead. The approval
@@ -1735,11 +2419,378 @@ prompt_template = "Be brief."
         assert_ne!(base, digest(Path::new("/p"), "o", &other));
     }
 
+    fn text(command: &str) -> Vec<ApprovedRole> {
+        vec![ApprovedRole {
+            name: "lead".into(),
+            command: command.into(),
+            agent: None,
+            start: true,
+            clear: true,
+            description: None,
+            prompt_template: None,
+        }]
+    }
+
+    fn running(id: &str, dir: &str, command: &str) -> RunningTeam {
+        RunningTeam {
+            id: id.into(),
+            name: format!("run {id}"),
+            dir: dir.into(),
+            reads: Some(("/p".into(), "team".into(), text(command))),
+            last: None,
+        }
+    }
+
+    fn digests(used: BTreeMap<String, String>) -> BTreeSet<String> {
+        used.into_values().collect()
+    }
+
+    fn judge(store: &ApprovalStore, command: &str, now: DateTime<Utc>) -> TrustVerdict {
+        store
+            .evaluate(
+                Path::new("/p"),
+                "team",
+                Path::new("/p"),
+                &text(command),
+                now,
+                &BTreeSet::new(),
+            )
+            .0
+    }
+
+    /// Issue #3058: approving a second text leaves the first approved, and the
+    /// newest is the first entry, the one an older build reads.
+    #[test]
+    fn approving_one_version_keeps_the_others() {
+        let mut store = ApprovalStore::default();
+        let now = Utc::now();
+        for command in ["a", "b", "a"] {
+            store.approve(Path::new("/p"), "team", text(command), now);
+        }
+        assert_eq!(store.approvals.len(), 2, "one entry a version");
+        assert_eq!(store.approvals[0].roles, text("a"));
+        assert_eq!(judge(&store, "a", now), TrustVerdict::Approved);
+        assert_eq!(judge(&store, "b", now), TrustVerdict::Approved);
+        assert!(matches!(
+            judge(&store, "c", now),
+            TrustVerdict::Changed { .. }
+        ));
+    }
+
+    /// Issue #3058: a version counts while a team uses it and for seven days
+    /// after the last one stopped; then its text is asked about again, and a
+    /// team that starts on it does not bring it back.
+    #[test]
+    fn a_version_expires_seven_days_after_its_last_team_stopped() {
+        let mut store = ApprovalStore::default();
+        let start = Utc::now();
+        let day = |n: i64| start + chrono::Duration::days(n);
+        store.approve(Path::new("/p"), "team", text("a"), start);
+        store.approve(Path::new("/p"), "team", text("b"), start);
+
+        let mut used = BTreeSet::new();
+        for n in 0..=20 {
+            let (changed, now_used) =
+                store.record_use("deck", &[running("1", "/wt", "a")], day(n), &used);
+            assert!(changed);
+            used = digests(now_used);
+        }
+        assert_eq!(judge(&store, "a", day(20)), TrustVerdict::Approved);
+        assert_eq!(
+            judge(&store, "b", day(20)),
+            TrustVerdict::Expired,
+            "nobody used it, and its text is still known while another version counts"
+        );
+
+        let (_, used) = store.record_use("deck", &[], day(21), &used);
+        assert!(used.is_empty());
+        assert_eq!(judge(&store, "a", day(28)), TrustVerdict::Approved);
+        let late = day(28) + chrono::Duration::minutes(1);
+        assert_eq!(judge(&store, "a", late), TrustVerdict::Expired);
+        assert!(
+            TrustVerdict::Expired.word() == "never_approved",
+            "the word an older client asks on"
+        );
+        let (_, used) = store.record_use("deck", &[running("2", "/wt", "a")], late, &digests(used));
+        assert!(used.is_empty());
+        assert_eq!(judge(&store, "a", late), TrustVerdict::Expired);
+        store.approve(Path::new("/p"), "team", text("a"), late);
+        assert_eq!(judge(&store, "a", late), TrustVerdict::Approved);
+    }
+
+    /// Issue #3058: teams left in the record by a daemon that ended do not
+    /// restart the seven days, and two daemons sharing a store leave each
+    /// other's teams alone.
+    #[test]
+    fn a_daemon_changes_only_its_own_teams() {
+        let mut store = ApprovalStore::default();
+        let start = Utc::now();
+        store.approve(Path::new("/p"), "team", text("a"), start);
+        let none = BTreeSet::new();
+        store.record_use("one", &[running("1", "/p", "a")], start, &none);
+        store.record_use("two", &[running("2", "/wt", "a")], start, &none);
+        let names = |store: &ApprovalStore| {
+            let mut ids: Vec<String> = store.approvals[0]
+                .teams
+                .iter()
+                .map(|t| t.id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(names(&store), ["1", "2"]);
+
+        // `one` restarts five days later: `in_use` is empty, its team is gone.
+        let later = start + chrono::Duration::days(5);
+        assert!(store.record_use("one", &[], later, &none).0);
+        assert!(names(&store).is_empty(), "and the stale one of `two`");
+        assert_eq!(store.approvals[0].last_used_at, Some(start));
+    }
+
+    /// PR #3082 review: two daemons share a store, their teams on different
+    /// versions, and the machine sleeps past the limit. Whichever looks first
+    /// leaves the other's version for it to find.
+    #[test]
+    fn a_long_sleep_costs_neither_daemon_its_version() {
+        let mut store = ApprovalStore::default();
+        let start = Utc::now();
+        store.approve(Path::new("/p"), "team", text("a"), start);
+        store.approve(Path::new("/p"), "team", text("b"), start);
+        let none = BTreeSet::new();
+        let one = [running("1", "/p", "a")];
+        let two = [running("2", "/wt", "b")];
+        let used_by_one = digests(store.record_use("one", &one, start, &none).1);
+        let used_by_two = digests(store.record_use("two", &two, start, &none).1);
+
+        let awake = start + chrono::Duration::days(8);
+        store.record_use("one", &one, awake, &used_by_one);
+        store.record_use("two", &two, awake, &used_by_two);
+        assert_eq!(judge(&store, "a", awake), TrustVerdict::Approved);
+        assert_eq!(judge(&store, "b", awake), TrustVerdict::Approved);
+    }
+
+    /// PR #3082 review: a team whose file was edited before the first look is
+    /// on the version its start was checked against, also when that version's
+    /// seven days ended in between.
+    #[test]
+    fn a_team_edited_before_the_first_look_is_on_the_version_it_started_on() {
+        let mut store = ApprovalStore::default();
+        let start = Utc::now();
+        store.approve(Path::new("/p"), "team", text("a"), start);
+        let started = store.approvals[0].digest();
+        let mut team = running("1", "/p", "never approved");
+        team.last = Some(started.clone());
+        let late = start + chrono::Duration::days(8);
+        let just_checked = BTreeSet::from([started.clone()]);
+        let (_, used) = store.record_use("deck", &[team], late, &just_checked);
+        assert_eq!(used, BTreeMap::from([("1".to_string(), started)]));
+        assert_eq!(judge(&store, "a", late), TrustVerdict::Approved);
+    }
+
+    /// Expired versions do not pile up: the last used are kept.
+    #[test]
+    fn only_so_many_expired_versions_are_kept() {
+        let mut store = ApprovalStore::default();
+        let start = Utc::now();
+        for n in 0..KEPT_EXPIRED + 5 {
+            let at = start + chrono::Duration::minutes(n as i64);
+            store.approve(Path::new("/p"), "team", text(&n.to_string()), at);
+        }
+        let late = start + chrono::Duration::days(30);
+        store.record_use("deck", &[], late, &BTreeSet::new());
+        assert_eq!(store.approvals.len(), KEPT_EXPIRED);
+        let newest = (KEPT_EXPIRED + 4).to_string();
+        assert_eq!(judge(&store, &newest, late), TrustVerdict::Expired);
+        assert!(matches!(
+            judge(&store, "4", late),
+            TrustVerdict::Changed { .. }
+        ));
+    }
+
+    /// Issue #3058: a look that finds the same teams writes nothing until the
+    /// stamp is due.
+    #[test]
+    fn an_unchanged_look_writes_nothing() {
+        let mut store = ApprovalStore::default();
+        let start = Utc::now();
+        store.approve(Path::new("/p"), "team", text("a"), start);
+        let teams = [running("1", "/p", "a")];
+        let (changed, used) = store.record_use("deck", &teams, start, &BTreeSet::new());
+        assert!(changed);
+        let soon = start + chrono::Duration::seconds(30);
+        let (changed, used) = store.record_use("deck", &teams, soon, &digests(used));
+        assert!(!changed && used.len() == 1);
+        let used = digests(used);
+        let due = start + chrono::Duration::minutes(crate::trust_usage::STAMP_EVERY_MINUTES);
+        assert!(store.record_use("deck", &teams, due, &used).0);
+    }
+
+    /// Issue #3058: an approval an older build wrote has no last use. It
+    /// counts, and its seven days start when the daemon first sees it.
+    #[test]
+    fn an_older_builds_approval_counts_until_it_is_first_seen() {
+        let json = r#"{"version":1,"approvals":[{"project":"/p","orchestration":"team",
+            "approved_at":"2020-01-01T00:00:00Z","roles":[{"name":"lead","command":"a",
+            "start":true,"clear":true}]}]}"#;
+        let mut store: ApprovalStore = serde_json::from_str(json).unwrap();
+        let now = Utc::now();
+        assert_eq!(judge(&store, "a", now), TrustVerdict::Approved);
+        assert!(store.record_use("deck", &[], now, &BTreeSet::new()).0);
+        assert_eq!(store.approvals[0].last_used_at, Some(now));
+        let late = now + chrono::Duration::days(8);
+        assert_eq!(judge(&store, "a", late), TrustVerdict::Expired);
+    }
+
+    /// Issue #3058: what changed is told against the version the team in that
+    /// directory uses, not against another worktree's newer one.
+    #[test]
+    fn a_change_is_compared_with_the_version_used_in_its_directory() {
+        let mut store = ApprovalStore::default();
+        let now = Utc::now();
+        store.approve(Path::new("/p"), "team", text("a"), now);
+        store.approve(Path::new("/p"), "team", text("b"), now);
+        store.record_use("d", &[running("1", "/wt", "a")], now, &BTreeSet::new());
+        let compared = |dir: &str| {
+            store
+                .evaluate(
+                    Path::new("/p"),
+                    "team",
+                    Path::new(dir),
+                    &text("c"),
+                    now,
+                    &BTreeSet::new(),
+                )
+                .1
+        };
+        assert_eq!(compared("/wt"), Some(text("a")));
+        assert_eq!(compared("/elsewhere"), Some(text("b")));
+    }
+
+    /// PRD #2828: a project is found under the spelling `trust list` prints
+    /// as well as the stored one, network folders included, and a name that
+    /// only resembles a stored one finds nothing of another project's.
+    #[test]
+    fn a_revoke_finds_the_stored_entry_under_either_spelling() {
+        let mut store = ApprovalStore::default();
+        for project in [
+            r"\\?\C:\team",
+            r"\\?\C:\proj",
+            r"\\?\C:\proj.",
+            r"\\?\UNC\server\share\team",
+        ] {
+            store.approve(Path::new(project), "o", Vec::new(), chrono::Utc::now());
+        }
+        for (typed, resolved, expected) in [
+            (r"C:\team", r"C:\team", r"\\?\C:\team"),
+            (r"\\?\C:\team", r"\\?\C:\team", r"\\?\C:\team"),
+            ("team", r"C:\team", r"\\?\C:\team"),
+            (
+                r"\\server\share\team",
+                r"\\server\share\team",
+                r"\\?\UNC\server\share\team",
+            ),
+            // As Windows resolves it, `C:\proj.` is `C:\proj`.
+            (r"C:\proj.", r"C:\proj", r"\\?\C:\proj."),
+            (r"C:\proj.", r"\\?\C:\proj", r"\\?\C:\proj."),
+            (r"C:\proj", r"\\?\C:\proj", r"\\?\C:\proj"),
+            (r"C:\tea", r"C:\tea", r"C:\tea"),
+            (r"C:\team\sub", r"C:\team\sub", r"C:\team\sub"),
+            (r"D:\team", r"D:\team", r"D:\team"),
+        ] {
+            assert_eq!(
+                store.key_to_revoke(Path::new(typed), resolved.into()),
+                Path::new(expected),
+                "{typed}"
+            );
+        }
+    }
+
     #[test]
     fn the_approve_command_quotes_what_a_shell_would_split() {
         assert_eq!(
-            approve_command(Path::new("/a b"), "my team"),
+            approve_command_for(Path::new("/a b"), "my team", false).unwrap(),
             "agent-worker-deck trust approve '/a b' --orchestration 'my team'"
         );
+        assert_eq!(
+            approve_command_for(Path::new(r"C:\a b"), "my team", true).unwrap(),
+            r#"agent-worker-deck trust approve "C:\a b" --orchestration "my team""#
+        );
+    }
+
+    /// PRD #2828: on Windows a name a shell could take for something else is
+    /// left out of the command, and each refusal then says what the command
+    /// covers. The other platforms quote both, as before.
+    #[test]
+    fn a_hostile_name_is_in_no_windows_command() {
+        let folder = Path::new(r"\\?\C:\a b");
+        for name in [
+            "$ & calc & ",
+            "%CMDCMDLINE:~0,1% & calc & ",
+            "my team\" --yes",
+        ] {
+            for (after, lead) in [
+                (ApproveAfter::Refused, "Review and approve it"),
+                (ApproveAfter::Requested, "Or approve it"),
+                (
+                    ApproveAfter::Declined,
+                    "To start it, approve it from the deck's New Agent form or",
+                ),
+            ] {
+                assert_eq!(
+                    how_to_approve_for(after, folder, name, true),
+                    format!(
+                        "{lead} from a terminal outside the deck with this command, which \
+                         covers every orchestration of the project: \
+                         agent-worker-deck trust approve \"C:\\a b\""
+                    )
+                );
+                assert_eq!(
+                    how_to_approve_for(after, folder, "team", true),
+                    format!(
+                        "{lead} from a terminal outside the deck with: \
+                         agent-worker-deck trust approve \"C:\\a b\" --orchestration team"
+                    )
+                );
+                assert_eq!(
+                    how_to_approve_for(after, Path::new("/$a"), name, false),
+                    format!(
+                        "{lead} from a terminal outside the deck with: \
+                         agent-worker-deck trust approve '/$a' --orchestration '{name}'"
+                    )
+                );
+            }
+        }
+    }
+
+    /// PRD #2828: a folder with such a name is in no Windows command, and
+    /// nobody is sent into it, where `cmd.exe` would run the project's own
+    /// `dot-agent-deck.bat`: the person renames it first.
+    #[test]
+    fn a_hostile_folder_is_renamed_before_it_is_approved() {
+        let folder = Path::new(r"\\?\C:\$x & calc");
+        assert_eq!(approve_command_for(folder, "team", true), None);
+        for (after, lead) in [
+            (ApproveAfter::Refused, "First"),
+            (
+                ApproveAfter::Requested,
+                "Or, to approve it from a terminal, first",
+            ),
+            (
+                ApproveAfter::Declined,
+                "To start it, approve it from the deck's New Agent form. To approve it from a \
+                 terminal instead, first",
+            ),
+        ] {
+            let told = how_to_approve_for(after, folder, "team", true);
+            assert_eq!(
+                told,
+                format!(
+                    "{lead} rename the folder C:\\$x & calc, whose name has a character a Windows \
+                     terminal could misread ($), trying again if Windows says a folder is in \
+                     use, then start the orchestration again and approve it."
+                )
+            );
+            assert!(!told.contains(APPROVE_VERB), "{told}");
+        }
     }
 }

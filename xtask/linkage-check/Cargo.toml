@@ -80,5 +80,8 @@ tempfile = "3"
 # Already a root-package dependency at the same pinned version, so this pulls
 # no new crate into Cargo.lock. `sandbox_run` drives `task run-all`'s script on
 # a real terminal, because what it guards — which process group owns the
-# terminal's foreground — exists only on one.
+# terminal's foreground — exists only on one. Unix-only, as that module is:
+# cargo warns about a dependency a target does not use, and `build-windows`
+# fails on a warning.
+[target.'cfg(unix)'.dev-dependencies]
 portable-pty = "=0.8.1"

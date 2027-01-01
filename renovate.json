@@ -16,9 +16,11 @@
     "schedule": ["before 9am on monday"]
   },
   "vulnerabilityAlerts": {
+    "description": "`vulnerabilityAlerts` reads GitHub's Dependabot alerts, which are disabled for this repository, so on its own it gives Renovate no signal (issue #3047: RUSTSEC-2026-0724 turned the required `security` check red with no Renovate PR). `osvVulnerabilityAlerts` below adds the OSV database, which includes the RustSec advisories `cargo audit` reads; the settings in this block apply to the PRs it raises too. Renovate looks up direct dependencies there, so an advisory on a crate that is only in Cargo.lock still reaches us through `cargo audit` and the weekly lock file maintenance.",
     "enabled": true,
     "schedule": ["at any time"]
   },
+  "osvVulnerabilityAlerts": true,
   "customManagers": [
     {
       "customType": "regex",
@@ -154,7 +156,7 @@
     {
       "matchPackageNames": ["portable-pty"],
       "enabled": false,
-      "description": "Renovate ignores this crate entirely: no PRs, and no Dependency Dashboard entry to remember to check. portable-pty is held at =0.8.1 deliberately (see the Cargo.toml comment): 0.9.0 sets PSUEDOCONSOLE_INHERIT_CURSOR, so ConPTY withholds a Windows pane's output until a terminal answers ESC[6n, stalling every pane. Renovate re-proposed 0.9.0 within minutes of the v0.35.1 release; a standing PR for a pin held on purpose is pure noise, and the unpin is gated on a PRODUCT decision (native Windows support), not on a version becoming available — so no dependency bot can know when the time is right. Safe to silence because the `security` CI job runs `cargo audit` on every PR and every push to main, so a vulnerability in this crate surfaces there regardless of Renovate. The reminder to revisit lives in the Cargo.toml comment and the tracking issue, i.e. where the Windows decision will actually be made."
+      "description": "Renovate ignores this crate entirely: no PRs, and no Dependency Dashboard entry to remember to check. portable-pty is held at =0.8.1 deliberately (see the Cargo.toml comment): 0.9.0 sets PSUEDOCONSOLE_INHERIT_CURSOR, so ConPTY withholds a Windows pane's output until a terminal answers ESC[6n, stalling every pane. Renovate re-proposed 0.9.0 within minutes of the v0.35.1 release; a standing PR for a pin held on purpose is pure noise, and the unpin is gated on a PRODUCT decision (native Windows support), not on a version becoming available — so no dependency bot can know when the time is right. Safe to silence because the `security` CI job runs `scripts/audit-vendored-upstream.sh` on every PR and every push to main, which checks RustSec's advisories against the upstream version of the copy in `vendor/portable-pty`, so a vulnerability in this crate surfaces there regardless of Renovate. (`cargo audit` alone skips a vendored crate.) The reminder to revisit lives in the Cargo.toml comment and the tracking issue, i.e. where the Windows decision will actually be made."
     },
     {
       "matchManagers": ["devbox"],
@@ -246,7 +248,7 @@
       "matchPackageNames": ["crossterm", "futures-util", "insta"],
       "automerge": false,
       "labels": ["dependencies", "manual-review"],
-      "description": "Deliberate EXACT pins in Cargo.toml, never automerged. crossterm's pin is load-bearing: `ui::ctrl_c0_byte` documents crossterm 0.28.1's decoder behaviour and `keyevent_ctrl_c0_matches_crossterm_decoder` guards it (PRD #227). The deck also builds against a patched copy of crossterm in vendor/crossterm through `[patch.crates-io]`, which a version bump outgrows: `tests/vendored_crossterm.rs` then fails the PR until the patch is re-applied to the new version or dropped (vendor/crossterm/VENDORED.md). Updates stay enabled on purpose, so that the release which makes the patch unnecessary is proposed. portable-pty is pinned at =0.8.1 because 0.9.0 sets PSUEDOCONSOLE_INHERIT_CURSOR, which makes ConPTY withhold a Windows pane's output until a terminal answers ESC[6n — see the Cargo.toml comment. WITHOUT this entry a 0.8 -> 0.9 bump counts as a `minor` for the cargo rule above and would AUTOMERGE, silently reintroducing the stall; that is how 0.9.0 landed the first time."
+      "description": "Deliberate EXACT pins in Cargo.toml, never automerged. crossterm's pin is load-bearing: `ui::ctrl_c0_byte` documents crossterm 0.28.1's decoder behaviour and `keyevent_ctrl_c0_matches_crossterm_decoder` guards it (PRD #227). The deck also builds against a patched copy of crossterm in vendor/crossterm through `[patch.crates-io]`, which a version bump outgrows: `tests/vendored_crates.rs` then fails the PR until the patch is re-applied to the new version or dropped (vendor/crossterm/VENDORED.md). Updates stay enabled on purpose, so that the release which makes the patch unnecessary is proposed. portable-pty has a patched copy too, under the same test (vendor/portable-pty/VENDORED.md), and is pinned at =0.8.1 because 0.9.0 sets PSUEDOCONSOLE_INHERIT_CURSOR, which makes ConPTY withhold a Windows pane's output until a terminal answers ESC[6n — see the Cargo.toml comment. WITHOUT this entry a 0.8 -> 0.9 bump counts as a `minor` for the cargo rule above and would AUTOMERGE, silently reintroducing the stall; that is how 0.9.0 landed the first time."
     },
     {
       "matchUpdateTypes": ["major"],
@@ -309,10 +311,11 @@
     },
     {
       "matchManagers": ["cargo"],
-      "matchPackageNames": ["gtk", "webkit2gtk", "webview2-com", "windows-core"],
+      "matchFileNames": ["desktop/agent-page/Cargo.toml"],
+      "matchPackageNames": ["wry", "tao", "gtk", "webkit2gtk", "javascriptcore-rs", "webview2-com", "windows", "block2", "/^objc2/"],
       "matchUpdateTypes": ["major", "minor"],
       "enabled": false,
-      "description": "Disables minor and major updates of the four crates the desktop app declares only to reach the copy Tauri already builds on: `gtk` and `webkit2gtk` on Linux, `webview2-com` and `windows-core` on Windows, which the PR browser (PRD #1401) calls directly; the comments above them in desktop/src-tauri/Cargo.toml say why each is there. The app does not choose their versions: `tauri`, `tao` and `wry` build on them, so bumping one alone gives the lockfile two copies and fails the build. Measured on 2026-10-13: #1710 (gtk 0.18 → 0.19) failed resolution because two `gdk-sys` versions both link the native `gdk-3` library (webkit2gtk 2.0 is on gtk 0.18), and #1711 (windows-core 0.62 → 0.100) built a second copy, so `pr_browser.rs` lost `cast` on `ICoreWebView2` (E0599). Renovate labelled both bumps `minor`, as it does a 0.x crate's second number, which is why minor is disabled along with major. Patch updates stay offered: a patch stays on the release line Tauri resolves to. WHEN A TAURI UPGRADE MOVES to newer versions of these, that Tauri PR goes red on the old pins and the four are bumped by hand in the same PR. They are deliberately NOT in the Tauri group: grouping would put the newest gtk into every Tauri PR, including the ones where Tauri has not moved. Neither rule below this one matches the cargo manager (one matches npm, the other github-actions), so neither can re-enable these."
+      "description": "Disables minor and major updates of the crates desktop/agent-page (PRD #3038) shares with Tauri: it makes its webview with the `wry` that `tauri-runtime-wry` resolves to and calls the native crates that wry builds on. Bumping one alone gives the lockfile two copies and fails the build, measured on 2026-10-13 for two of them when the app last declared them: #1710 (gtk 0.18 to 0.19) failed resolution because two `gdk-sys` versions both link the native `gdk-3` library, and #1711 (windows-core 0.62 to 0.100) built a second copy whose types did not match wry's. Renovate labels a 0.x crate's second number `minor`, which is why minor is disabled along with major. Patch updates stay offered. WHEN A TAURI UPGRADE MOVES to newer versions of these, that Tauri PR goes red on the old pins and they are bumped by hand in the same PR. No rule below this one names these crates."
     },
     {
       "matchManagers": ["npm"],

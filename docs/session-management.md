@@ -25,21 +25,21 @@ A status a client does not know (one from a newer daemon) shows as **Idle**.
 
 ### Which agents report which status
 
-| Status | Claude Code | Codex | OpenCode | Pi | Devin | Antigravity |
-|---|---|---|---|---|---|---|
-| **Error** for a failed provider turn | Yes, 2.1.78 or newer | Yes, a few seconds after the failure | Yes | No | No | Yes, with `agy`'s message |
-| **Blocked** | Yes, 2.1.78 or newer | Yes | Yes, once OpenCode stops retrying (**Thinking** while it retries) | No | No | No |
-| A subagent's permission prompt told apart from the main agent's | Yes | Yes | Yes | No | No | No |
-| **Needs Input** for a permission prompt | Yes | Yes | Yes | Pi asks none of its own | Yes | Yes, with what it asks |
-| **Needs Input** for trusting a folder, asked before the agent starts in it | Yes, 2.1.326 or newer | Yes, checked with 0.178.0 | Asks none that we have seen | Asks none that we have seen | No: Devin does not report it | Yes |
-| **Needs Input** for a multiple-choice question or form | Yes | Yes, in Plan mode | Yes | Yes, for dialogs other Pi extensions show | Unverified | Unverified |
-| **Idle** right after you interrupt a turn with `Esc` or `Ctrl+C` | Yes, within a few seconds | Yes, within a few seconds | Yes | Yes | Unverified: Devin documents no signal for an interrupted turn, so the card may keep its last status until your next prompt | Yes |
-| The `QUESTION` badge and its notification while a question waits | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts only, untested | Permission prompts |
+| Status | Claude Code | Codex | OpenCode | Pi | Antigravity |
+|---|---|---|---|---|---|
+| **Error** for a failed provider turn | Yes, 2.1.78 or newer | Yes, a few seconds after the failure | Yes | No | Yes, with `agy`'s message |
+| **Blocked** | Yes, 2.1.78 or newer | Yes | Yes, once OpenCode stops retrying (**Thinking** while it retries) | No | No |
+| A subagent's permission prompt told apart from the main agent's | Yes | Yes | Yes | No | No |
+| **Needs Input** for a permission prompt | Yes | Yes | Yes | Pi asks none of its own | Yes, with what it asks |
+| **Needs Input** for trusting a folder, asked before the agent starts in it | Yes, 2.1.326 or newer | Yes, checked with 0.178.0 | Asks none that we have seen | Asks none that we have seen | Yes |
+| **Needs Input** for a multiple-choice question or form | Yes | Yes, in Plan mode | Yes | Yes, for dialogs other Pi extensions show | Unverified |
+| **Idle** right after you interrupt a turn with `Esc` or `Ctrl+C` | Yes, within a few seconds | Yes, within a few seconds | Yes | Yes | Yes |
+| The `QUESTION` badge and its notification while a question waits | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts |
 
 - **Claude Code**: Error and Blocked need the `StopFailure` hook (2.1.78 or newer), and the question and its options need the `PermissionRequest` hook (2.1.136 or newer; older versions show **Needs Input** without the question). After upgrading Claude Code, run `dot-agent-deck hooks install` (or restart the daemon) to add them.
 - **Codex** follows its hooks like Claude Code, once the deck's Codex hooks are trusted ([Troubleshooting → Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)); untrusted, the card shows only **Thinking** while the screen changes and **Idle** otherwise, so a waiting permission prompt reads **Idle**. Run Codex through a launcher only if it starts Codex without its shared background server ([Two Codex panes report as one](troubleshooting-agents.md#two-codex-panes-report-as-one)).
 - **Interrupting Claude Code before it has answered anything**: it puts your prompt back in its input box, and the card turns **Idle** once the deck sees it there. If you change that text within the first second, or the prompt is taller than the pane, the card can keep **Thinking** until your next prompt.
-- **Trusting a folder**: while Claude Code, Codex or Antigravity waits to be told whether to trust the folder you started it in, its card shows **Needs Input** with `Trust this folder?` (Codex was seen to ask only in a git repository). Answer it in the agent's own pane; the deck never answers it for you. The card shows this for an agent the deck started, not for one you typed into a shell. Claude Code does not report two other questions it can ask as it starts, its Bypass Permissions warning and whether to use a new MCP server, so its card reads **Idle** at those. Codex can ask two more as it starts, whether to update and whether to review hooks that are new or changed; while either waits, its card shows **Needs Input** with no message. After you choose **Review hooks**, the card shows **Idle** while Codex's list of hooks is open, and the deck does not start typing a message while it sees the list.
+- **Trusting a folder**: while Claude Code, Codex or Antigravity waits to be told whether to trust the folder you started it in, its card shows **Needs Input** with `Trust this folder?` (Codex was seen to ask only in a git repository). Answer it in the agent's own pane; the deck never answers it for you. The card shows this for an agent the deck started, not for one you typed into a shell. Claude Code does not report two other questions it can ask as it starts, its Bypass Permissions warning and whether to use a new MCP server, so its card reads **Idle** at those. On native Windows, a Claude Code's card can, rarely, also show **Idle** while it asks whether to trust the folder; if an agent you just started does nothing, look in its pane, and answer there. Codex can ask two more as it starts, whether to update and whether to review hooks that are new or changed; while either waits, its card shows **Needs Input** with no message. After you choose **Review hooks**, the card shows **Idle** while Codex's list of hooks is open, and the deck does not start typing a message while it sees the list. On native Windows, Codex can also ask to set up its sandbox; it does not report that question, so the card shows **Idle**: look in its pane, and answer there.
 - **Antigravity** shows `agy`'s own words beside **Needs Input** and **Error**, such as `Approve Bash: rm -f probe.txt` or `Sign in required` (on the desktop tile, under `Dir:` in the TUI). It never shows **Blocked**. An `agy` started from a shell is read from its first prompt on ([Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli)).
 - **OpenCode 2**: a form in `opencode mini`, or with conditional, hidden or prefilled fields, is answered in OpenCode's pane ([OpenCode 1.x and 2.x](agent-hooks.md#opencode-1x-and-2x)). An Anthropic "credit balance is too low" error reached through OpenCode does not turn the card Blocked.
 - **Pi**'s dialogs were checked with Pi 0.87.1 and may stop working in a later Pi release.
@@ -51,6 +51,7 @@ When an agent asks something (a permission prompt, a menu or a form), its card s
 
 - The TUI card's title ends with `QUESTION` and its age, for example `QUESTION 12m`; the desktop tile shows the same badge.
 - After 10 minutes, the deck sends one notification, titled `Question waiting 10m`, naming the agent and its question.
+- In the desktop app, clicking the notification brings the app to the front and opens the agent that asked. On Windows this works while the notification is on screen, not once it has moved to the notification centre. On Linux your desktop decides whether an app may come to the front, so some only mark the app as wanting attention. In the TUI, a click goes to your terminal, which cannot tell the deck which agent to select: look for the card marked `QUESTION`.
 
 To change the wait, or turn the notification off:
 
@@ -62,7 +63,6 @@ Each client notifies on its own, so with both open you get two. Restarting a cli
 Limits:
 
 - **Claude Code:** the badge shows for about 24 days of waiting. After upgrading the deck, restart the daemon or run `dot-agent-deck hooks install` so the hook gets the longer wait.
-- **Devin:** after you deny a prompt, the badge may stay until you send Devin another prompt. Devin documents no signal for a denied prompt, and this has not been tested.
 - **More than 64 questions waiting at once:** the rest show **Needs Input** without the badge or notification.
 
 ### Work left running after a turn
@@ -81,13 +81,13 @@ The time is the oldest one's; it shows counts only when the time is unknown. The
 
 While a card reads **Waiting**, the agent takes prompts and messages as an **Idle** one does. The TUI does not blink its dot or ring the idle bell ([Configuration](configuration.md#turn-the-tuis-terminal-bell-on-or-off)) until it turns **Idle**, and counts it as `waiting`. `dot-agent-deck close` refuses it as busy unless you add `--force`. In the desktop app its mark is hollow in the colour of **Working**, and the status filter offers **Waiting**. To stop a long-running command or subagent, ask the agent or stop it in the pane.
 
-| | Claude Code | Codex | OpenCode | Pi | Devin | Antigravity |
-|---|---|---|---|---|---|---|
-| Background commands, and **Waiting** for them | Yes | Yes | Yes | Yes | Yes | Yes |
-| Background subagents, and **Waiting** for them | Yes | Yes | Yes | No | No | No |
+| | Claude Code | Codex | OpenCode | Pi | Antigravity |
+|---|---|---|---|---|---|
+| Background commands, and **Waiting** for them | Yes | Yes | Yes | Yes | Yes |
+| Background subagents, and **Waiting** for them | Yes | Yes | Yes | No | No |
 
 - On Windows, background commands are not counted, so only a subagent started in the turn that just ended can make a card read **Waiting**.
-- Pi, Devin and Antigravity do not report subagents, so their subagents neither show on the line nor keep a card **Waiting**.
+- Pi and Antigravity do not report subagents, so their subagents neither show on the line nor keep a card **Waiting**.
 - **Waiting** does not mean the agent will pick up the command's or subagent's result by itself.
 - With the client and the daemon on different releases, such a card can read **Working** with no line, or **Idle** with it, and with an older daemon a card waiting only on subagents reads **Idle**; put both on the same release.
 
@@ -178,7 +178,7 @@ The review glyph sits on a filled cell in its colour, the CI glyph does not: in 
 
 An agent gets a badge when its directory is a git repository with a GitHub `origin`, on a branch other than the default, with a pull request; a merged or closed one counts only if the branch's latest commit is in it. Changes show within about a minute.
 
-Press `o` on the selected card to open the pull request in your browser (`open_pull_request` in [Keyboard Shortcuts](keyboard-shortcuts.md)); without a browser, as on a remote host, the status line shows its address. If a badge is missing, see [Troubleshooting → An agent has a pull request but no badge](troubleshooting.md#an-agent-has-a-pull-request-but-no-badge). The desktop app shows the badge on the agent's row and pane and opens it inside the app ([Desktop app → Dashboard → Pull requests](desktop/dashboard.md#pull-requests)).
+Press `o` on the selected card to open the pull request in your browser (`open_pull_request` in [Keyboard Shortcuts](keyboard-shortcuts.md)); without a browser, as on a remote host, the status line shows its address. If a badge is missing, see [Troubleshooting → An agent has a pull request but no badge](troubleshooting.md#an-agent-has-a-pull-request-but-no-badge). The desktop app shows the badge on the agent's row and pane, and a click on it opens the pull request in your browser ([Desktop app → Dashboard → Pull requests](desktop/dashboard.md#pull-requests)).
 
 ### Diagnostic markers on a card
 
@@ -209,7 +209,7 @@ Both clients show disk, load and memory for the machine the deck's daemon runs o
 | **Load per core** | One-minute load average divided by CPU cores, and the core count; `1.00` or more means fully busy |
 | **Memory used** / **Memory available** | The machine's memory in use and still available |
 
-A figure the machine cannot report reads `unknown`. A daemon on Windows, or on a release without this feature, shows **Host metrics are not available from this deck**; upgrade it (for a remote daemon, [Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)).
+A figure the machine cannot report reads `unknown`. A daemon on a release without this feature shows **Host metrics are not available from this deck**; upgrade it (for a remote daemon, [Daemons → Upgrade a remote daemon](desktop/daemons.md#upgrade-a-remote-daemon)).
 
 ### Warning and critical figures
 

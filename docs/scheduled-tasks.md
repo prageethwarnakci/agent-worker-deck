@@ -9,7 +9,7 @@ Both clients create schedules through an authoring agent and show the agents a r
 ## Before you start
 
 - **A running daemon.** Starting the TUI (`dot-agent-deck`) starts one; the `schedule` subcommands do not. Check with `dot-agent-deck daemon status`.
-- **An agent command**, such as `claude`, `opencode`, `pi`, `codex`, `devin`, `agy`, or a wrapper that runs one (`devbox run agent`). Any other command runs, but the deck cannot show its status.
+- **An agent command**, such as `claude`, `opencode`, `pi`, `codex`, `agy`, or a wrapper that runs one (`devbox run agent`). Any other command runs, but the deck cannot show its status.
 
 ## Schedule a prompt with the CLI
 
@@ -65,14 +65,14 @@ Each row shows the name, a status and the next run time:
 | `live` | Enabled, and something it started is still running. |
 | `idle` | Enabled, with nothing running now. |
 | `disabled` | Paused (`enabled = false`); next run shows `—`. |
-| `refused` | Its last run was refused as not approved; the refusal and the approve command show beneath the list ([Runs refused as not approved](#runs-refused-as-not-approved)). |
+| `refused` | Its last run was refused, as [not approved](#runs-refused-as-not-approved) or because the team's instructions could not be written; the reason shows beneath the list. |
 
 | Key / button | Action |
 |---|---|
 | `a` / **[Add a]** | Add a schedule through the authoring agent. |
 | `Enter` / `e` / **[Edit e]** | Edit the selected schedule with the authoring agent, which saves with `schedule update`. |
 | `d`, then `y` / **[Delete d]** | Delete after confirmation. |
-| `r` / **[Run now r]** | Run now: `Ran schedule '<name>'`, `'<name>' already running — skipped`, or `Run-now failed: …`. |
+| `r` / **[Run now r]** | Run now. The status line says `Starting schedule '<name>'…`, then `Ran schedule '<name>'`, `'<name>' already running — skipped`, `Schedule '<name>' not started: …` with the reason, or `Run-now failed: …`. |
 | `t` / **[Toggle t]** | Pause or resume. |
 | `j` / `k` (or `↓` / `↑`) | Move the selection; rows can be clicked. |
 | `Esc` / `q` / `s` / `S` | Close the manager. |
@@ -145,7 +145,7 @@ Each unit works on branch `agent/dispatch-<name>`; [Dispatcher Mode](dispatcher-
 
 ### Where schedule errors are reported
 
-Apart from [runs refused as not approved](#runs-refused-as-not-approved), schedule problems appear only in the daemon's output, as lines starting `[scheduler]`. A background daemon appends them to `daemon.log` in the state directory (`~/.local/state/dot-agent-deck/` by default, `%LOCALAPPDATA%\dot-agent-deck\` on Windows); `dot-agent-deck daemon serve` prints them to its terminal.
+Apart from refused runs and what `run-now` prints, schedule problems appear only in the daemon's output, as lines starting `[scheduler]`. A background daemon appends them to `daemon.log` in the state directory (`~/.local/state/dot-agent-deck/` by default, `%LOCALAPPDATA%\dot-agent-deck\` on Windows); `dot-agent-deck daemon serve` prints them to its terminal.
 
 ```bash
 grep '\[scheduler\]' ~/.local/state/dot-agent-deck/daemon.log | tail -20
@@ -153,7 +153,7 @@ grep '\[scheduler\]' ~/.local/state/dot-agent-deck/daemon.log | tail -20
 
 ### Runs refused as not approved
 
-A run that would start an orchestration you have not approved as its `.dot-agent-deck.toml` now reads starts nothing. The deck opens the **Review project commands** review in the attached desktop app and TUI (or when one attaches), naming the schedule. Approve there, then wait for the next run or use `dot-agent-deck schedule run-now --name <name>` ([Answering the deck's request](project-trust.md#answering-the-decks-request)). If you deny it, runs are refused without asking until the file changes or the daemon restarts. `schedule list` shows `last fire refused at <time>: <message>`, and the [Schedules manager](#the-tuis-schedules-manager) `refused`; the message names an approve command, such as `dot-agent-deck trust approve /home/you/code/demo --orchestration team`, to run from a terminal outside the deck ([Approving Project Commands](project-trust.md)).
+A run that would start an orchestration you have not approved as its `.dot-agent-deck.toml` now reads starts nothing. The deck opens the **Review project commands** review in the attached desktop app and TUI (or when one attaches), naming the schedule. An approval [expires](project-trust.md#several-approved-versions) 7 days after the last team using it stops, so a schedule that opens a team less than once a week is refused each time until you approve, unless a team from it keeps running. Approve there, then wait for the next run or use `dot-agent-deck schedule run-now --name <name>` ([Answering the deck's request](project-trust.md#answering-the-decks-request)). If you deny it, runs are refused without asking until the file changes or the daemon restarts. `schedule list` shows `last fire refused at <time>: <message>`, and the [Schedules manager](#the-tuis-schedules-manager) `refused`; the message names an approve command, such as `dot-agent-deck trust approve /home/you/code/demo --orchestration team`, to run from a terminal outside the deck ([Approving Project Commands](project-trust.md)).
 
 ### Symptoms
 
@@ -282,7 +282,7 @@ The subcommands that change the file (`add`, `update`, `remove`, `enable`, `disa
 | `update` | `--name` (required); any `add` flag | Omitted flags keep their value; `--shape ""` clears the shape. Fails with `no schedule named "<name>"`. |
 | `remove`, `enable`, `disable` | `--name <NAME>` | `remove` does not close tabs. |
 | `list` | — | Reads the file only; prints `No schedules.` when empty. |
-| `run-now` | `--name <NAME>` | Needs a running daemon and an enabled schedule. Prints `ran <name>` or `skipped <name>: previous run still active` (both exit 0). |
+| `run-now` | `--name <NAME>` | Needs a running daemon and an enabled schedule. Prints `ran <name>` or `skipped <name>: previous run still active` (both exit 0), or `not started <name>: <reason>` when nothing was started (exit 1). A run that takes over three seconds to start is reported as `ran`. |
 | `reload` | — | Needs a running daemon. Prints `reloaded; registered: <names>`. |
 
 `--new-tab-per-fire` and `--enabled` take a value (`--enabled false`), not a bare flag.

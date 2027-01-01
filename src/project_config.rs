@@ -154,14 +154,14 @@ pub struct ProjectConfig {
     /// role or an orchestration by hand need not know about the inbox.
     pub inbox: InboxConfig,
     /// Issue #2616: the `[fleet_view]` table — what this repository tells a
-    /// dispatcher composing its fleet view. Absent means nothing to add.
+    /// agent composing its Brief. Absent means nothing to add.
     pub fleet_view: FleetViewConfig,
 }
 
 /// Issue #2616: `[fleet_view]`, as written.
 ///
 /// Read leniently on purpose: a wrong shape here is reported (by
-/// `dot-agent-deck validate` and by `fleet catalog`) rather than failing the
+/// `dot-agent-deck validate` and by `brief catalog`) rather than failing the
 /// whole file, because the daemon re-reads this file on every delegate and a
 /// typo in a dispatcher's guidance must not stop an orchestration.
 ///
@@ -172,7 +172,7 @@ pub struct ProjectConfig {
 /// [`FleetViewConfig::problems`] names such a key so `validate` can say so.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FleetViewConfig {
-    /// `guidance`: prose `dot-agent-deck fleet catalog` prints at its end,
+    /// `guidance`: prose `dot-agent-deck brief catalog` prints at its end,
     /// for the dispatcher composing a view in this repository. `None` when
     /// absent, blank or not text.
     pub guidance: Option<String>,
@@ -1711,6 +1711,45 @@ agent = \"claude\"
             !cfg.orchestrations[0].default,
             "every config written before the flag existed must keep parsing unchanged"
         );
+    }
+
+    /// Issue #3013: a project config that still declares entries for the
+    /// removed agent cards loads as if they were not there, whatever they
+    /// hold, and the rest of the file is read.
+    #[test]
+    fn a_config_that_still_declares_agent_cards_loads() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let rest = r#"
+[[orchestrations]]
+name = "team"
+[[orchestrations.roles]]
+name = "lead"
+command = "claude"
+start = true
+"#;
+        let load = |cards: &str| {
+            std::fs::write(
+                dir.path().join(".dot-agent-deck.toml"),
+                format!("{cards}{rest}"),
+            )
+            .unwrap();
+            load_project_config(dir.path())
+                .unwrap_or_else(|e| panic!("refused: {e}\n{cards}"))
+                .expect("the file is there")
+        };
+        let without = load("");
+        assert_eq!(without.orchestrations.len(), 1);
+        for cards in [
+            "[catalog]\nremove = [\"merge\"]\n[[catalog.fields]]\nname = \"risk\"\ndescription = \"d\"\ntype = \"text\"\n[[catalog.actions]]\nname = \"ship\"\ndescription = \"d\"\nprompt = \"Ship it.\"\n",
+            "catalog = \"not a table\"\n",
+            "[agent_cards]\nenabled = true\n",
+        ] {
+            assert_eq!(
+                format!("{:?}", load(cards)),
+                format!("{without:?}"),
+                "{cards}"
+            );
+        }
     }
 
     #[test]

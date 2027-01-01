@@ -35,29 +35,31 @@ enum CliAgent {
     /// native command hooks shell `agent-worker-deck hook --agent codex`. Ingested
     /// by the [`dot_agent_deck::hook`] `"codex"` arm.
     Codex,
-    /// Devin CLI, likewise Claude-Code-hook-compatible: its native command hooks
-    /// shell `agent-worker-deck hook --agent devin` and are ingested by the
-    /// [`dot_agent_deck::hook`] `"devin"` arm.
-    Devin,
     /// PRD #211: Google's Antigravity CLI (`agy`). Its hooks shell
     /// `agent-worker-deck hook --agent antigravity` with camelCase payloads of
     /// its own, ingested by the [`dot_agent_deck::hook`] `"antigravity"` arm.
     Antigravity,
+    /// Support for Devin is gone (issue #2641). The value stays, hidden, for
+    /// the hooks an earlier deck left in Devin's config: `hook --agent devin`
+    /// does nothing and `hooks uninstall --agent devin` takes them out
+    /// ([`dot_agent_deck::retired_devin`]).
+    #[value(hide = true)]
+    Devin,
 }
 
 impl CliAgent {
     /// Map the CLI-surface agent selector to the registry's typed identity, so
     /// hook install/uninstall dispatch reads the integration STRATEGY from the
     /// agent registry (PRD #20 M2) instead of hardcoding which per-agent module
-    /// to call for each variant.
-    fn agent_type(self) -> dot_agent_deck::event::AgentType {
-        match self {
+    /// to call for each variant. `None` for an agent the deck no longer supports.
+    fn agent_type(self) -> Option<dot_agent_deck::event::AgentType> {
+        Some(match self {
             CliAgent::ClaudeCode => dot_agent_deck::event::AgentType::ClaudeCode,
             CliAgent::Opencode => dot_agent_deck::event::AgentType::OpenCode,
             CliAgent::Codex => dot_agent_deck::event::AgentType::Codex,
-            CliAgent::Devin => dot_agent_deck::event::AgentType::Devin,
             CliAgent::Antigravity => dot_agent_deck::event::AgentType::Antigravity,
-        }
+            CliAgent::Devin => return None,
+        })
     }
 }
 
@@ -210,7 +212,7 @@ enum Commands {
         /// Mutually exclusive with --orchestration.
         #[arg(long, value_name = "CMD", conflicts_with = "orchestration")]
         command: Option<String>,
-        /// The agent the unit runs: claude, opencode, pi, codex or devin. With
+        /// The agent the unit runs: claude, opencode, pi or codex. With
         /// --command, the agent that command starts; alone, that agent's own
         /// command (`--agent opencode` runs `opencode`). Starts ONE agent, as
         /// --single does. Mutually exclusive with --orchestration.
@@ -393,27 +395,38 @@ enum Commands {
         /// The agent's id, as `daemon status` prints it.
         agent_id: String,
     },
-    /// Your agent card in the deck's overview: publish it, list every card,
-    /// print the catalog of fields and actions, or act on a card.
+    /// Tell the deck that you are stopping to ask the user something, so it can
+    /// tell the agent that dispatched you. Runs inside an agent's pane, just
+    /// before you ask. It ends when you start working again or the user opens
+    /// your pane.
     ///
     /// Exit status: 0 done; 1 refused, invalid input or failed (the message
-    /// names a stable [code]); 2 the running daemon does not support agent
-    /// cards; 3 no deck daemon is running.
+    /// names a stable [code]); 2 the running daemon does not support it; 3 no
+    /// deck daemon is running.
+    Waiting {
+        /// What you are asking the user, in one line.
+        #[arg(value_name = "QUESTION")]
+        question: String,
+    },
+    #[command(hide = true)]
     Card {
         #[command(subcommand)]
         action: CardAction,
     },
-    /// The fleet view: a dispatcher's picture of the work it runs and of what
-    /// needs the user. `catalog` prints the components a view may use;
-    /// `send` sends this dispatcher's view to the deck.
+    /// Your Brief: the page you, the agent in this pane, compose for the user
+    /// about your work and what needs them, shown in the desktop app's Brief
+    /// tab. `catalog` prints how to compose it and the components it may use;
+    /// `send` sends it to the deck; `get` prints what the deck holds.
     ///
     /// Exit status: 0 done; 1 refused, invalid input or failed (the message
-    /// names a stable [code], and a refused view lists every reason); 2 the
-    /// running daemon does not support fleet views; 3 no deck daemon is
-    /// running.
-    Fleet {
+    /// names a stable [code], and a refused Brief lists every reason); 2 the
+    /// running daemon does not support it; 3 no deck daemon is running.
+    // `fleet` is the group's name from before PRD #3014, which agents and
+    // prompts still use; clap keeps an `alias` out of the help.
+    #[command(alias = "fleet")]
+    Brief {
         #[command(subcommand)]
-        action: FleetAction,
+        action: BriefAction,
     },
     /// Report an agent lifecycle state, a submitted prompt or a tool call so
     /// the pane's card updates (PRD #201 M1.2, issue #622). Used by an agent's
@@ -470,6 +483,11 @@ enum Commands {
         #[arg(long)]
         interrupted: bool,
     },
+    /// Read panes' console input modes for the daemon (PRD #2828). Run by the
+    /// daemon, not by hand.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    ConsoleModeReader,
     /// Report a question an agent is asking, and hold the connection open
     /// while it is asked (PRD #1631, PRD #2875). Run by the deck's OpenCode
     /// plugin and Pi extension, not by hand: the deck shows the question until
@@ -1018,9 +1036,11 @@ enum RemoteCmd {
 
 #[derive(Subcommand)]
 enum TrustAction {
-    /// List every stored approval: project, orchestration, when, and whether
-    /// the config still says what was approved (`current`), says something
-    /// else (`changed`), or is gone (`missing`).
+    /// List every approved version of every orchestration, with the running
+    /// teams that use it: project, orchestration, version, when, and whether
+    /// the project's config says exactly that (`current`), says something else
+    /// (`changed`) or is gone (`missing`), or the approval no longer counts
+    /// (`expired`).
     List,
     /// Print the commands and prompts of a project's orchestrations and
     /// approve them. Asks on a terminal; refuses without one unless `--yes`.
@@ -1037,13 +1057,18 @@ enum TrustAction {
         yes: bool,
     },
     /// Remove stored approvals of a project (one orchestration with
-    /// `--orchestration`).
+    /// `--orchestration`), or one approved version with `--version`.
     Revoke {
-        /// The project directory (default: the current directory).
+        /// The project directory (default: the current directory, or any
+        /// project with `--version`).
         dir: Option<std::path::PathBuf>,
         /// Revoke only this orchestration.
         #[arg(long)]
         orchestration: Option<String>,
+        /// Revoke only this approved version, as `trust list` shows it. The
+        /// orchestration's other versions stay approved.
+        #[arg(long)]
+        version: Option<String>,
     },
 }
 
@@ -1178,11 +1203,12 @@ enum InterruptedCmd {
     },
 }
 
-/// PRD #2557: `dot-agent-deck fleet …`. See [`dot_agent_deck::fleet_view_cli`].
+/// PRD #3014: `dot-agent-deck brief …`, also reached as `fleet …`. See
+/// [`dot_agent_deck::fleet_view_cli`].
 #[derive(Subcommand)]
-enum FleetAction {
-    /// Print the components a fleet view may use, with what each draws and
-    /// an example view. Needs no daemon.
+enum BriefAction {
+    /// Print how to compose a Brief and the components it may use, with what
+    /// each draws and an example. Needs no daemon.
     Catalog {
         /// Print the catalog as JSON.
         #[arg(long)]
@@ -1192,17 +1218,18 @@ enum FleetAction {
         #[arg(long, value_name = "N")]
         catalog_version: Option<u32>,
     },
-    /// Send this dispatcher's fleet view to the deck, replacing its last one;
-    /// or only some sections of its page; or a reply to the user. Runs inside
-    /// a dispatcher's pane. The deck checks what it is sent and prints every
-    /// reason it refuses it.
+    /// Send your Brief to the deck, replacing your last one, or only some
+    /// sections of its page. Runs inside an agent's pane. The deck checks what
+    /// it is sent and prints every reason it refuses it.
     #[command(group(
         clap::ArgGroup::new("what")
             .required(true)
             .args(["file", "sections", "reply"])
     ))]
+    // Written out because clap's own usage line names the hidden `--reply`.
+    #[command(override_usage = "agent-worker-deck brief send <--file <PATH>|--sections <PATH>>")]
     Send {
-        /// The whole view: a JSON array of A2UI v1.0 messages (`-` for stdin).
+        /// The whole Brief: a JSON array of A2UI v1.0 messages (`-` for stdin).
         #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
         file: Option<String>,
         /// Sections of the page the deck holds (`-` for stdin): HTML
@@ -1210,133 +1237,57 @@ enum FleetAction {
         /// The rest of the page is kept as it is.
         #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
         sections: Option<String>,
-        /// A reply to the user, shown beside the view (to a press or a
-        /// message from the Fleet view). It may start with `-`.
-        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+        // Retired by PRD #3014 with `--answers`: both still parse, so an
+        // agent whose instructions name them is told where to answer instead
+        // of meeting a usage error.
+        #[arg(long, value_name = "TEXT", allow_hyphen_values = true, hide = true)]
         reply: Option<String>,
-        /// With --reply: the request id of the press or message it answers.
-        /// A request id may start with `-`.
         #[arg(
             long,
             value_name = "REQUEST_ID",
             requires = "reply",
-            allow_hyphen_values = true
+            allow_hyphen_values = true,
+            hide = true
         )]
         answers: Option<String>,
     },
-    /// Print the fleet view the deck holds for this dispatcher, with its
-    /// revision: each HTML page as it is, then the view's messages. Read it
-    /// before sending section updates. Runs inside a dispatcher's pane.
+    /// Print the Brief the deck holds for you, with its revision: each HTML
+    /// page as it is, then its messages. Read it before sending section
+    /// updates. Runs inside an agent's pane.
     Get {
-        /// Print the held view as JSON.
+        /// Print the held Brief as JSON.
         #[arg(long)]
         json: bool,
     },
 }
 
-/// PRD #2374: `dot-agent-deck card …`. See [`dot_agent_deck::agent_cards_cli`].
+/// The hidden `agent-worker-deck card`. See [`dot_agent_deck::waiting_cli`].
 #[derive(Subcommand)]
 enum CardAction {
-    /// Publish or replace this agent's card: status, one-line summary, fields,
-    /// questions for the user and actions it suggests. Every publish replaces
-    /// the whole card and notifies no one; it is not a completion report.
-    /// Runs inside a deck pane.
-    ///
-    /// --file takes a JSON report (TOML with a .toml extension or --format
-    /// toml), for example:
-    ///
-    /// {"status": "waiting", "summary": "PR is ready",
-    ///  "fields": [{"name": "pull-request", "value": "#123"}],
-    ///  "questions": [{"id": "base", "text": "Which base branch?",
-    ///                 "options": [{"id": "main", "label": "main"}]}],
-    ///  "actions": [{"name": "merge"},
-    ///              {"name": "rerun", "label": "Re-run tests", "prompt": "Re-run the tests."}]}
-    ///
-    /// status is one of working, waiting, done, failed. `card catalog` lists
-    /// the fields and actions the deck knows; others are shown as custom.
-    ///
-    /// When the user presses an action you wrote (a custom action's prompt,
-    /// or a question option's), its text reaches you as the user's own turn,
-    /// typed into your input box where the deck can, so it must not start
-    /// with `/`, `!` or `#` (after any spaces): those run a command there. A
-    /// card with such a prompt is refused, and so is one whose prompts,
-    /// labels or question text hold an invisible, control or text-direction
-    /// character: the user must see exactly what a press sends.
+    /// The spelling of `waiting` that daemons from before issue #3013 tell
+    /// their agents to run.
     Publish {
-        /// Read the whole report from this file (`-` for stdin).
-        #[arg(
-            long,
-            value_name = "PATH",
-            conflicts_with_all = ["status", "summary", "fields", "actions", "clear"]
-        )]
+        /// The whole report, JSON or TOML (`-` for stdin).
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["status", "summary"])]
         file: Option<String>,
-        /// The format of --file: json or toml (default: from the extension;
-        /// stdin is JSON).
-        #[arg(long, value_name = "FORMAT", requires = "file", value_parser = ["json", "toml"])]
+        #[arg(long, value_name = "FORMAT", requires = "file")]
         format: Option<String>,
-        /// working, waiting, done or failed.
-        #[arg(long, value_name = "STATUS", conflicts_with = "clear")]
+        #[arg(long, value_name = "STATUS")]
         status: Option<String>,
-        /// One line about what you are doing.
-        #[arg(long, value_name = "TEXT", conflicts_with = "clear")]
+        #[arg(long, value_name = "TEXT")]
         summary: Option<String>,
-        /// A field, NAME=VALUE (repeatable). Lists and custom-typed fields
-        /// need --file.
-        #[arg(long = "field", value_name = "NAME=VALUE", conflicts_with = "clear")]
-        fields: Vec<String>,
-        /// Suggest a catalog action by name (repeatable). Custom actions need
-        /// --file.
-        #[arg(long = "action", value_name = "NAME", conflicts_with = "clear")]
-        actions: Vec<String>,
-        /// Remove your report: the card shows only what the deck knows, as
-        /// before you first published.
-        #[arg(long)]
+        /// Accepted and ignored.
+        #[arg(long = "field", value_name = "NAME=VALUE")]
+        _fields: Vec<String>,
+        /// Accepted and ignored.
+        #[arg(long = "action", value_name = "NAME")]
+        _actions: Vec<String>,
+        /// An empty report: the agent no longer waits.
+        #[arg(long, conflicts_with_all = ["file", "status", "summary"])]
         clear: bool,
-        /// Print the card's key and revision as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Print every live card as JSON: what each agent reported and what the
-    /// deck computed (status, needs-you, actions with their exact prompts).
-    List,
-    /// Print the catalog of card fields and actions, with their descriptions.
-    Catalog {
-        /// Print the resolved catalog as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Invoke one action of one card (what the desktop app's buttons do). Runs
-    /// from the user's shell, not from an agent's pane. Every value comes from
-    /// `card list`: the card's key, the action's id and token, and the list's
-    /// instance_id.
-    Act {
-        /// The card, as `card list` keys it: <PANE_ID>/<AGENT_ID>.
-        #[arg(long, value_name = "PANE_ID/AGENT_ID")]
-        entry: String,
-        /// The action id, as `card list` shows it.
-        #[arg(long, value_name = "ACTION_ID")]
-        action: String,
-        /// The action's `token`, as `card list` shows it: the version of the
-        /// action you reviewed. If the agent changed the action since, nothing
-        /// is sent ([stale_action]).
-        #[arg(long, value_name = "TOKEN")]
-        token: String,
-        /// The list's `instance_id`: the deck daemon that listed the card. If
-        /// the daemon was restarted since, nothing is sent ([daemon_replaced]).
-        #[arg(long = "instance", value_name = "INSTANCE_ID")]
-        instance: String,
-        /// Confirm an action that asks for confirmation.
-        #[arg(long)]
-        confirm: bool,
-        /// The text a `reply` sends.
-        #[arg(long, value_name = "TEXT", conflicts_with = "text_file")]
-        text: Option<String>,
-        /// Read the reply text from a file (`-` for stdin).
-        #[arg(long = "text-file", value_name = "PATH")]
-        text_file: Option<String>,
-        /// Print the daemon's result as JSON.
-        #[arg(long)]
-        json: bool,
+        /// Accepted and ignored.
+        #[arg(long = "json")]
+        _json: bool,
     },
 }
 
@@ -1375,7 +1326,7 @@ enum InboxAction {
     /// Run by those components, not by hand.
     Wait {
         /// The agent the component belongs to (`claude-code`, `opencode`,
-        /// `pi`, `codex`, `devin`).
+        /// `pi`, `codex`).
         #[arg(long)]
         agent: String,
         /// Stay connected and print each message as a JSON line, reading the
@@ -2732,6 +2683,9 @@ fn main() -> ExitCode {
     if let Some(code) = dot_agent_deck::telemetry::shim::run_if_invoked() {
         return code;
     }
+    // PRD #2828: an agent's plugin asks for its watcher's errors in a file;
+    // before clap, whose own complaints are among them.
+    dot_agent_deck::plugin_errors::redirect_if_asked();
     // PRD #89 M3.4: the `--continue` flag was removed — auto-restore is now the
     // default. Intercept a stale invocation before clap parsing so the user
     // gets a guiding message ("auto-restore is the default; just run
@@ -2779,8 +2733,12 @@ fn main() -> ExitCode {
                 CliAgent::ClaudeCode => "claude-code",
                 CliAgent::Opencode => "opencode",
                 CliAgent::Codex => "codex",
-                CliAgent::Devin => "devin",
                 CliAgent::Antigravity => "antigravity",
+                CliAgent::Devin => {
+                    // Read what Devin writes, so it never writes to a closed pipe.
+                    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                    return ExitCode::SUCCESS;
+                }
             };
             handle_hook(agent_str)
         }
@@ -2813,7 +2771,15 @@ fn main() -> ExitCode {
             use dot_agent_deck::agent_registry;
             match action {
                 HooksAction::Install { agent } => {
-                    let spec = agent_registry::spec(&agent.agent_type());
+                    let Some(agent_type) = agent.agent_type() else {
+                        eprintln!(
+                            "DOT Deck no longer supports Devin, so there are no hooks to install. \
+                             `agent-worker-deck hooks uninstall --agent devin` removes the ones an \
+                             earlier version added."
+                        );
+                        return ExitCode::FAILURE;
+                    };
+                    let spec = agent_registry::spec(&agent_type);
                     match spec.hook_install {
                         Some(install) => {
                             if let Err(e) = install() {
@@ -2847,7 +2813,14 @@ fn main() -> ExitCode {
                     }
                 }
                 HooksAction::Uninstall { agent } => {
-                    let spec = agent_registry::spec(&agent.agent_type());
+                    let Some(agent_type) = agent.agent_type() else {
+                        if let Err(e) = dot_agent_deck::retired_devin::uninstall() {
+                            eprintln!("Failed to uninstall Devin hooks: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                        return ExitCode::SUCCESS;
+                    };
+                    let spec = agent_registry::spec(&agent_type);
                     match spec.hook_uninstall {
                         Some(uninstall) => {
                             if let Err(e) = uninstall() {
@@ -3236,8 +3209,29 @@ fn main() -> ExitCode {
             };
             run_work_done(pane_id, task, done, task_id)
         }
-        Some(Commands::Card { action }) => run_card_cli(action),
-        Some(Commands::Fleet { action }) => run_fleet_cli(action),
+        Some(Commands::Waiting { question }) => {
+            print_cli_output(dot_agent_deck::waiting_cli::run_waiting(&question))
+        }
+        Some(Commands::Card {
+            action:
+                CardAction::Publish {
+                    file,
+                    format,
+                    status,
+                    summary,
+                    clear,
+                    ..
+                },
+        }) => print_cli_output(match file {
+            _ if clear => dot_agent_deck::waiting_cli::run_card_clear(),
+            Some(file) => {
+                dot_agent_deck::waiting_cli::run_card_publish_file(&file, format.as_deref())
+            }
+            None => {
+                dot_agent_deck::waiting_cli::run_card_publish(status.as_deref(), summary.as_deref())
+            }
+        }),
+        Some(Commands::Brief { action }) => run_brief_cli(action),
         Some(Commands::Instance { action }) => {
             use dot_agent_deck::instance_cli as cli;
             print_cli_output(match action {
@@ -3519,6 +3513,8 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(windows)]
+        Some(Commands::ConsoleModeReader) => dot_agent_deck::console_mode::helper::run(),
         Some(Commands::AwaitAnswer {
             agent,
             question,
@@ -3744,6 +3740,9 @@ fn main() -> ExitCode {
         },
         Some(Commands::Daemon { cmd }) => match cmd {
             DaemonCmd::Serve => {
+                // PRD #2828: before anything is started, which would inherit
+                // the Ctrl-C a detached start switched off.
+                dot_agent_deck::platform::detach::accept_ctrl_c();
                 // PRD #170 M1.2: capture the login-shell PATH and apply it to
                 // the daemon's OWN environment HERE — in the synchronous `main`
                 // dispatch, BEFORE `run_daemon_serve_cli` builds its tokio
@@ -3789,12 +3788,12 @@ fn main() -> ExitCode {
                 // Every shipped agent's startup auto-install, from the same
                 // registry loop `run_tui_session` runs — Claude Code's native
                 // hooks, the OpenCode plugin, Codex's `hooks.json` plus its
-                // SCOPED, hash-pinned trust (PRD #20 §4.2.1), and Devin's hooks.
+                // SCOPED, hash-pinned trust (PRD #20 §4.2.1).
                 // Each self-guards on its agent being present and is a no-op
                 // otherwise, and each runs AFTER the login-shell PATH is applied
                 // so presence is detected against the daemon's real PATH.
                 //
-                // Codex and Devin ran here explicitly because the spawn seam can
+                // Codex ran here explicitly because the spawn seam can
                 // only detect an agent by basename, so a launcher (`devbox run
                 // codex-big`) got no hooks unless the daemon installed them
                 // command-agnostically. Issue #1157 found the same gap one level
@@ -3805,14 +3804,14 @@ fn main() -> ExitCode {
                 // therefore no hook-driven agent status. Running the whole
                 // registry here closes that, and keeps the daemon in step with
                 // the TUI when an agent is added. The TUI still runs the same
-                // loop; every installer is idempotent, and Codex and Devin have
-                // run in both processes since they were added here.
+                // loop; every installer is idempotent.
                 //
                 // Issue #1637: each installer reports what it left the agent's
                 // hooks pinned to, so the daemon can tell the user when that is
                 // an older copy of the deck before any hook fires.
                 let hook_binaries = {
                     use dot_agent_deck::agent_registry::ALL;
+                    dot_agent_deck::retired_devin::remove_hooks_at_startup();
                     let mut pins = Vec::new();
                     for spec in ALL {
                         if let Some(install) = spec.startup_auto_install {
@@ -3892,7 +3891,7 @@ fn main() -> ExitCode {
                     service,
                 };
                 let path = dot_agent_deck::remote::default_remotes_path();
-                let executor = dot_agent_deck::remote::SystemSshExecutor::new();
+                let executor = dot_agent_deck::remote::SystemSshExecutor::for_add();
                 match dot_agent_deck::remote::add(&opts, &executor, &path) {
                     Ok(_) => ExitCode::SUCCESS,
                     Err(e) => {
@@ -5307,7 +5306,23 @@ fn run_trust_cli(action: TrustAction) -> ExitCode {
                 &mut err,
             )
         }
-        TrustAction::Revoke { dir, orchestration } => trust_cli::revoke(
+        TrustAction::Revoke {
+            dir,
+            orchestration,
+            version: Some(version),
+        } => trust_cli::revoke_version(
+            &store,
+            &version,
+            dir.as_deref(),
+            orchestration.as_deref(),
+            &mut out,
+            &mut err,
+        ),
+        TrustAction::Revoke {
+            dir,
+            orchestration,
+            version: None,
+        } => trust_cli::revoke(
             &store,
             &dir.unwrap_or_else(here),
             orchestration.as_deref(),
@@ -5587,7 +5602,7 @@ const ENDPOINT_RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_
 #[tokio::main]
 async fn run_daemon_status_cli(json: bool) -> ExitCode {
     use dot_agent_deck::daemon_status::{
-        STATUS_REQUEST_TIMEOUT, StatusDocument, build_status_agents, format_human,
+        STATUS_REQUEST_TIMEOUT, StatusDocument, build_status_agents, format_human, mark_waiting,
     };
 
     let client = DaemonClient::new(client_attach_socket_path());
@@ -5606,7 +5621,23 @@ async fn run_daemon_status_cli(json: bool) -> ExitCode {
         }
     };
 
-    let agents = build_status_agents(records);
+    // Issue #3029: whether a restore waits on an agent's startup question is
+    // on the interrupted work list. Asked only when an agent is at one, and
+    // the status is printed without it when that list does not answer.
+    let asking = records
+        .iter()
+        .any(|record| record.live.as_ref().is_some_and(|l| l.startup_question));
+    let mut agents = build_status_agents(records);
+    if asking
+        && let Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Answered(list))) =
+            tokio::time::timeout(
+                STATUS_REQUEST_TIMEOUT,
+                client.list_interrupted_work(false, None),
+            )
+            .await
+    {
+        mark_waiting(&mut agents, &list);
+    }
     if json {
         match serde_json::to_string(&StatusDocument::new(agents)) {
             Ok(j) => {
@@ -5807,115 +5838,29 @@ async fn run_interrupted_cli(cmd: InterruptedCmd) -> ExitCode {
     print_cli_output(output)
 }
 
-/// `dot-agent-deck fleet …` — PRD #2557. See [`dot_agent_deck::fleet_view_cli`].
-fn run_fleet_cli(action: FleetAction) -> ExitCode {
+/// `dot-agent-deck brief …` — PRD #3014. See [`dot_agent_deck::fleet_view_cli`].
+fn run_brief_cli(action: BriefAction) -> ExitCode {
     use dot_agent_deck::fleet_view_cli as cli;
     let output = match action {
-        FleetAction::Catalog {
+        BriefAction::Catalog {
             json,
             catalog_version,
         } => cli::run_catalog(json, catalog_version),
-        FleetAction::Send {
+        BriefAction::Send {
             file,
             sections,
             reply,
-            answers,
+            answers: _,
         } => match (file, sections, reply) {
             (Some(file), _, _) => cli::run_send(&file, std::io::stdin()),
             (_, Some(sections), _) => cli::run_send_sections(&sections, std::io::stdin()),
-            (_, _, Some(reply)) => cli::run_reply(&reply, answers.as_deref()),
+            (_, _, Some(_)) => cli::run_reply_removed(),
             // clap requires one of the three.
             (None, None, None) => unreachable!("clap requires --file, --sections or --reply"),
         },
-        FleetAction::Get { json } => cli::run_get(json),
+        BriefAction::Get { json } => cli::run_get(json),
     };
     print_cli_output(output)
-}
-
-/// `dot-agent-deck card …` — PRD #2374. See [`dot_agent_deck::agent_cards_cli`].
-fn run_card_cli(action: CardAction) -> ExitCode {
-    use dot_agent_deck::agent_cards_cli as cli;
-    let output = match action {
-        CardAction::Publish {
-            file,
-            format,
-            status,
-            summary,
-            fields,
-            actions,
-            clear,
-            json,
-        } => cli::run_publish(
-            &cli::PublishArgs {
-                file,
-                format: format.as_deref().and_then(cli::ReportFormat::parse),
-                status,
-                summary,
-                fields,
-                actions,
-                clear,
-                json,
-            },
-            daemon_card_catalog,
-        ),
-        CardAction::List => run_card_attach(|client| async move { cli::run_list(&client).await }),
-        CardAction::Catalog { json } => {
-            run_card_attach(move |client| async move { cli::run_catalog(&client, json).await })
-        }
-        CardAction::Act {
-            entry,
-            action,
-            token,
-            instance,
-            confirm,
-            text,
-            text_file,
-            json,
-        } => {
-            let args = cli::ActArgs {
-                entry,
-                action,
-                token,
-                instance,
-                confirm,
-                text,
-                text_file,
-                json,
-            };
-            let in_pane = std::env::var(DOT_AGENT_DECK_PANE_ID).is_ok_and(|v| !v.trim().is_empty());
-            run_card_attach(move |client| async move {
-                cli::run_act(&client, &args, in_pane, std::io::stdin()).await
-            })
-        }
-    };
-    print_cli_output(output)
-}
-
-/// The catalog the running daemon resolves cards with, for typing `card
-/// publish --field` values; `None` when it cannot say.
-#[tokio::main]
-async fn daemon_card_catalog() -> Option<dot_agent_deck::card_catalog::ResolvedCatalog> {
-    let client = DaemonClient::new(client_attach_socket_path());
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        client.agent_card_catalog(),
-    )
-    .await
-    {
-        Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Answered(catalog))) => Some(catalog),
-        _ => None,
-    }
-}
-
-/// Run one `card` subcommand against the attach socket. Connect-only, like
-/// `close`: a card command against a daemon it just started would find none.
-#[tokio::main]
-async fn run_card_attach<F, Fut>(run: F) -> dot_agent_deck::roles_cli::CliOutput
-where
-    F: FnOnce(DaemonClient) -> Fut,
-    Fut: std::future::Future<Output = dot_agent_deck::roles_cli::CliOutput>,
-{
-    run(DaemonClient::new(client_attach_socket_path())).await
 }
 
 /// `dot-agent-deck roles` — issue #1947. See [`dot_agent_deck::roles_cli`].
@@ -6186,9 +6131,18 @@ async fn run_daemon_serve_cli(
         )),
     );
     let trust_sweep = tokio::spawn(dot_agent_deck::trust_requests::run_sweep());
+    // Issue #3058: an approved version counts while a running team uses it, so
+    // this daemon records which ones its teams use.
+    let trust_usage = tokio::spawn(dot_agent_deck::trust_usage::run(
+        std::sync::Arc::downgrade(&daemon.pty_registry),
+        dot_agent_deck::config::attach_socket_path()
+            .to_string_lossy()
+            .into_owned(),
+    ));
     let result = run_daemon_with(&path, daemon).await;
     pin_refresh.abort();
     trust_sweep.abort();
+    trust_usage.abort();
     if let Err(e) = result {
         eprintln!("Daemon error: {e}");
         // Issue #2861: a service manager restarts a failure, and this one lasts
@@ -6239,6 +6193,10 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
                 Ok(RunNowOutcome::SkippedStillRunning) => {
                     println!("skipped {name}: previous run still active");
                     ExitCode::SUCCESS
+                }
+                Ok(RunNowOutcome::Refused(why)) => {
+                    eprintln!("not started {name}: {why}");
+                    ExitCode::FAILURE
                 }
                 Err(e) => {
                     eprintln!("run-now failed: {e}");
@@ -6777,53 +6735,57 @@ mod tests {
         }
     }
 
-    /// Review of PR #2918 (Qodo 2): `fleet send` takes a reply, a request id
-    /// or a path that starts with `-` as the flag's value, not as a flag.
+    /// Review of PR #2918 (Qodo 2): `brief send` takes a retired reply, a
+    /// request id or a path that starts with `-` as the flag's value, not as
+    /// a flag; and `fleet send` is the same command (PRD #3014).
     #[test]
-    fn fleet_send_takes_values_that_start_with_a_hyphen() {
-        let send = |argv: &[&str]| {
-            let mut full = vec!["dot-agent-deck", "fleet", "send"];
-            full.extend_from_slice(argv);
-            match Cli::try_parse_from(full).map(|cli| cli.command) {
-                Ok(Some(Commands::Fleet {
-                    action:
-                        FleetAction::Send {
-                            file,
-                            sections,
-                            reply,
-                            answers,
-                        },
-                })) => (file, sections, reply, answers),
-                Ok(_) => panic!("not a fleet send: {argv:?}"),
-                Err(error) => panic!("{argv:?} refused: {error}"),
-            }
-        };
-        let some = |s: &str| Some(s.to_string());
-        assert_eq!(
-            send(&["--reply", "- merged", "--answers", "-r1"]),
-            (None, None, some("- merged"), some("-r1"))
-        );
-        assert_eq!(
-            send(&["--reply", "-1 PR left"]),
-            (None, None, some("-1 PR left"), None)
-        );
-        assert_eq!(
-            send(&["--reply=--force is off"]),
-            (None, None, some("--force is off"), None)
-        );
-        assert_eq!(send(&["--sections", "-"]), (None, some("-"), None, None));
-        assert_eq!(
-            send(&["--sections", "-page.html"]),
-            (None, some("-page.html"), None, None)
-        );
-        assert_eq!(
-            send(&["--file", "-view.json"]),
-            (some("-view.json"), None, None, None)
-        );
-        // `--answers` still needs a reply.
-        assert!(
-            Cli::try_parse_from(["dot-agent-deck", "fleet", "send", "--answers", "-r1"]).is_err()
-        );
+    fn brief_send_takes_values_that_start_with_a_hyphen() {
+        for spelling in ["brief", "fleet"] {
+            let send = |argv: &[&str]| {
+                let mut full = vec!["dot-agent-deck", spelling, "send"];
+                full.extend_from_slice(argv);
+                match Cli::try_parse_from(full).map(|cli| cli.command) {
+                    Ok(Some(Commands::Brief {
+                        action:
+                            BriefAction::Send {
+                                file,
+                                sections,
+                                reply,
+                                answers,
+                            },
+                    })) => (file, sections, reply, answers),
+                    Ok(_) => panic!("not a brief send: {argv:?}"),
+                    Err(error) => panic!("{argv:?} refused: {error}"),
+                }
+            };
+            let some = |s: &str| Some(s.to_string());
+            assert_eq!(
+                send(&["--reply", "- merged", "--answers", "-r1"]),
+                (None, None, some("- merged"), some("-r1"))
+            );
+            assert_eq!(
+                send(&["--reply", "-1 PR left"]),
+                (None, None, some("-1 PR left"), None)
+            );
+            assert_eq!(
+                send(&["--reply=--force is off"]),
+                (None, None, some("--force is off"), None)
+            );
+            assert_eq!(send(&["--sections", "-"]), (None, some("-"), None, None));
+            assert_eq!(
+                send(&["--sections", "-page.html"]),
+                (None, some("-page.html"), None, None)
+            );
+            assert_eq!(
+                send(&["--file", "-view.json"]),
+                (some("-view.json"), None, None, None)
+            );
+            // `--answers` still needs a reply.
+            assert!(
+                Cli::try_parse_from(["dot-agent-deck", spelling, "send", "--answers", "-r1"])
+                    .is_err()
+            );
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ import {
   accessSync,
   closeSync,
   constants,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -26,9 +27,10 @@ import {
 import { readFile } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Element, Session, serverReady, WAIT_MS } from "./webdriver.ts";
+import { CredentialEvidence } from "./credential-evidence.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -85,6 +87,8 @@ const paths = {
   nativeDriver: process.env.DAD_DRIVER_NATIVE_DRIVER ?? "WebKitWebDriver",
   xclip: process.env.DAD_DRIVER_XCLIP ?? "xclip",
   xdotool: process.env.DAD_DRIVER_XDOTOOL ?? "xdotool",
+  // Issue #3101 — for a scenario that asks for a session bus of its own.
+  dbusDaemon: process.env.DAD_DRIVER_DBUS_DAEMON ?? "dbus-daemon",
   results: process.env.DAD_DRIVER_RESULTS ?? join(REPO_ROOT, "desktop", "driver-results"),
   // Issue #1356 — what the far deck's loopback `sshd` needs. Resolved when a
   // scenario asks for a far deck, so the others need none of it.
@@ -240,7 +244,10 @@ function exited(child: ChildProcess): Promise<void> {
 async function stopChild(child: ChildProcess | undefined): Promise<void> {
   if (!child || child.pid === undefined) return;
   if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-  const gone = await Promise.race([exited(child).then(() => true), new Promise<boolean>((s) => setTimeout(() => s(false), 10_000))]);
+  let bound: NodeJS.Timeout | undefined;
+  const gone = await Promise.race([exited(child).then(() => true), new Promise<boolean>((s) => { bound = setTimeout(() => s(false), 10_000); })]);
+  // Left running, it holds the test file's own process open after its last scenario.
+  clearTimeout(bound);
   if (!gone) {
     child.kill("SIGKILL");
     await exited(child);
@@ -306,7 +313,7 @@ function request(socketPath: string, payload: unknown, onResponse?: (response: A
  * Issue #1356 — start `command` as an agent on the daemon behind `socketPath`,
  * the way the TUI does, over the attach protocol and not through any window.
  */
-async function startAgent(socketPath: string, command: string, cwd: string, displayName: string): Promise<void> {
+export async function startAgent(socketPath: string, command: string, cwd: string, displayName: string, env: [string, string][] = []): Promise<void> {
   (
     await request(socketPath, {
       op: "start-agent",
@@ -314,7 +321,7 @@ async function startAgent(socketPath: string, command: string, cwd: string, disp
       cwd,
       rows: 24,
       cols: 80,
-      env: [],
+      env,
       display_name: displayName,
     })
   ).destroy();
@@ -345,6 +352,8 @@ export type DeckOptions = {
   daemonFirst: boolean;
   /** `default_command` in the deck's `config.toml`, which seeds New agent's Command field. */
   defaultCommand?: string;
+  /** Files to write under the app's data directory before the window opens, by relative path: what an older version left there. */
+  appData?: Record<string, string>;
   /** Explicit process overrides for a native-driver scenario (e.g. a system-browser recorder). */
   env?: NodeJS.ProcessEnv;
   /**
@@ -353,6 +362,17 @@ export type DeckOptions = {
    * the window with All Decks selected.
    */
   farDeck?: boolean;
+  /**
+   * Issue #3101 — give the sandbox a D-Bus session bus of its own, which is
+   * where a second start finds the running app on Linux, and where a scenario
+   * reads what the window says for accessibility. Without it the sandbox has no
+   * session bus at all.
+   */
+  sessionBus?: boolean;
+  /** Opt in before importing a login: redact its values and remove authentication at teardown. */
+  privateEvidence?: readonly unknown[];
+  /** A credentialed scenario's cancellation signal, such as node:test's timeout signal. */
+  signal?: AbortSignal;
 };
 
 export class Deck {
@@ -367,8 +387,18 @@ export class Deck {
   private windowEnv?: NodeJS.ProcessEnv;
   private daemon?: ChildProcess;
   private driver?: ChildProcess;
+  /** Issue #3101 — the sandbox's own session bus, when the scenario asked for one. */
+  private bus?: ChildProcess;
+  /** Issue #3101 — further starts of the app, beside the window WebDriver drives. */
+  private secondStarts: ChildProcess[] = [];
   /** Issue #1457 — the app window whose focus this page follows, once `setWindowFocus` has found it. */
   private appWindow?: string;
+  private credentials?: CredentialEvidence;
+  /** Set only after this run creates its evidence, before any capture can fail. */
+  private preservedEvidence?: string;
+  private closing?: Promise<void>;
+  private interrupted = false;
+  private interruptHandlers: [NodeJS.Signals, () => void][] = [];
 
   private constructor(sandbox: string, options: DeckOptions) {
     this.sandbox = sandbox;
@@ -406,6 +436,12 @@ export class Deck {
       DOT_AGENT_DECK_DESKTOP_CONFIG: join(sandbox, "desktop.toml"),
       DOT_AGENT_DECK_CONFIG: join(sandbox, "config.toml"),
       DOT_AGENT_DECK_BINARY: paths.daemon,
+      // Issue #3101: this build takes part in the single-instance check, so on
+      // the operator's own session bus it would hand over to a DOT Deck running
+      // there and exit. Nothing listens here unless `sessionBus` starts a bus.
+      // That also spares a window the wait for the desktop portal, which it asks
+      // for the colour theme as it opens: under xvfb a portal can fail to answer.
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(sandbox, "bus.sock")}`,
       // Pinned rather than read from a config file: the shipped default is
       // what these scenarios are about.
       DOT_AGENT_DECK_EXPERIMENTAL: "0",
@@ -418,15 +454,44 @@ export class Deck {
       DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS: "900",
       ...options.env,
     };
+    if (options.privateEvidence !== undefined) {
+      this.credentials = new CredentialEvidence(sandbox, home, options.privateEvidence);
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        const handler = () => {
+          if (this.interrupted) return;
+          this.interrupted = true;
+          const exit = () => process.exit(signal === "SIGINT" ? 130 : 143);
+          void this.close(new Error(`credentialed driver interrupted by ${signal}`), `credentialed-driver-interrupted-${basename(this.sandbox)}`).then(exit, exit);
+        };
+        this.interruptHandlers.push([signal, handler]);
+        process.on(signal, handler);
+      }
+    }
+    for (const [file, content] of Object.entries(options.appData ?? {})) {
+      const path = join(this.appDataDir, file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    }
+  }
+
+  /** The app's own data directory: its bundle identifier under `XDG_DATA_HOME`. */
+  get appDataDir(): string {
+    return join(this.env.XDG_DATA_HOME as string, "ai.devopstoolkit.agentdeck.desktop");
+  }
+
+  /** Create only the private filesystem; no process or window is started. */
+  static createSandbox(options: DeckOptions): Deck {
+    return new Deck(realpathSync(mkdtempSync(join(tmpdir(), "dad-driver-"))), options);
   }
 
   /** Build the sandbox, start what `options` asks for, and open the real window on it. */
   static async open(options: DeckOptions, name: string): Promise<Deck> {
     if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
-      throw new Error("no display: run the driver tier under `xvfb-run -a` (see docs/develop/desktop-gui.md)");
+      throw new Error("no display: run the driver tier under `xvfb-run -a` (see docs/develop/desktop-gui-driver-tier.md)");
     }
-    const deck = new Deck(realpathSync(mkdtempSync(join(tmpdir(), "dad-driver-"))), options);
+    const deck = Deck.createSandbox(options);
     try {
+      if (options.sessionBus) await deck.startSessionBus();
       if (options.daemonFirst) await deck.startDaemon();
       if (options.farDeck) {
         deck.far = await FarDeck.start(deck.sandbox, deck.env);
@@ -434,14 +499,16 @@ export class Deck {
       }
       await deck.startWindow();
     } catch (error) {
-      await deck.close(error, name);
-      throw error;
+      const safe = deck.safeFailure(error);
+      await deck.close(safe, name);
+      throw safe;
     }
     return deck;
   }
 
   /** Start `daemon serve` under the sandbox and wait until it answers a Hello. */
   async startDaemon(): Promise<void> {
+    if (this.credentials && this.closing) throw new Error("the credentialed driver is already closing");
     this.daemon = launch(paths.daemon, ["daemon", "serve"], this.env, join(this.sandbox, "daemon.out"));
     // `daemon endpoint` prints only after a bounded attach-protocol Hello has
     // succeeded against the socket, so a zero exit is the daemon being ready,
@@ -452,8 +519,53 @@ export class Deck {
     });
   }
 
+  /** Issue #3101 — start `dbus-daemon` on the address the sandbox's processes already carry. */
+  private async startSessionBus(): Promise<void> {
+    this.bus = launch(
+      paths.dbusDaemon,
+      ["--session", "--nofork", "--nopidfile", `--address=${this.env.DBUS_SESSION_BUS_ADDRESS}`],
+      this.env,
+      join(this.sandbox, "bus.out"),
+    );
+    // A bus that cannot start is an answer, not a retry: `waitFor` retries a
+    // probe that throws until its deadline, so the probe returns it.
+    const { failure } = await waitFor("the sandbox's session bus to listen", async () => {
+      try {
+        assertRunning(this.bus, "dbus-daemon");
+      } catch (error) {
+        return { failure: error };
+      }
+      return existsSync(join(this.sandbox, "bus.sock")) && { failure: undefined };
+    });
+    if (failure) throw failure;
+  }
+
+  /**
+   * Issue #3101 — start the app a second time, as a launcher does, and say what
+   * became of it: it exited, with this code, or it opened a window of its own.
+   */
+  async startAppAgain(): Promise<{ exitCode: number } | { ownWindow: string }> {
+    const second = launch(paths.app, [], this.env, join(this.sandbox, "second-start.out"));
+    this.secondStarts.push(second);
+    return waitFor("the second start to exit or to open a window", async () => {
+      const { launchError } = second as ChildProcess & { launchError?: Error };
+      // An outcome rather than a throw, which `waitFor` would retry to its deadline.
+      if (launchError) return { exitCode: -1 };
+      if (second.signalCode !== null) return { exitCode: -1 };
+      if (second.exitCode !== null) return { exitCode: second.exitCode };
+      const { stdout } = await run(
+        paths.xdotool,
+        ["search", "--all", "--onlyvisible", "--pid", String(second.pid), "--name", "(DOT|Agent) Deck"],
+        this.env,
+      );
+      const [ownWindow] = stdout.trim().split("\n").filter(Boolean);
+      return ownWindow ? { ownWindow } : undefined;
+    });
+  }
+
   private async startWindow(): Promise<void> {
     const [port, nativePort] = await freePorts(2);
+    if (this.credentials && this.closing) throw new Error("the credentialed driver is already closing");
     const driverLog = join(this.sandbox, "driver.log");
     // The app is launched by the native driver, which tauri-driver launches,
     // so this environment is the one the window runs under.
@@ -561,7 +673,7 @@ export class Deck {
       "return window.__dadDriver ? window.__dadDriver.terminalTexts() : null",
     );
     if (texts === null) {
-      throw new Error("the bundle carries no driver seam: build it with VITE_DAD_DRIVER_SEAM=1 (docs/develop/desktop-gui.md)");
+      throw new Error("the bundle carries no driver seam: build it with VITE_DAD_DRIVER_SEAM=1 (docs/develop/desktop-gui-driver-tier.md)");
     }
     return texts;
   }
@@ -730,7 +842,7 @@ export class Deck {
       "return window.__dadDriver ? window.__dadDriver.terminalScreens() : null",
     );
     if (screens === null) {
-      throw new Error("the bundle carries no driver seam: build it with VITE_DAD_DRIVER_SEAM=1 (docs/develop/desktop-gui.md)");
+      throw new Error("the bundle carries no driver seam: build it with VITE_DAD_DRIVER_SEAM=1 (docs/develop/desktop-gui-driver-tier.md)");
     }
     return screens;
   }
@@ -901,9 +1013,15 @@ export class Deck {
   /**
    * Tear everything down. On failure, first keep what explains it: a
    * screenshot, the page's text and every log, under `driver-results/`.
+   * Credentialed scenarios withhold the screenshot and sanitize retained text.
    */
-  async close(failure?: unknown, name = "unnamed"): Promise<void> {
+  async close(failure?: unknown, name = "unnamed", captureWindow = true): Promise<void> {
+    if (this.credentials) {
+      this.closing ??= this.closePrivate(failure, name, captureWindow);
+      return this.closing;
+    }
     if (failure !== undefined) await this.preserve(name, failure);
+    for (const second of this.secondStarts) await stopChild(second);
     try {
       await this.session?.close();
     } catch {
@@ -911,14 +1029,86 @@ export class Deck {
     }
     await stopChild(this.driver);
     if (this.daemon) {
-      // `daemon stop` identifies the daemon by the peer pid of the sandbox
-      // socket it connects to, so it cannot reach any other deck on the box.
-      await run(paths.daemon, ["daemon", "stop", "--force"], this.env);
+      // Stop the sandbox child recorded when this scenario started.
       await stopChild(this.daemon);
     }
     await this.far?.close();
+    await stopChild(this.bus);
     await this.reapSandboxProcesses();
     if (failure === undefined) rmSync(this.sandbox, { recursive: true, force: true });
+  }
+
+  /** Other driver scenarios retain their existing error objects and diagnostics. */
+  safeFailure(error: unknown): unknown {
+    return this.credentials?.failure(error) ?? error;
+  }
+
+  private async closePrivate(failure: unknown, name: string, captureWindow: boolean): Promise<void> {
+    let problem: unknown;
+    const attempt = async (action: () => Promise<unknown>) => {
+      try { await action(); } catch (error) { problem ??= error; }
+    };
+    try {
+      try {
+        if (failure !== undefined) await attempt(() => this.preserve(name, failure, captureWindow && !this.interrupted));
+        for (const second of this.secondStarts) await attempt(() => stopChild(second));
+        if (!this.interrupted) await attempt(async () => this.session?.close());
+        await attempt(() => stopChild(this.driver));
+        if (this.daemon) {
+          await attempt(() => stopChild(this.daemon));
+        }
+        await attempt(async () => this.far?.close());
+        await attempt(() => stopChild(this.bus));
+      } finally {
+        try { await this.reapSandboxProcesses(); }
+        finally {
+          // Auth cleanup also runs if preservation or a shutdown step failed.
+          for (const dir of [this.sandbox, ...(this.preservedEvidence ? [this.preservedEvidence] : [])]) {
+            try { this.credentials!.scrub(dir); } catch (error) { problem ??= error; }
+          }
+          if (this.preservedEvidence) {
+            const screenshot = join(this.preservedEvidence, "screenshot.png");
+            if (existsSync(screenshot)) rmSync(screenshot, { force: true });
+          }
+          for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) delete this.env[key];
+        }
+      }
+      if (problem !== undefined) throw problem;
+      if (failure === undefined) rmSync(this.sandbox, { recursive: true, force: true });
+    } catch (error) {
+      throw this.safeFailure(error);
+    } finally {
+      for (const [signal, handler] of this.interruptHandlers) process.off(signal, handler);
+      this.interruptHandlers = [];
+    }
+  }
+
+  /**
+   * PRD #3038 — press the display's own pointer, at CSS pixels of an app that
+   * is not zoomed, or keys, or one key down or up. WebDriver's actions go to the app's webview alone;
+   * these go to whatever is on the screen there, which over an agent's page is
+   * another webview. After {@link setWindowFocus}, which finds the window.
+   */
+  async onScreen(what: { press: { x: number; y: number } } | { keys: string } | { down: string } | { up: string }): Promise<void> {
+    const args = "keys" in what ? ["key", "--clearmodifiers", what.keys]
+      : "down" in what ? ["keydown", what.down]
+      : "up" in what ? ["keyup", what.up]
+      : ["mousemove", "--sync", "--window", String(this.appWindow), String(what.press.x), String(what.press.y), "click", "1"];
+    const { code, stderr } = await run(paths.xdotool, args, this.env);
+    if (code !== 0) throw new Error(`xdotool ${args.join(" ")} exited ${code}: ${stderr}`);
+  }
+
+  /** PRD #3038 — how many of WebKit's page processes this sandbox runs: the app's own, and one for each agent's page. */
+  webProcesses(): number {
+    return this.sandboxProcesses().filter((pid) => {
+      try {
+        const status = readFileSync(join("/proc", String(pid), "status"), "utf8");
+        // The kernel cuts a name to 15 letters.
+        return /^Name:\tWebKitWebProces/m.test(status) && !/^State:\tZ/m.test(status);
+      } catch {
+        return false;
+      }
+    }).length;
   }
 
   /**
@@ -961,29 +1151,49 @@ export class Deck {
     });
   }
 
-  private async preserve(name: string, failure: unknown): Promise<void> {
-    const dir = join(paths.results, name.replace(/[^a-z0-9-]+/gi, "-"));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "failure.txt"), `${failure instanceof Error ? failure.stack : String(failure)}\n`);
+  private evidenceDirectory(name: string): string {
+    return join(paths.results, (this.credentials?.redact(name) ?? name).replace(/[^a-z0-9-]+/gi, "-"));
+  }
+
+  private async preserve(name: string, failure: unknown, captureWindow = true): Promise<void> {
+    const redact = (text: string) => this.credentials?.redact(text) ?? text;
+    const dir = this.evidenceDirectory(name);
+    if (this.credentials) {
+      mkdirSync(paths.results, { recursive: true });
+      // A collision is not ours to overwrite or scrub. Cleanup still removes
+      // the copied login from our sandbox if this creation fails.
+      mkdirSync(dir);
+      this.preservedEvidence = dir;
+    } else mkdirSync(dir, { recursive: true });
+    const text = (file: string, value: string) => writeFileSync(join(dir, file), redact(value));
+    if (this.credentials) {
+      rmSync(join(dir, "screenshot.png"), { force: true });
+      text("screenshot-withheld.txt", "Screenshot withheld for a credentialed driver scenario.\n");
+    }
+    text("failure.txt", `${failure instanceof Error ? failure.stack : String(failure)}\n`);
     try {
-      writeFileSync(join(dir, "screenshot.png"), Buffer.from(await this.session.screenshot(), "base64"));
-      writeFileSync(join(dir, "page.txt"), await this.session.execute<string>("return document.body.innerText"));
-      writeFileSync(join(dir, "terminals.json"), JSON.stringify(await this.terminalTexts(), null, 2));
-      writeFileSync(join(dir, "terminal-screens.json"), JSON.stringify(await this.terminalScreens(), null, 2));
+      if (captureWindow) {
+        if (!this.credentials) writeFileSync(join(dir, "screenshot.png"), Buffer.from(await this.session.screenshot(), "base64"));
+        text("page.txt", await this.session.execute<string>("return document.body.innerText"));
+        text("terminals.json", JSON.stringify(await this.terminalTexts(), null, 2));
+        text("terminal-screens.json", JSON.stringify(await this.terminalScreens(), null, 2));
+      }
     } catch (error) {
-      writeFileSync(join(dir, "capture-error.txt"), String(error));
+      text("capture-error.txt", String(error));
     }
     // Every scenario's far-deck paths, not only those whose far deck came up:
     // a far deck that failed to start has the logs that say why, and a
     // scenario without one has none of these files to copy.
     for (const log of ["daemon.out", "driver.log", "deck.log", join("state", "daemon.log"), ...FarDeck.LOGS]) {
       try {
-        writeFileSync(join(dir, log.replaceAll("/", "-")), readFileSync(join(this.sandbox, log)));
+        const path = join(this.sandbox, log);
+        if (this.credentials) text(log.replaceAll("/", "-"), this.credentials.sandboxText(path));
+        else writeFileSync(join(dir, log.replaceAll("/", "-")), readFileSync(path));
       } catch {
         // Not every scenario produces every log.
       }
     }
-    writeFileSync(join(dir, "sandbox.txt"), `${this.sandbox}\n`);
+    text("sandbox.txt", `${this.sandbox}\n`);
   }
 }
 
@@ -1088,7 +1298,7 @@ export class FarDeck {
     if (!nssWrapper) {
       throw new Error(
         `no libnss_wrapper.so at ${NSS_WRAPPER_CANDIDATES.join(", ")} (apt: libnss-wrapper, or set ` +
-          "DAD_DRIVER_NSS_WRAPPER; docs/develop/desktop-gui.md's driver tier says how to get one without root)",
+          "DAD_DRIVER_NSS_WRAPPER; docs/develop/desktop-gui-driver-tier.md says how to get one without root)",
       );
     }
     const far = new FarDeck(sandbox, deckEnv, { sshd, ssh, nssWrapper });
@@ -1335,12 +1545,26 @@ export class FarDeck {
 
 /** Run `body` against a fresh deck, keeping evidence if it throws. */
 export async function withDeck(name: string, options: DeckOptions, body: (deck: Deck) => Promise<void>): Promise<void> {
+  const signal = options.privateEvidence !== undefined ? options.signal : undefined;
+  if (signal?.aborted) throw new Error("credentialed driver cancelled");
   const deck = await Deck.open(options, name);
+  let abort: (() => void) | undefined;
+  const cancelled = signal ? new Promise<never>((_resolve, reject) => {
+    abort = () => reject(new Error("credentialed driver cancelled"));
+    signal.addEventListener("abort", abort, { once: true });
+  }) : undefined;
+  // A body that throws synchronously must not leave a simultaneous abort unhandled.
+  void cancelled?.catch(() => {});
   try {
-    await body(deck);
+    if (signal?.aborted) throw new Error("credentialed driver cancelled");
+    const work = body(deck);
+    await (cancelled ? Promise.race([work, cancelled]) : work);
   } catch (error) {
-    await deck.close(error, name);
-    throw error;
+    const safe = deck.safeFailure(error);
+    await deck.close(safe, name, !signal?.aborted);
+    throw safe;
+  } finally {
+    if (signal && abort) signal.removeEventListener("abort", abort);
   }
   await deck.close();
 }

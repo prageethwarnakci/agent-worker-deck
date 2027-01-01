@@ -75,6 +75,7 @@ pub mod query_ledger;
 pub mod query_wait;
 pub mod record;
 pub mod recovery;
+pub mod ring_keys;
 pub mod segments;
 #[cfg(test)]
 pub(crate) mod stamp_park;
@@ -107,7 +108,7 @@ pub enum Permission {
 pub enum InertCause {
     /// The header latched no single release.
     UnknownRelease,
-    /// The deck has no facts for this agent (OpenCode, Pi, Devin).
+    /// The deck has no facts for this agent (OpenCode, Pi).
     UnsupportedAgent,
     /// The agent's facts have no verified `editor_probe` (no shipped
     /// agent's since the Codex activation; a test's own facts can).

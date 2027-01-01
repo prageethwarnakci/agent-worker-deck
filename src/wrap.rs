@@ -26,9 +26,8 @@
 //!
 //! PRD #42 M8 (merge with #20): the wrapper RUNTIME (inner PTY via `openpty`,
 //! raw-mode termios, POSIX signal forwarding, `killpg`, `setsid`/`TIOCSCTTY`
-//! pre-exec) is Unix-only and carries a per-item `#[cfg(unix)]` gate; on Windows
-//! `run_wrap` is a compiling stub (a ConPTY port is #163/#164, matching the
-//! daemon/attach story). The PURE detection layer ([`classify_line`],
+//! pre-exec) is Unix-only and carries a per-item `#[cfg(unix)]` gate; Windows has
+//! a runtime of its own over ConPTY ([`windows`], PRD #164). The PURE detection layer ([`classify_line`],
 //! [`Detector`], [`RuleSet`], [`CODEX`]) and the pure command rewrite
 //! ([`wrap_launch_command`], called by the cross-platform `agent_pty` spawn
 //! seam) stay cross-platform. On non-Unix the Unix-only helpers compile out, so
@@ -53,6 +52,57 @@ use chrono::Utc;
 /// PRD #164 item 6: the wrapper's runtime on Windows.
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::is_cmd_exe;
+
+/// How `cmd.exe` is started so that the batch file `program` hands the agent
+/// `args` as they are, or why it cannot be, in words for the pane (PRD #2828):
+/// an argument [`crate::platform::shell::batch_arg_risk`] finds, one
+/// [`crate::platform::shell::cmd_exe_batch_arg`] refuses, or more than
+/// [`crate::platform::shell::batch_line_too_long`] allows. On Windows the
+/// wrapper starts every batch file but npm's own launcher this way (npm's is
+/// started through its target, as the launch shim does). Plain text, so it is
+/// tested on every host.
+pub fn cmd_exe_batch_file_line(
+    program: &str,
+    args: &[String],
+) -> Result<crate::platform::shell::CmdExeLine, String> {
+    use crate::platform::shell::{
+        BatchArgRisk, batch_arg_risk, batch_line_too_long, cmd_exe_batch_arg, cmd_exe_line,
+        cmd_exe_path,
+    };
+    let mut line = cmd_exe_path(program);
+    for arg in args {
+        match batch_arg_risk(arg) {
+            Some(BatchArgRisk::LineBreak) => {
+                return Err(format!(
+                    "an argument holds a line break, which the batch file {program} cannot be \
+                     given. Pass the text without a line break, or start the agent's own \
+                     program rather than a batch file"
+                ));
+            }
+            Some(BatchArgRisk::QuoteThenBlank) => {
+                return Err(format!(
+                    "an argument has a quote with a blank after it, which the batch file \
+                     {program} can hand on as more than one argument. Pass the text without \
+                     quotes, or start the agent's own program rather than a batch file"
+                ));
+            }
+            None => {}
+        }
+        line.push(' ');
+        line.push_str(&cmd_exe_batch_arg(arg)?);
+    }
+    let line = cmd_exe_line(&line);
+    if batch_line_too_long(&line) {
+        return Err(format!(
+            "the arguments are longer than the batch file {program} can be given. Put the text \
+             in a file and have the agent read that, or start the agent's own program rather \
+             than a batch file"
+        ));
+    }
+    Ok(line)
+}
 
 use crate::agent_pty::{DOT_AGENT_DECK_AGENT_ID, DOT_AGENT_DECK_PANE_ID};
 use crate::event::{
@@ -681,6 +731,46 @@ const CMD_EXE_ONLY_WORDS: &[&str] = &[
 /// and a line break.
 const CMD_EXE_SYNTAX: [char; 11] = ['\r', '\n', '&', '|', '<', '>', '(', ')', '^', '%', '!'];
 
+/// The program and arguments of `command`, when `cmd.exe` would start that one
+/// program with them and do nothing else, so that the deck can start it without
+/// `cmd.exe` (PRD #2828: `cmd.exe` cannot work in a network folder). `None` for
+/// a line only `cmd.exe` can run, and for one whose quotes programs do not all
+/// read alike: a backslash or another quote right beside one.
+///
+/// [`CMD_EXE_SYNTAX`] counts outside quotes, and of it `%` and a line break
+/// inside them too. A parenthesis counts only in the first word: `cmd.exe`
+/// groups by one where a command begins, and hands on one in an argument, as in
+/// `claude --allowedTools Bash(node:*)`.
+pub fn words_without_cmd_exe(command: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quoted = false;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let word = word.get_or_insert_default();
+                if word.ends_with('\\') || (quoted && chars.peek() == Some(&'"')) {
+                    return None;
+                }
+                quoted = !quoted;
+            }
+            '%' | '\r' | '\n' => return None,
+            ' ' | '\t' if !quoted => words.extend(word.take()),
+            '(' | ')' if !words.is_empty() => word.get_or_insert_default().push(c),
+            c if !quoted && CMD_EXE_SYNTAX.contains(&c) => return None,
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    let first = words.first().filter(|first| !first.is_empty())?;
+    let only_cmd_exe = first.starts_with('@')
+        || CMD_EXE_ONLY_WORDS
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(first));
+    (!quoted && !only_cmd_exe).then_some(words)
+}
+
 /// The words [`runs_as_plain_argv`] treats as shell-only: `cmd.exe`'s for a
 /// shell on a Windows host when `windows_host`, a POSIX shell's otherwise.
 fn shell_only_words(windows_host: bool) -> &'static [&'static str] {
@@ -767,15 +857,16 @@ fn deck_command_word(deck: &str, windows_host: bool) -> String {
 /// daemon's spawn seam (`agent_pty`), a subcommand of the one `dot-agent-deck`
 /// binary. The process that is NOT the deck is a cargo
 /// test harness, and that is now recognised by cargo's own signature for one:
-/// it lives in a `deps` directory (`target/<profile>/deps/`) AND its file stem
+/// it lives where cargo puts one
+/// ([`crate::platform::paths::cargo_harness_profile_dir`]) AND its file stem
 /// ends in cargo's `-<16 hex digits>` metadata hash (`dot_agent_deck-3f…`).
 /// Both are required, so a real deck that merely sits in a directory called
 /// `deps` still names itself.
 ///
 /// Falls back when the running executable is unusable, so behaviour only ever
 /// improves on what `$PATH` would have found:
-/// - a test-harness executable — those live in `target/<profile>/deps/`, so a
-///   sibling `dot-agent-deck` one level up is preferred when present, which is
+/// - a test-harness executable — those live below `target/<profile>/`, so the
+///   `dot-agent-deck` in that directory is preferred when present, which is
 ///   what lets in-process tests drive the build they just compiled;
 /// - a replaced binary, which Linux reports as `<path> (deleted)`: the suffix
 ///   is dropped ([`crate::platform::paths::resolve_executable_path`]), so the
@@ -806,7 +897,8 @@ fn resolve_deck_binary_for_wrap(
     windows_host: bool,
 ) -> String {
     use crate::platform::paths::{
-        DEFAULT_BINARY_NAME, durable_binary_file_name, in_deps_dir, resolve_executable_path,
+        DEFAULT_BINARY_NAME, cargo_harness_profile_dir, durable_binary_file_name,
+        resolve_executable_path,
     };
     let usable = |path: &std::path::Path| -> Option<String> {
         let text = path.to_str()?;
@@ -841,9 +933,8 @@ fn resolve_deck_binary_for_wrap(
     let sibling = durable_binary_file_name();
     usable(&dir.join(&sibling))
         .or_else(|| {
-            in_deps_dir(dir)
-                .then(|| dir.parent().map(|up| up.join(&sibling)))
-                .flatten()
+            cargo_harness_profile_dir(dir)
+                .map(|profile| profile.join(&sibling))
                 .as_deref()
                 .and_then(usable)
         })
@@ -3785,6 +3876,44 @@ mod tests {
     use super::*;
     use spec::spec;
 
+    /// Audit N1 (PRD #2828): the batch file the wrapper starts on Windows is not
+    /// given an argument it could hand on split after a quote, nor one with a
+    /// line break; the refusal says so in words. Other text, quotes and
+    /// `cmd.exe`'s operators included, is written for it.
+    #[test]
+    fn a_batch_file_the_wrapper_starts_is_not_given_what_it_would_split() {
+        let batch = r"C:\Users\me\AppData\Roaming\npm\codex.cmd";
+        let own = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let split = cmd_exe_batch_file_line(batch, &own(&["exec", r#"x" --flag "y"#])).unwrap_err();
+        assert!(split.contains("a quote with a blank after it"), "{split}");
+        assert!(split.contains(batch), "{split}");
+        let broken = cmd_exe_batch_file_line(batch, &own(&["one\ntwo"])).unwrap_err();
+        assert!(broken.contains("a line break"), "{broken}");
+        assert!(cmd_exe_batch_file_line(batch, &own(&["a\0b"])).is_err());
+        let line = cmd_exe_batch_file_line(batch, &own(&["--model", "m", r#"say "hi"&calc"#]))
+            .expect("nothing in these is split");
+        assert!(!line.args.is_empty());
+    }
+
+    /// `cmd.exe` takes no longer line, and it is given a quote and a `%` as the
+    /// name of a variable, so fewer of those fit (PRD #2828).
+    #[test]
+    fn a_batch_file_the_wrapper_starts_is_not_given_more_than_cmd_exe_takes() {
+        let batch = r"C:\Users\me\AppData\Roaming\npm\codex.cmd";
+        for (text, fit, too_many) in [("a", 7_000, 8_000), ("\"", 500, 600), ("%", 780, 900)] {
+            assert!(
+                cmd_exe_batch_file_line(batch, &[text.repeat(fit)]).is_ok(),
+                "{fit} times {text}"
+            );
+            let long = cmd_exe_batch_file_line(batch, &[text.repeat(too_many)])
+                .expect_err(&format!("{too_many} times {text}"));
+            assert!(long.contains("longer than the batch file"), "{long}");
+            assert!(long.contains(batch), "{long}");
+        }
+        let many = vec!["a".repeat(100); 80];
+        assert!(cmd_exe_batch_file_line(batch, &many).is_err(), "together");
+    }
+
     /// Issue #2002: only a direct Codex gets the embedded pair, once, in front.
     #[test]
     fn only_a_direct_codex_gets_the_embedded_pair_once() {
@@ -4170,9 +4299,8 @@ mod tests {
             if direct.is_file() {
                 return Some(direct);
             }
-            (dir.file_name() == Some(std::ffi::OsStr::new("deps")))
-                .then(|| dir.parent().map(|up| up.join(&sibling_name)))
-                .flatten()
+            crate::platform::paths::cargo_harness_profile_dir(dir)
+                .map(|profile| profile.join(&sibling_name))
                 .filter(|p| p.is_file())
         });
         match sibling {
@@ -4458,6 +4586,73 @@ mod tests {
         }
     }
 
+    /// PRD #2828: a line that is one program and its arguments is split as
+    /// that program would read it, and every other line is left to `cmd.exe`.
+    #[test]
+    fn a_line_of_one_program_needs_no_cmd_exe() {
+        for (line, words) in [
+            ("claude", &["claude"][..]),
+            (" claude  --model\thaiku ", &["claude", "--model", "haiku"]),
+            (
+                r#""C:\Program Files\x\claude.exe" -p "a & b (c)! ^" """#,
+                &[r"C:\Program Files\x\claude.exe", "-p", "a & b (c)! ^", ""],
+            ),
+            (r#"codex -c model="a b""#, &["codex", "-c", "model=a b"]),
+            (r"codex C:\x\ go", &["codex", r"C:\x\", "go"]),
+            (
+                "claude --allowedTools Bash(node:*) (x) )",
+                &["claude", "--allowedTools", "Bash(node:*)", "(x)", ")"],
+            ),
+            (
+                r#"claude --allowedTools "Bash(npm run *)" Bash(node:*)"#,
+                &[
+                    "claude",
+                    "--allowedTools",
+                    "Bash(npm run *)",
+                    "Bash(node:*)",
+                ],
+            ),
+        ] {
+            assert_eq!(
+                words_without_cmd_exe(line).as_deref(),
+                Some(
+                    &words
+                        .iter()
+                        .map(|word| word.to_string())
+                        .collect::<Vec<_>>()[..]
+                ),
+                "{line}"
+            );
+        }
+        for line in [
+            "",
+            r#""" x"#,
+            "claude && calc",
+            "claude > log",
+            "claude ^& x",
+            "claude %HOME%",
+            r#"claude "%HOME%""#,
+            r#"claude "a"#,
+            r#"claude "a""b""#,
+            r#"claude \"a"#,
+            r#"claude "C:\dir\" x"#,
+            "@claude",
+            "Echo hi",
+            "claude\ncalc",
+            "(claude)",
+            "(claude go)",
+            ") claude",
+            "claude(x) go",
+            "claude Bash(node:*) & calc",
+            "claude Bash(a|b)",
+            "claude Bash(a>b)",
+            "claude Bash(^a)",
+            "claude Bash(%A%)",
+        ] {
+            assert_eq!(words_without_cmd_exe(line), None, "{line:?}");
+        }
+    }
+
     /// Scenario: Classify Codex launch commands for a pane whose shell is
     /// Windows' `cmd.exe`. A command holding an operator `cmd.exe` reads, or
     /// opening with a word only `cmd.exe` runs (`call`, `start`, `pushd`,
@@ -4674,30 +4869,34 @@ mod tests {
     }
 
     /// The name check #533 removed was what kept a cargo test harness from
-    /// naming itself as the wrapper. It still cannot: an executable inside a
-    /// `deps` directory is passed over for the build one level up, whatever its
-    /// name — including one that happens to look like a deck.
+    /// naming itself as the wrapper. It still cannot: a harness is passed over
+    /// for the deck in its profile directory, in the layout cargo used before
+    /// 1.100 and in the one it uses since.
     #[test]
     fn resolve_deck_binary_for_wrap_passes_over_a_test_harness() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let profile = root.path().join("target").join("debug");
-        let deps = profile.join("deps");
-        std::fs::create_dir_all(&deps).expect("deps dir");
-        let harness = deps.join("dot_agent_deck-0123456789abcdef");
-        std::fs::write(&harness, b"").expect("seed harness");
-        let built = profile.join(crate::platform::paths::durable_binary_file_name());
+        for harness_dir in ["deps", "build/dot-agent-deck/0123456789abcdef/out"] {
+            let root = tempfile::tempdir().expect("tempdir");
+            let profile = root.path().join("target").join("debug");
+            let dir = profile.join(harness_dir);
+            std::fs::create_dir_all(&dir).expect("harness dir");
+            let harness = dir.join("dot_agent_deck-0123456789abcdef");
+            std::fs::write(&harness, b"").expect("seed harness");
+            let built = profile.join(crate::platform::paths::durable_binary_file_name());
 
-        // No build beside the harness yet: the bare name, never the harness.
-        assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(harness.clone()), cfg!(windows)),
-            crate::platform::paths::DEFAULT_BINARY_NAME
-        );
+            // No build beside the harness yet: the bare name, never the harness.
+            assert_eq!(
+                resolve_deck_binary_for_wrap(Ok(harness.clone()), cfg!(windows)),
+                crate::platform::paths::DEFAULT_BINARY_NAME,
+                "{harness_dir}"
+            );
 
-        std::fs::write(&built, b"").expect("seed built deck");
-        assert_eq!(
-            resolve_deck_binary_for_wrap(Ok(harness), cfg!(windows)),
-            built.to_str().expect("tempdir path is UTF-8")
-        );
+            std::fs::write(&built, b"").expect("seed built deck");
+            assert_eq!(
+                resolve_deck_binary_for_wrap(Ok(harness), cfg!(windows)),
+                built.to_str().expect("tempdir path is UTF-8"),
+                "{harness_dir}"
+            );
+        }
     }
 
     /// Issue #7: after a new binary is moved over a running deck, Linux reports

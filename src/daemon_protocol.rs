@@ -616,8 +616,11 @@ pub fn parse_geometry_frame(bytes: &[u8]) -> Option<(u16, u16)> {
 /// attach classifies the daemon then answering.
 /// What it does **not** cover: the one-shot CLI subcommands (`delegate`,
 /// `work-done`, `agent-event`, `daemon status`, …), which send their request
-/// without that handshake, and the TUI's other requests (a listing, a resize,
-/// a start), which are sent on whatever answers without a check of their own.
+/// without that handshake, and the requests a gated client still sends
+/// unchecked, such as read-only discovery, focus, resize and the recovery
+/// verbs. The TUI's listings and starts are checked, as its attaches are. The
+/// comment on [`crate::daemon_client::DaemonClient`]'s `protocol_gate` field
+/// says which requests are gated.
 ///
 /// Before #491, [`crate::connect::probe_remote_protocol`] compared a remote's
 /// `server_version` against the laptop's and hard-failed on a difference, and
@@ -741,8 +744,7 @@ pub const CAP_PREPARE_WORKFLOW: &str = "prepare-workflow";
 /// daemon that names this, and keeps waiting an older one out. Nothing on the
 /// wire depends on it, so an older daemon simply does not name it.
 ///
-/// **Unix-only**, beside [`CAP_PREPARE_ORCHESTRATION`]: it qualifies a verb
-/// this build refuses on other platforms.
+/// Advertised beside [`CAP_PREPARE_ORCHESTRATION`], the verb it qualifies.
 pub const CAP_PREPARE_DEADLINE: &str = "prepare-deadline";
 
 /// Capability string for [`AttachRequest::StartPreparedAgent`].
@@ -772,8 +774,7 @@ pub const CAP_STOP_DAEMON: &str = "stop-daemon";
 /// `capabilities` at all, which is every daemon that predates PRD #819.
 ///
 /// Advertised on every platform: recording which client claimed focus touches
-/// no filesystem and no platform-specific surface, so nothing here parallels the
-/// Unix-only carve-out of [`CAP_PREPARE_ORCHESTRATION`].
+/// no filesystem and no platform-specific surface.
 pub const CAP_FOCUS_GAINED: &str = "focus-gained";
 
 /// Capability string for [`AttachRequest::RecordOrchestratorContext`] (issue
@@ -825,8 +826,7 @@ pub const CAP_RESTART_DAEMON: &str = "restart-daemon";
 /// it — [`crate::daemon_client::DaemonClient::list_directories`] holds that
 /// check, so no call site repeats it. Advertised on every platform: the arm is
 /// not `#[cfg]`-gated and the listing reads a directory without writing
-/// anything, so nothing here parallels the Unix-only carve-out of
-/// [`CAP_PREPARE_ORCHESTRATION`].
+/// anything.
 pub const CAP_LIST_DIRECTORIES: &str = "list-directories";
 
 /// Capability string for [`AttachRequest::ListDirectories`]'s
@@ -903,9 +903,7 @@ pub const CAP_AUTHORING_KIND: &str = "authoring-kind";
 /// daemon would answer an opted-in start by spawning its **default shell** for
 /// every role (no `command` is sent) and reporting success. Held by
 /// [`crate::daemon_client::DaemonClient::start_prepared_role`], which decides
-/// from a fresh handshake. **Unix-only**, travelling with
-/// [`CAP_START_PREPARED_AGENT`]: a field on a verb this build refuses on other
-/// platforms is not one it can honour there.
+/// from a fresh handshake. It travels with [`CAP_START_PREPARED_AGENT`].
 pub const CAP_PREPARED_ROLE_COMMAND: &str = "prepared-role-command";
 
 /// Capability string for the deck's shared last command (issue #1540): the
@@ -1065,11 +1063,9 @@ pub const CAP_GENERATE_CONFIG: &str = "generate-config";
 /// [`crate::daemon_client::DaemonClient::host_metrics`], so no call site checks
 /// it itself.
 ///
-/// **Unix only.** Disk is read with `statvfs(3)` and load with `/proc/loadavg`
-/// or `getloadavg(3)`, none of which a Windows build has; there the dispatch arm
-/// refuses the verb, so advertising it would promise a reading the daemon
-/// cannot take. A client against such a daemon shows "not available from this
-/// deck", exactly as it does against a daemon that predates the verb.
+/// Advertised on every platform: the arm is not `#[cfg]`-gated. Windows
+/// publishes no load average, so that one figure is absent from a Windows
+/// daemon's answer, as any reading a host cannot take is.
 pub const CAP_HOST_METRICS: &str = "host-metrics";
 
 // PRD #1258: the host-metrics reply's wire shape and the bounds a client holds
@@ -1140,8 +1136,9 @@ where
 /// The daemon's answer to `host-metrics`: its own host, as of `sampled_at_ms`.
 ///
 /// Every reading degrades on its own: a field this host cannot read is absent,
-/// not zero. Memory is read from `/proc/meminfo` on Linux and from the Mach
-/// host statistics on macOS (see [`crate::host_metrics`]).
+/// not zero. Memory is read from `/proc/meminfo` on Linux, from the Mach host
+/// statistics on macOS and from `GlobalMemoryStatusEx` on Windows (see
+/// [`crate::host_metrics`]).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HostMetrics {
     #[serde(default)]
@@ -1202,7 +1199,7 @@ impl HostMetrics {
 
 /// Capability string for [`AttachRequest::InboxRetry`] and
 /// [`AttachRequest::InboxCancel`] (PRD #1666 §6.4): the user's Retry and
-/// Cancel on a deck message an agent card lists. Held by
+/// Cancel on a deck message a client lists. Held by
 /// [`crate::daemon_client::DaemonClient::inbox_action`], which withholds both
 /// verbs from a daemon that does not advertise it (CLAUDE.md rule 18, second
 /// rung), so neither moves [`PROTOCOL_VERSION`]. Advertised on every
@@ -1273,14 +1270,6 @@ pub const CAP_HELLO_FOLLOW_ON: &str = "hello-follow-on";
 /// keep path is `#[cfg]`-gated.
 pub const CAP_KEEP_WORKTREE: &str = "keep-worktree";
 
-/// Capability string for PRD #2374's agent cards:
-/// [`AttachRequest::ListAgentCards`], [`AttachRequest::AgentCardCatalog`] and
-/// [`AttachRequest::InvokeCardAction`]. Each is withheld by
-/// [`crate::daemon_client::DaemonClient`] unless the `Hello` on the same
-/// connection named this, so no [`PROTOCOL_VERSION`] bump. Advertised on every
-/// platform: none of the three arms is `#[cfg]`-gated.
-pub const CAP_AGENT_CARDS: &str = "agent-cards";
-
 /// Capability string for PR #2660 fix24's label events: the `agent_labels`
 /// flag of [`AttachRequest::SubscribeEventsWithSnapshot`], which opts the
 /// subscription into [`crate::event::BroadcastMsg::AgentLabel`], sent for
@@ -1292,42 +1281,13 @@ pub const CAP_AGENT_CARDS: &str = "agent-cards";
 /// Advertised on every platform.
 pub const CAP_AGENT_LABEL_EVENTS: &str = "agent-label-events";
 
-/// Capability string for issue #2418's card tree: the optional `parent`,
-/// `rollup` and `checked_refs` of each [`crate::agent_cards::AgentCardEntry`]
-/// that [`AttachRequest::ListAgentCards`] answers, and the list's order (each
-/// card before the cards under it, in spawn order). No new verb and no
-/// [`PROTOCOL_VERSION`] bump: the fields are additive and optional, and an
-/// older daemon simply sends none. A client draws the tree only when the
-/// `Hello` on the list's connection named this
-/// ([`crate::daemon_client::DaemonClient::list_agent_cards_tree`]), and
-/// otherwise draws every card as a root. Advertised on every platform.
-pub const CAP_AGENT_CARDS_TREE: &str = "agent-cards-tree";
-
-/// Capability string for issue #2399's batch card actions:
-/// [`AttachRequest::InvokeCardActionBatch`], one request that previews or
-/// executes one action on many cards. Withheld by its one sender,
-/// [`crate::daemon_client::DaemonClient::invoke_card_action_batch`], unless
-/// the `Hello` on the same connection named this, so no [`PROTOCOL_VERSION`]
-/// bump: an older daemon is sent nothing, and a client offers no batch
-/// against it. Advertised on every platform: the arm is not `#[cfg]`-gated.
-pub const CAP_AGENT_CARDS_BATCH: &str = "agent-cards-batch";
-
-/// Capability string for the desktop's card-action editor (issue #2399, PR
-/// #2491 scope extension): a request that reads the user catalog's actions
-/// with where each came from, and adds, updates, removes, hides or restores
-/// one, writing the daemon's own user config. Withheld by its sender unless
-/// the `Hello` on the same connection named this, so no [`PROTOCOL_VERSION`]
-/// bump: [`AttachRequest::CardCatalogEdit`]. Advertised on every platform: the
-/// arm is not `#[cfg]`-gated.
-pub const CAP_AGENT_CARDS_CATALOG_EDIT: &str = "agent-cards-catalog-edit";
-
 /// Capability string for [`AttachRequest::AgentOpened`] (issue #2454): a
-/// client tells the daemon the user opened an agent's pane, which deals with
-/// the `waiting`, `done` or `failed` reason the agent's card report raised.
+/// client tells the daemon the user opened an agent's pane, which ends
+/// a wait for the user the agent reported ([`crate::agent_waiting`]).
 /// Sent only by [`crate::daemon_client::DaemonClient::agent_opened`], after a
 /// `Hello` on the same connection named this, so no [`PROTOCOL_VERSION`]
-/// bump: an older daemon is sent nothing, and its cards keep the reason until
-/// the agent publishes again, as before. Advertised on every platform: the
+/// bump: an older daemon is sent nothing, and the wait lasts until the agent
+/// starts its next turn. Advertised on every platform: the
 /// arm is not `#[cfg]`-gated.
 pub const CAP_AGENT_OPENED: &str = "agent-opened";
 
@@ -1349,43 +1309,51 @@ pub const CAP_ON_DEMAND_ORCHESTRATION: &str = "on-demand-orchestration";
 /// [`AttachRequest::FleetControl`]. Each is withheld by its
 /// [`crate::daemon_client::DaemonClient`] method unless the `Hello` on the
 /// same connection named this, so no [`PROTOCOL_VERSION`] bump: an older
-/// daemon is sent nothing, and a client shows no Fleet mode for it.
+/// daemon is sent nothing, and a client offers no fleet view for it.
 /// Advertised on every platform: none of the three arms is `#[cfg]`-gated.
-/// The daemon's side is not behind the experimental flag; only the desktop's
-/// Fleet segment is (CLAUDE.md rule 9).
+/// The first two serve desktops from before the Brief tab (PRD #3014,
+/// [`CAP_BRIEF`]), so they keep meaning dispatchers only.
 pub const CAP_FLEET_VIEW: &str = "fleet-view";
+
+/// Capability string for PRD #3014's Brief tab:
+/// [`AttachRequest::RequestBrief`] and [`AttachRequest::GetBrief`], which
+/// ask for and read the page of one agent, of any role, named by its pane
+/// and its id. Each is withheld by its
+/// [`crate::daemon_client::DaemonClient`] method unless the `Hello` on the
+/// same connection named this, so no [`PROTOCOL_VERSION`] bump: an older
+/// daemon is sent nothing. It also says that an agent that is no dispatcher
+/// may send a page and be pressed on it. Advertised on every platform.
+pub const CAP_BRIEF: &str = "brief";
 
 /// Capability string for issue #2616's catalog versions: the daemon reads
 /// [`AttachRequest::RequestFleetView`]'s `catalog_version`, names it in the
 /// request it sends the dispatcher and validates the dispatcher's next view
 /// against it, and [`crate::fleet_view_store::FleetViewSnapshot`] carries
-/// the version a stored view was validated against. A client sends the
-/// field only to a daemon that advertises this
-/// ([`crate::daemon_client::DaemonClient::request_fleet_view`]); an older
+/// the version a stored view was validated against. A desktop from before
+/// PRD #3014 sends the field only to a daemon that advertises this; an older
 /// daemon would ignore it and validate against version 1 anyway, so the
 /// gate is about saying only what is heard. Additive: no
 /// [`PROTOCOL_VERSION`] bump. Advertised on every platform.
 pub const CAP_FLEET_VIEW_CATALOG_VERSIONS: &str = "fleet-view-catalog-versions";
 
 /// Capability string for issue #2616's "Message the dispatcher" field:
-/// [`AttachRequest::SendFleetViewMessage`]. Withheld by
-/// [`crate::daemon_client::DaemonClient::send_fleet_view_message`] unless
-/// the `Hello` on the same connection named this, so no
+/// [`AttachRequest::SendFleetViewMessage`]. A desktop from before PRD #3014,
+/// the one client that sends it, withholds it unless the `Hello` on the same
+/// connection named this, so no
 /// [`PROTOCOL_VERSION`] bump: an older daemon is sent nothing. Advertised on
 /// every platform: the arm is not `#[cfg]`-gated.
 pub const CAP_FLEET_VIEW_MESSAGE: &str = "fleet-view-message";
 
 /// Capability string for issue #2620's typed delivery:
-/// [`AttachRequest::TypedPress`], [`AttachRequest::TypedCardActionBatch`] and
-/// [`AttachRequest::CancelTypedPress`], which deliver what the user pressed
-/// or wrote (a Fleet control, a message from Fleet, an agent card's action)
+/// [`AttachRequest::TypedPress`] and [`AttachRequest::CancelTypedPress`], which deliver what the user pressed
+/// or wrote (a Fleet control, a message from Fleet)
 /// by typing it into the agent's input box rather than posting it to the
 /// agent's inbox. Withheld by
 /// [`crate::daemon_client::DaemonClient::typed_press`] and its siblings
 /// unless the `Hello` on the same connection named this, so no
 /// [`PROTOCOL_VERSION`] bump: an older daemon is sent nothing, and a client
 /// falls back to the inbox verbs, whose meaning is unchanged. Advertised on
-/// every platform: none of the three arms is `#[cfg]`-gated.
+/// every platform: neither arm is `#[cfg]`-gated.
 pub const CAP_TYPED_PRESSES: &str = "typed-presses";
 
 /// Capability string for [`AttachRequest::ListOutcomes`] (PRD #1666 part 3,
@@ -1411,10 +1379,10 @@ pub const CAP_INTERRUPTED_WORK: &str = "interrupted-work";
 /// [`AttachRequest::StartOverInterrupted`]. Each is withheld by
 /// [`crate::daemon_client::DaemonClient`] unless a fresh `Hello` on the
 /// connection that carries it named this and [`CAP_INTERRUPTED_WORK`], so no
-/// [`PROTOCOL_VERSION`] bump. Advertised on Unix only: a restore resumes an
-/// agent through the launch shim, which has no Windows form. Advertised
-/// whatever the experimental flag says: restore is not behind the flag in any
-/// client (issue #2494), and nothing in the daemon reads it.
+/// [`PROTOCOL_VERSION`] bump. Advertised on every platform (a Windows daemon
+/// from before PRD #2828 does not), and whatever the experimental flag says:
+/// restore is not behind the flag in any client (issue #2494), and nothing in
+/// the daemon reads it.
 pub const CAP_RESTORE_AGENTS: &str = "restore-agents";
 
 /// Capability string for PRD #1790's automatic restore: after its start the
@@ -1422,22 +1390,21 @@ pub const CAP_RESTORE_AGENTS: &str = "restore-agents";
 /// ([`crate::auto_restore`]), and its [`crate::interrupted_work::InterruptedList`]
 /// carries `auto_restore`. A TUI that sees it applies its saved workspace per
 /// pane rather than all or nothing, and builds its after-restart notice from
-/// the daemon's outcomes. Additive: no [`PROTOCOL_VERSION`] bump. Advertised
-/// on Unix only, like [`CAP_RESTORE_AGENTS`].
+/// the daemon's outcomes. Additive: no [`PROTOCOL_VERSION`] bump.
 pub const CAP_AUTO_RESTORE: &str = "auto-restore";
 
 /// Capability string for [`AttachRequest::SendSavedTask`] (PRD #1790
 /// decision D4): send an automatically started-over unit its saved task,
 /// once. Withheld by [`crate::daemon_client::DaemonClient::send_saved_task`]
-/// unless the daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only.
+/// unless the daemon names it, so no [`PROTOCOL_VERSION`] bump.
 pub const CAP_SEND_SAVED_TASK: &str = "send-saved-task";
 
 /// Capability string for [`AttachRequest::DismissRestartNotice`] (issue
 /// #2862): the daemon remembers that the person closed its after-restart
 /// notice. Withheld by
 /// [`crate::daemon_client::DaemonClient::dismiss_restart_notice`] unless the
-/// daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only, like
-/// [`CAP_AUTO_RESTORE`], whose notice it is about.
+/// daemon names it, so no [`PROTOCOL_VERSION`] bump. The notice is
+/// [`CAP_AUTO_RESTORE`]'s.
 pub const CAP_DISMISS_RESTART_NOTICE: &str = "dismiss-restart-notice";
 
 /// Capability string for PRD #1790 Stage 4: the daemon's restore, automatic
@@ -1447,7 +1414,7 @@ pub const CAP_DISMISS_RESTART_NOTICE: &str = "dismiss-restart-notice";
 /// no longer refused for roles that come back with their conversation. No
 /// request depends on it and nothing in the daemon reads it; it tells a client
 /// which of the two it is talking to. Additive: no [`PROTOCOL_VERSION`]
-/// bump. Unix only, like [`CAP_AUTO_RESTORE`].
+/// bump.
 pub const CAP_RESTORE_TEAMS: &str = "restore-teams";
 
 /// Capability string for [`AttachRequest::AddressedMessage`] (issue #1947):
@@ -1528,45 +1495,18 @@ fn invalid_client_id_message() -> String {
 /// build stops accepting it; do not leave a name here that the dispatch no
 /// longer has an arm for.
 ///
-/// **[`CAP_PREPARE_ORCHESTRATION`] (with its legacy spelling
-/// [`CAP_PREPARE_WORKFLOW`]) and [`CAP_START_PREPARED_AGENT`] are Unix-only**,
-/// which is the one place that distinction bites. A non-Unix build refuses those
-/// verbs *unconditionally* with [`PROJECT_ERR_UNSUPPORTED_PLATFORM`] — the
-/// publish cannot deliver the owner-only guarantee there, so no preparation can
-/// exist and nothing can be started against one — and that is not a bounded
-/// refusal of a particular request but the verb being unavailable, which is
-/// exactly the "this build stops accepting it" case above. Advertising either
-/// anyway would reduce the list to "the frame decodes", and the whole point of
-/// PRD #819's capability helper is that a client withholds rather than enables
-/// on absence. The two travel together deliberately: they are one feature split
-/// across two round trips, and a build offering the second without the first
-/// would be advertising a verb that can only ever answer
-/// [`PROJECT_ERR_STALE_TOKEN`].
+/// The list is the same on every platform. A Windows daemon from before PRD
+/// #2828 names neither the restore group ([`CAP_RESTORE_AGENTS`],
+/// [`CAP_AUTO_RESTORE`], [`CAP_SEND_SAVED_TASK`],
+/// [`CAP_DISMISS_RESTART_NOTICE`] and [`CAP_RESTORE_TEAMS`]) nor the verbs that
+/// start a team.
 ///
-/// [`CAP_STOP_DAEMON`] and [`CAP_FOCUS_GAINED`] are on both lists: neither is a
-/// project verb, and neither [`AttachRequest::StopDaemon`]'s dispatch arm nor
-/// [`AttachRequest::FocusGained`]'s is `#[cfg]`-gated, so both are answered on
-/// every platform this builds for. PRD #1223's [`CAP_LIST_DIRECTORIES`],
-/// [`CAP_NEW_AGENT_OPTIONS`] and [`CAP_AUTHORING_KIND`] are on both lists for the
-/// same reason: none of their dispatch arms is `#[cfg]`-gated — and so is issue
-/// #1240's [`CAP_LIST_DIRECTORIES_OPTIONS`], a field of the first, and issue
-/// #1540's [`CAP_LAST_COMMAND`].
-/// [`CAP_PREPARED_ROLE_COMMAND`] is on the Unix list only, beside
-/// [`CAP_START_PREPARED_AGENT`] — it names a field of that verb — and so is
-/// issue #1233's [`CAP_PREPARE_DEADLINE`], which qualifies
-/// [`CAP_PREPARE_ORCHESTRATION`]. Issue #1445's
-/// [`CAP_RECORD_ORCHESTRATOR_CONTEXT`] is on both lists: its dispatch arm is
-/// not `#[cfg]`-gated, and neither is issue #1555's
-/// [`CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT`].
-/// PRD #1487's [`CAP_RESTART_DAEMON`] is on both lists: its dispatch arm is
-/// not `#[cfg]`-gated either, and neither is issue #824's
-/// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
-/// list only: its dispatch arm refuses the verb elsewhere.
-/// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
-/// arms is `#[cfg]`-gated. Issue #929's [`CAP_ON_DEMAND_ORCHESTRATION`] is on
-/// both lists: the delegate path that starts an instance is not
-/// `#[cfg]`-gated.
-#[cfg(unix)]
+/// [`CAP_PREPARE_ORCHESTRATION`] (with its legacy spelling
+/// [`CAP_PREPARE_WORKFLOW`]), [`CAP_START_PREPARED_AGENT`],
+/// [`CAP_PREPARED_ROLE_COMMAND`] and [`CAP_PREPARE_DEADLINE`] travel together:
+/// they are one feature split across two round trips. A Windows daemon from
+/// before PRD #2828 refuses both verbs with
+/// [`PROJECT_ERR_UNSUPPORTED_PLATFORM`].
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
     CAP_RESOLVE_PROJECT,
@@ -1600,11 +1540,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_TRUST_REQUESTS,
     CAP_AGENT_PERMISSIONS,
     CAP_PROJECT_ROLE_COMMANDS,
-    CAP_AGENT_CARDS,
     CAP_AGENT_LABEL_EVENTS,
-    CAP_AGENT_CARDS_TREE,
-    CAP_AGENT_CARDS_BATCH,
-    CAP_AGENT_CARDS_CATALOG_EDIT,
     CAP_INTERRUPTED_WORK,
     CAP_RESTORE_AGENTS,
     CAP_AUTO_RESTORE,
@@ -1616,48 +1552,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW,
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
-    CAP_TYPED_PRESSES,
-    CAP_ON_DEMAND_ORCHESTRATION,
-];
-#[cfg(not(unix))]
-pub const DAEMON_CAPABILITIES: &[&str] = &[
-    CAP_LIST_PROJECTS,
-    CAP_RESOLVE_PROJECT,
-    CAP_STOP_DAEMON,
-    CAP_FOCUS_GAINED,
-    CAP_LIST_DIRECTORIES,
-    CAP_NEW_AGENT_OPTIONS,
-    CAP_AUTHORING_KIND,
-    CAP_LIST_DIRECTORIES_OPTIONS,
-    CAP_LAST_COMMAND,
-    CAP_RECORD_ORCHESTRATOR_CONTEXT,
-    CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT,
-    CAP_RESTART_DAEMON,
-    CAP_INBOX,
-    CAP_INBOX_ACTIONS,
-    CAP_GENERATE_CONFIG,
-    CAP_CLOSE_AGENTS,
-    CAP_HELLO_FOLLOW_ON,
-    CAP_DECK_OUTCOMES,
-    CAP_ADDRESSED_MESSAGE,
-    CAP_ADDRESSED_MESSAGE_AGENT,
-    CAP_UNIT_FOLLOW_UP,
-    CAP_KEEP_WORKTREE,
-    CAP_PROJECT_TRUST,
-    CAP_TRUST_REQUESTS,
-    CAP_AGENT_PERMISSIONS,
-    CAP_PROJECT_ROLE_COMMANDS,
-    CAP_AGENT_CARDS,
-    CAP_AGENT_LABEL_EVENTS,
-    CAP_AGENT_CARDS_TREE,
-    CAP_AGENT_CARDS_BATCH,
-    CAP_AGENT_CARDS_CATALOG_EDIT,
-    CAP_INTERRUPTED_WORK,
-    CAP_REARM_ORCHESTRATOR,
-    CAP_AGENT_OPENED,
-    CAP_FLEET_VIEW,
-    CAP_FLEET_VIEW_CATALOG_VERSIONS,
-    CAP_FLEET_VIEW_MESSAGE,
+    CAP_BRIEF,
     CAP_TYPED_PRESSES,
     CAP_ON_DEMAND_ORCHESTRATION,
 ];
@@ -1932,7 +1827,7 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     "1666-pane-capability-inbox-admission",
     // PRD #1666 part 3 (H4), at 12 without moving it. Codex's prompt and Stop
     // hooks and a model-run `dot-agent-deck inbox fetch` (Codex with its hooks
-    // off or untrusted, Devin, any other agent) become one-shot receipt
+    // off or untrusted, any other agent) become one-shot receipt
     // receivers, as Claude Code's hooks did in part 2: each fetches on
     // `inbox_receipt_fetch` (the CLI's refusal there is lifted), commits by
     // writing its output whole, and no longer acknowledges by id, so a lost
@@ -1949,7 +1844,7 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // policy is withdrawn: a plain `inbox_fetch` with no stream bound takes
     // nothing whatever it asks, `ack` included (`cli_too_old`, or for an
     // agent's hook the one-shot floor's `hooks_too_old`); a once `inbox_wait`
-    // from Codex's, Devin's or an unknown component is refused `unsupported`;
+    // from Codex's or an unknown component is refused `unsupported`;
     // `get_seed` hands nothing over and answers no seed with the additive
     // `refused: get_seed_removed`; and an `ack` of a message the deck never
     // handed out answers `unknown` and changes nothing, where an older daemon
@@ -2378,31 +2273,13 @@ pub const START_ERR_ORCHESTRATION_ID_REQUIRED: &str = "orchestration-id-required
 /// in [`CONTRACT_BREAKS`]): a request an older daemon served is now refused.
 pub const START_ERR_CWD_NOT_A_DIRECTORY: &str = "cwd-not-a-directory";
 
-/// PRD #819 audit fix: [`AttachRequest::PrepareOrchestration`] (in either
-/// spelling) is refused on this platform because the publish cannot deliver the owner-only guarantee it
-/// documents.
+/// [`AttachRequest::PrepareOrchestration`] (in either spelling) and
+/// [`AttachRequest::StartPreparedAgent`] are refused because the daemon's
+/// platform cannot publish a context for its owner alone (PRD #819 audit).
 ///
-/// **The premise this replaces was false.** The publish's mode bits,
-/// `O_NOFOLLOW | O_DIRECTORY` open and group/other-write refusal are all Unix
-/// (`crate::orchestrator_context::open_context_dir`), and the module excused
-/// that by asserting the daemon is Unix-only. It is not — [`bind_attach_listener`]
-/// returns a `crate::platform::ipc::IpcListener`, which on Windows is an active
-/// **named pipe** listener. So a Windows daemon really can be asked to create a
-/// directory and write a file at a path a *peer* named, with no protected DACL
-/// applied and with path lookups rather than a reparse-safe handle.
-///
-/// Two honest options existed: implement the DACL half with the helpers in
-/// `crate::platform::fsperm` (they exist —
-/// `create_owner_only_dir` / `set_file_owner_only` / `ensure_owner_only_dir`),
-/// or refuse the verb where the guarantee cannot be provided and narrow the
-/// documentation to match. The second was taken: Windows desktop is out of PRD
-/// #819's scope, so refusing there is consistent with what shipped, it is far
-/// smaller than a correct DACL implementation, and it turns a false claim into a
-/// true one. Enabling the verb on Windows later means building the DACL path
-/// **and** deleting this code — not deleting this code alone.
-///
-/// The verb is also struck from [`DAEMON_CAPABILITIES`] on such a platform, so a
-/// client learns at the handshake rather than at launch time.
+/// Unix and Windows both can, so this build answers it on neither. **A Windows
+/// daemon from before PRD #2828 does**, and withholds both verbs from its
+/// capabilities, which is why a client still has to know the code.
 pub const PROJECT_ERR_UNSUPPORTED_PLATFORM: &str = "unsupported-platform";
 
 /// PRD #819 M3: the ONE code carried by every refusal that comes from
@@ -3034,16 +2911,17 @@ pub enum AttachRequest {
     /// `AppState` mirrors the daemon's view of live agent activity (agent
     /// type, tool counts, prompts, last-activity timestamps).
     ///
-    /// PRD #2374 (review B1): `agent_cards` opts this subscription into the
-    /// agent-card doorbells ([`crate::event::EventType::AgentCard`]); without
+    /// PRD #2557: `agent_cards` opts this subscription into the Fleet view's
+    /// doorbells ([`crate::event::EventType::AgentCard`]); without
     /// it the daemon forwards none. An older reader applies an unknown event
     /// to a session (activity, hook generation), so a doorbell is not inert
     /// to it, and only a subscriber that asked receives one. The flag is
     /// additive — omitted when false, so the request a client sent before it
     /// existed is byte for byte the same and still means "no doorbells" —
     /// and sent only to a daemon whose `Hello` advertised
-    /// [`CAP_AGENT_CARDS`] (`DaemonClient::subscribe_events_with_agent_cards`),
-    /// so no [`PROTOCOL_VERSION`] bump.
+    /// [`CAP_FLEET_VIEW`] (`DaemonClient::subscribe_events_with_fleet_views`),
+    /// so no [`PROTOCOL_VERSION`] bump. Named for the agent cards that first
+    /// rang them (removed in issue #3013); the name is on the wire.
     SubscribeEvents {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         agent_cards: bool,
@@ -3803,95 +3681,12 @@ pub enum AttachRequest {
     ///
     /// Its own short-lived connection: one request, one response, close.
     HostMetrics,
-    /// PRD #2374: every live agent card, as the daemon computed it, in
-    /// display order. The reply rides back on [`AttachResponse::agent_cards`].
-    /// **Withheld unless the daemon advertises [`CAP_AGENT_CARDS`]** on the
-    /// connection that carries it, so no [`PROTOCOL_VERSION`] bump.
-    ListAgentCards,
-    /// PRD #2374: the resolved agent-card catalog. The reply rides back on
-    /// [`AttachResponse::card_catalog`]. Withheld like
-    /// [`Self::ListAgentCards`].
-    AgentCardCatalog,
-    /// PRD #2374: invoke one action of one card. Names the entry (`pane_id`
-    /// and the `agent_id` generation it showed) and the action, never a free
-    /// target, so it cannot be retargeted: the daemon refuses a pane whose
-    /// current agent is another as `stale_entry`. `request_id` names the
-    /// press, so a repeat within ten minutes answers as the first and sends
-    /// nothing again. The reply rides back on [`AttachResponse::card_action`].
-    /// Withheld like [`Self::ListAgentCards`].
-    InvokeCardAction {
-        pane_id: String,
-        agent_id: String,
-        action_id: String,
-        /// The `token` of the action definition the user was shown, from
-        /// the card list. The daemon refuses a definition that changed since
-        /// as `stale_action` (review B2), and a request without one too.
-        #[serde(default)]
-        action_token: String,
-        /// The `instance_id` of the daemon process that listed the card. The
-        /// daemon refuses another process's as `daemon_replaced`, since its
-        /// agent ids may name unrelated agents (review B3).
-        #[serde(default)]
-        instance_id: String,
-        request_id: String,
-        /// The user confirmed an action that asks for it.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        confirm: bool,
-        /// The text a `reply` sends.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
-    },
-    /// Issue #2399: one action on many cards. `mode` `preview` sends nothing
-    /// and answers, per entry, whether it is included — with the exact text
-    /// it would get, and the definition `token` and daemon `instance_id` an
-    /// execution must send back — or skipped and why. `execute` sends to the
-    /// entries the user confirmed, each through exactly the single press
-    /// [`Self::InvokeCardAction`] performs (instance, card, token, admission
-    /// caps, delivery and the card's `recent_deliveries`), so an entry whose
-    /// action changed since its preview fails alone and the others still go.
-    /// `request_id` names the batch; a repeat of an execution sends nothing
-    /// again while the batch is remembered (up to
-    /// [`crate::agent_cards::REQUEST_ID_MEMORY`], sooner when newer batches
-    /// need the room), and is answered with what the first execution
-    /// answered. That answer is the one the daemon kept: for an answer too
-    /// large to remember whole, a shortened one (each entry's message cut
-    /// short, or each entry [`crate::agent_cards::BATCH_UNKNOWN`]), which the
-    /// first execution's caller is given too.
-    /// The reply rides back on [`AttachResponse::card_action_batch`]. A
-    /// refusal of the whole request (`ok: false`) comes only before any entry
-    /// ran; an execution that started answers per entry, an entry the daemon
-    /// cannot account for being [`crate::agent_cards::BATCH_UNKNOWN`].
-    /// **Withheld unless the daemon advertises [`CAP_AGENT_CARDS_BATCH`]** on
-    /// the connection that carries it, so no [`PROTOCOL_VERSION`] bump.
-    InvokeCardActionBatch {
-        mode: crate::agent_cards::CardBatchMode,
-        action_id: String,
-        request_id: String,
-        #[serde(default)]
-        entries: Vec<crate::agent_cards::CardBatchEntry>,
-    },
-    /// Issue #2399 (PR #2491 scope extension): the desktop's card-action
-    /// editor. With no `edit` it reads the user catalog's actions with where
-    /// each came from and writes nothing; with one it applies that one change
-    /// to the `[catalog]` actions of **the daemon's own user config**
-    /// ([`crate::config::user_config_path`]) — the request names no file and
-    /// no key outside one action — and answers the catalog as it is after the
-    /// write. A refused edit is `ok: false` with the reason, nothing written.
-    /// The reply rides back on [`AttachResponse::card_catalog_edit`].
-    /// **Withheld unless the daemon advertises
-    /// [`CAP_AGENT_CARDS_CATALOG_EDIT`]** on the connection that carries it,
-    /// so no [`PROTOCOL_VERSION`] bump.
-    CardCatalogEdit {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        edit: Option<crate::card_catalog::CatalogActionEdit>,
-    },
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
-    /// desktop app's overlay or full window, or in the TUI. That deals with
-    /// the `waiting`, `done` or `failed` reason its card report raised, so
-    /// the card stops needing the user until the agent publishes again.
+    /// desktop app's overlay or full window, or in the TUI. That ends
+    /// a wait for the user the agent reported ([`crate::agent_waiting`]).
     /// `agent_id`, when given, names the generation the client showed: the
     /// daemon does nothing when the pane's current agent is another. The
-    /// answer is a plain `ok`, whether or not a card changed. **Withheld
+    /// answer is a plain `ok`, whether or not it was waiting. **Withheld
     /// unless the daemon advertises [`CAP_AGENT_OPENED`]** on the connection
     /// that carries it, so no [`PROTOCOL_VERSION`] bump.
     AgentOpened {
@@ -3925,6 +3720,32 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_version: Option<u32>,
     },
+    /// PRD #3014: ask agent `agent_id` in `pane_id`, whatever its role, for a
+    /// fresh page, under the rules of [`Self::RequestFleetView`]
+    /// ([`crate::fleet_view_store::request_brief`]). Refused, and nobody
+    /// asked, unless that agent is the one in the pane now. The reply rides
+    /// back on [`AttachResponse::brief_request`]. **Withheld unless the
+    /// daemon advertises [`CAP_BRIEF`]** on the connection that carries it,
+    /// so no [`PROTOCOL_VERSION`] bump.
+    RequestBrief {
+        pane_id: String,
+        agent_id: String,
+        #[serde(default)]
+        force: bool,
+        /// The catalog version the asking app draws; omitted, version 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        catalog_version: Option<u32>,
+    },
+    /// PRD #3014: the page of agent `agent_id` in `pane_id`, with the deck's
+    /// facts for what it names, its request state and the controls pressed.
+    /// **Read-only: sends nothing to any agent.** An agent that has sent no
+    /// page is answered with an empty row; one that no longer runs in the
+    /// pane is refused. The reply rides back on [`AttachResponse::brief`].
+    /// Withheld like [`Self::RequestBrief`].
+    GetBrief {
+        pane_id: String,
+        agent_id: String,
+    },
     /// Issue #2616: the client says the user wrote `text` in the "Message
     /// the dispatcher" field under the fleet view of the dispatcher in
     /// `dispatcher_pane_id`: send it to that dispatcher only, marked as the
@@ -3950,8 +3771,7 @@ pub enum AttachRequest {
     /// into the receiving agent's input box and submit it, once the agent is
     /// idle and its input box is proved empty, rather than posting it to the
     /// agent's inbox. Each source is checked as the inbox verb it replaces
-    /// checks it ([`Self::FleetControl`], [`Self::SendFleetViewMessage`],
-    /// [`Self::InvokeCardAction`]). An agent the deck cannot type into gets
+    /// checks it ([`Self::FleetControl`], [`Self::SendFleetViewMessage`]). An agent the deck cannot type into gets
     /// the press through its inbox, and the answer says so
     /// ([`crate::typed_delivery::Route::Inbox`]). `request_id` names the
     /// press, so a repeat answers the first press's result and queues
@@ -3964,21 +3784,16 @@ pub enum AttachRequest {
     /// records for the attach stream. So a typed press does not prove that a
     /// person pressed anything, and does not keep one orchestration's agents
     /// from pressing another's controls; the checks above bind it to the
-    /// view, card and generation it names, not to its sender.
+    /// view and generation it names, not to its sender.
     TypedPress {
         request_id: String,
         press: crate::typed_delivery::PressSource,
-    },
-    /// Issue #2620: [`Self::InvokeCardActionBatch`], with each executed
-    /// entry delivered as a [`Self::TypedPress`] of a card action would
-    /// deliver it. The reply rides back on [`AttachResponse::card_action_batch`].
-    /// Withheld like [`Self::TypedPress`].
-    TypedCardActionBatch {
-        mode: crate::agent_cards::CardBatchMode,
-        action_id: String,
-        request_id: String,
-        #[serde(default)]
-        entries: Vec<crate::agent_cards::CardBatchEntry>,
+        /// PRD #3038: the decision a control press answers
+        /// ([`crate::fleet_view_store::FleetControlRequest::decision`]).
+        /// Additive: a daemon that predates it ignores it, and holds no
+        /// `ScriptPage`, whose own texts are what need it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision: Option<String>,
     },
     /// Issue #2620: cancel the typed delivery `delivery_id` while it still
     /// waits; nothing of it has been typed. Refused once the deck has started
@@ -4022,6 +3837,9 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         values: std::collections::BTreeMap<String, crate::fleet_view::ControlValue>,
         request_id: String,
+        /// As [`Self::TypedPress`]'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision: Option<String>,
     },
     /// PRD #1886 (design 7.5): a person's answer to the one-time "Let agents
     /// stop the deck?" question, for the pending request `request_id` names.
@@ -5083,28 +4901,6 @@ pub struct AttachResponse {
     /// it answers is capability-gated, so neither moves [`PROTOCOL_VERSION`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_metrics: Option<HostMetrics>,
-    /// PRD #2374: the answer to [`AttachRequest::ListAgentCards`]. Additive
-    /// and optional; the request is capability-gated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_cards: Option<crate::agent_cards::AgentCardList>,
-    /// PRD #2374: the answer to [`AttachRequest::AgentCardCatalog`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card_catalog: Option<crate::card_catalog::ResolvedCatalog>,
-    /// PRD #2374: the answer to [`AttachRequest::InvokeCardAction`]; a
-    /// refusal is `ok: true` with `outcome: "refused"`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card_action: Option<crate::agent_cards::CardActionResult>,
-    /// Issue #2399: the answer to [`AttachRequest::InvokeCardActionBatch`],
-    /// one outcome per entry; an entry that fails leaves `ok` true. Additive
-    /// and optional; the request is capability-gated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card_action_batch: Option<crate::agent_cards::CardBatchResult>,
-    /// Issue #2399 (PR #2491 scope extension): the answer to
-    /// [`AttachRequest::CardCatalogEdit`], the editable catalog after the
-    /// edit (or as read). Additive and optional; the request is
-    /// capability-gated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card_catalog_edit: Option<crate::card_catalog::EditableCardCatalog>,
     /// PRD #2557: the answer to [`AttachRequest::ListFleetViews`]. Additive
     /// and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5113,6 +4909,16 @@ pub struct AttachResponse {
     /// and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_view_request: Option<crate::fleet_view_store::FleetViewRequestResult>,
+    /// PRD #3014: the answer to [`AttachRequest::RequestBrief`]; a refusal is
+    /// `ok: false` with the reason. Additive and optional; the request is
+    /// capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief_request: Option<crate::fleet_view_store::FleetViewRequestResult>,
+    /// PRD #3014: the answer to [`AttachRequest::GetBrief`]; a refusal is
+    /// `ok: false` with the reason. Additive and optional; the request is
+    /// capability-gated. Boxed: every other answer carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<Box<crate::fleet_view_store::FleetDispatcher>>,
     /// PRD #2557: the answer to [`AttachRequest::FleetControl`]; a refusal is
     /// `ok: false` with the reason. Additive and optional; the request is
     /// capability-gated.
@@ -6800,7 +6606,6 @@ async fn e2e_composer_observer_control(
 /// [`crate::host_metrics::HostMetricsCache`]). With no sample to answer from
 /// within [`crate::host_metrics::HOST_METRICS_SAMPLE_WAIT`], the reply is a
 /// generic error the clients show as a failed read.
-#[cfg(unix)]
 async fn host_metrics_response(
     cache: Arc<crate::host_metrics::HostMetricsCache>,
 ) -> AttachResponse {
@@ -6811,15 +6616,6 @@ async fn host_metrics_response(
         },
         None => AttachResponse::err("host-metrics: no host sample is available yet"),
     }
-}
-
-/// Not advertised here — see [`CAP_HOST_METRICS`] — so only a raw sender that
-/// skipped the capability check reaches this.
-#[cfg(not(unix))]
-async fn host_metrics_response(
-    _cache: Arc<crate::host_metrics::HostMetricsCache>,
-) -> AttachResponse {
-    AttachResponse::err("host-metrics is not supported on this platform")
 }
 
 /// The orchestration bits of a `StartAgent`'s `TabMembership`, captured before
@@ -7122,6 +6918,10 @@ pub(crate) async fn rearm_orchestrator(
     );
     resp.id
 }
+
+/// PRD #2828: how long a `RunNow` waits to hear that its run started nothing.
+/// Under the TUI's deadline for the answer (five seconds).
+const RUN_NOW_REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// One refusal to an [`AttachRequest::RestartDaemon`]: `ok = false`, the
 /// message in `error` for a client that knows nothing of the field, and the
@@ -7515,9 +7315,7 @@ async fn pause_before_seed_post(pane_id: &str) {
 }
 
 /// The whole of [`AttachRequest::StopAgent`] for agent `id`: its pane-scoped
-/// cleanup, the stop itself and the dispatched-worktree cleanup or keep. PRD
-/// #2374: shared with an agent card's close, so a card's close is the same
-/// close the desktop row's Close sends. Answers the outcome — on success, the
+/// cleanup, the stop itself and the dispatched-worktree cleanup or keep. Answers the outcome — on success, the
 /// worktree a keep kept — and the pane hold, which the caller drops once it
 /// has answered (issue #454 round 3).
 pub(crate) async fn stop_agent_request(
@@ -7575,10 +7373,9 @@ pub(crate) async fn stop_agent_request(
     // owns the cleanup of it too. `close_agent(&id)` below is keyed by
     // registry id and is unaffected either way; it is only the
     // pane-scoped work that is gated. The dispatched-worktree cleanup
-    // keeps reading the record directly: it is guarded by its own
-    // `worktree_still_in_use` sweep over the live records, which is the
-    // same "is anyone else using this?" question asked of a worktree
-    // instead of a pane.
+    // keeps reading the record directly: it is guarded by its own hold on
+    // the worktree (`hold_for_removal`), which is the same "is anyone else
+    // using this?" question asked of a worktree instead of a pane.
     //
     // Round-3 review (blocker 1): that gate is now taken from the
     // registry as a HOLD rather than as a boolean read, for two reasons
@@ -7715,7 +7512,7 @@ pub(crate) async fn stop_agent_request(
                         kept_on_request
                     } else {
                         crate::worktree::cleanup_after_stop(
-                            &registry.agent_records_for_worktree_cleanup(),
+                            &registry,
                             &worktree_registry,
                             &worktree,
                         )
@@ -8113,15 +7910,10 @@ async fn handle_connection(
             seed,
             use_configured_command,
         } => {
-            // Refused where `PrepareOrchestration` is refused, and for its reason
-            // rather than a reason of its own: no preparation can exist on this
-            // platform, so nothing can be started against one. Saying so beats
-            // the `stale-token` this would otherwise produce — that answer is
-            // true but sends an operator looking for a client bug — and it keeps
-            // `DAEMON_CAPABILITIES`'s promise honest, since the verb is withheld
-            // there and a withheld verb this build still answered would make the
-            // advertised set mean less than it says.
-            if let Err(message) = refuse_prepared_start_where_unsupported() {
+            // Refused where `PrepareOrchestration` is refused, and for its reason:
+            // no preparation can exist there, so `stale-token` would be true and
+            // send an operator looking for a client bug.
+            if let Err(message) = refuse_prepare_where_unsupported() {
                 write_resp(&mut stream, &AttachResponse::start_refused(message)).await?;
                 return Ok(());
             }
@@ -8682,7 +8474,6 @@ async fn handle_connection(
             // HELD OPEN from the verification until `spawn_agent_in` returns, so
             // the child starts in the object that was checked rather than in
             // whatever the pathname names by the time the PTY forks.
-            #[cfg(unix)]
             let mut prepared_dir: Option<crate::project_resolve::VerifiedProjectDir> = None;
             // Issue #1395: the per-publish context file this preparation bound,
             // taken from the daemon's own binding (never from the request) so
@@ -8736,10 +8527,7 @@ async fn handle_connection(
                 .await;
                 let refusal = match outcome {
                     Ok(Ok(verified)) => {
-                        #[cfg(unix)]
-                        {
-                            prepared_dir = Some(verified.project_dir);
-                        }
+                        prepared_dir = Some(verified.project_dir);
                         configured_role = Some((verified.role, coordinator_prompt));
                         prepared_context_path = Some(bound_context_path);
                         None
@@ -9104,13 +8892,10 @@ async fn handle_connection(
             };
             // PRD #1790 audit 8: a failure says whether the agent's process
             // had been started, for the reply's `spawned`.
-            #[cfg(unix)]
             let spawned = match prepared_dir.as_ref() {
                 Some(dir) => registry.spawn_agent_in_reporting_fork(opts, dir),
                 None => registry.spawn_agent_reporting_fork(opts),
             };
-            #[cfg(not(unix))]
-            let spawned = registry.spawn_agent_reporting_fork(opts);
             // Published or failed. Audit A4: a published agent stays admitted
             // while the automatic restore may still bring one back, so the
             // restore does not depend on its launch record having been
@@ -9121,7 +8906,6 @@ async fn handle_connection(
             // The child has entered its directory (or the spawn failed), so the
             // held descriptor has done its job; it is `CLOEXEC` and never reached
             // the agent.
-            #[cfg(unix)]
             drop(prepared_dir);
             match spawned {
                 Ok(id) => {
@@ -9596,7 +9380,7 @@ async fn handle_connection(
             ) {
                 AttachResponse::err(refused.to_string())
             } else {
-                match crate::agent_restore::send_saved_task(&registry, &agent).await {
+                match crate::agent_restore::send_saved_task(&registry, &state, &agent).await {
                     Ok(_) => AttachResponse::ok(),
                     Err(sentence) => AttachResponse::err(sentence.to_string()),
                 }
@@ -9791,17 +9575,8 @@ async fn handle_connection(
         AttachRequest::HostMetrics => {
             write_resp(&mut stream, &host_metrics_response(host_metrics).await).await?
         }
-        AttachRequest::ListAgentCards => {
-            let list = crate::agent_cards::refresh(&registry, &state).await;
-            let resp = AttachResponse {
-                agent_cards: Some(list),
-                ..AttachResponse::ok()
-            };
-            write_resp(&mut stream, &resp).await?
-        }
         AttachRequest::AgentOpened { pane_id, agent_id } => {
-            crate::agent_cards::agent_opened(&registry, &state, &pane_id, agent_id.as_deref())
-                .await;
+            crate::agent_waiting::agent_opened(&registry, &pane_id, agent_id.as_deref());
             write_resp(&mut stream, &AttachResponse::ok()).await?
         }
         AttachRequest::ListFleetViews => {
@@ -9836,6 +9611,42 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
+        AttachRequest::RequestBrief {
+            pane_id,
+            agent_id,
+            force,
+            catalog_version,
+        } => {
+            let resp = match crate::fleet_view_store::request_brief(
+                &registry,
+                &state,
+                &pane_id,
+                &agent_id,
+                force,
+                catalog_version,
+            )
+            .await
+            {
+                Ok(result) => AttachResponse {
+                    brief_request: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("request-brief: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::GetBrief { pane_id, agent_id } => {
+            let resp = match crate::fleet_view_store::brief(&registry, &state, &pane_id, &agent_id)
+                .await
+            {
+                Ok(row) => AttachResponse {
+                    brief: Some(Box::new(row)),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("get-brief: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
         AttachRequest::FleetControl {
             dispatcher_pane_id,
             revision,
@@ -9844,6 +9655,7 @@ async fn handle_connection(
             text,
             values,
             request_id,
+            decision,
         } => {
             let request = crate::fleet_view_store::FleetControlRequest {
                 dispatcher_pane_id,
@@ -9853,6 +9665,7 @@ async fn handle_connection(
                 text,
                 values,
                 request_id,
+                decision,
             };
             let resp = match crate::fleet_view_store::control(&registry, &state, request).await {
                 Ok(result) => AttachResponse {
@@ -9884,36 +9697,17 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::TypedPress { request_id, press } => {
+        AttachRequest::TypedPress {
+            request_id,
+            press,
+            decision,
+        } => {
             let request = crate::typed_delivery::TypedPressRequest { request_id, press };
-            let result = crate::typed_delivery_daemon::press(&registry, &state, request).await;
+            let result =
+                crate::typed_delivery_daemon::press(&registry, &state, request, decision).await;
             let resp = AttachResponse {
                 typed_press: Some(result),
                 ..AttachResponse::ok()
-            };
-            write_resp(&mut stream, &resp).await?
-        }
-        AttachRequest::TypedCardActionBatch {
-            mode,
-            action_id,
-            request_id,
-            entries,
-        } => {
-            let resp = match crate::typed_delivery_daemon::card_batch(
-                &registry,
-                &state,
-                mode,
-                &request_id,
-                &action_id,
-                &entries,
-            )
-            .await
-            {
-                Ok(result) => AttachResponse {
-                    card_action_batch: Some(result),
-                    ..AttachResponse::ok()
-                },
-                Err(reason) => AttachResponse::err(format!("typed-card-action-batch: {reason}")),
             };
             write_resp(&mut stream, &resp).await?
         }
@@ -9930,138 +9724,6 @@ async fn handle_connection(
             let resp = AttachResponse {
                 typed_press: Some(result),
                 ..AttachResponse::ok()
-            };
-            write_resp(&mut stream, &resp).await?
-        }
-        AttachRequest::AgentCardCatalog => {
-            let catalog = registry.agent_cards().catalog();
-            let resp = AttachResponse {
-                card_catalog: Some((*catalog).clone()),
-                ..AttachResponse::ok()
-            };
-            write_resp(&mut stream, &resp).await?
-        }
-        AttachRequest::InvokeCardAction {
-            pane_id,
-            agent_id,
-            action_id,
-            action_token,
-            instance_id,
-            request_id,
-            confirm,
-            text,
-        } => {
-            let request = crate::agent_cards::CardActionRequest {
-                pane_id,
-                agent_id,
-                action_id,
-                action_token,
-                instance_id,
-                request_id,
-                confirm,
-                text,
-            };
-            // A card's close is the same stop the desktop row's Close sends.
-            let close = {
-                let registry = Arc::clone(&registry);
-                let state = state.clone();
-                let event_tx = event_tx.clone();
-                let worktree_registry = worktree_registry.clone();
-                move |id: String, keep: bool| async move {
-                    let (outcome, hold) = stop_agent_request(
-                        &id,
-                        keep,
-                        &registry,
-                        &state,
-                        &event_tx,
-                        &worktree_registry,
-                    )
-                    .await;
-                    drop(hold);
-                    outcome
-                }
-            };
-            let result = crate::agent_cards::invoke(&registry, &state, request, close).await;
-            let resp = AttachResponse {
-                card_action: Some(result),
-                ..AttachResponse::ok()
-            };
-            write_resp(&mut stream, &resp).await?
-        }
-        AttachRequest::CardCatalogEdit { edit } => {
-            // The daemon's own user config, never a path from the client.
-            let path = crate::config::user_config_path();
-            let edits = edit.is_some();
-            let result = tokio::task::spawn_blocking(move || {
-                crate::card_catalog::edit_user_catalog_at(&path, edit.as_ref())
-            })
-            .await;
-            let resp = match result {
-                Ok(Ok(catalog)) => {
-                    if edits {
-                        // The next card read resolves the file just written.
-                        registry.agent_cards().forget_catalog();
-                    }
-                    AttachResponse {
-                        card_catalog_edit: Some(catalog),
-                        ..AttachResponse::ok()
-                    }
-                }
-                Ok(Err(reason)) => AttachResponse::err(reason),
-                Err(_) => AttachResponse::err("the catalog edit did not finish"),
-            };
-            write_resp(&mut stream, &resp).await?
-        }
-        AttachRequest::InvokeCardActionBatch {
-            mode,
-            action_id,
-            request_id,
-            entries,
-        } => {
-            // Each close entry is the same stop a single press's close sends.
-            // The batch runs on a task of its own, so the maker owns its
-            // handles.
-            let close = {
-                let registry = Arc::clone(&registry);
-                let state = state.clone();
-                let event_tx = event_tx.clone();
-                let worktree_registry = worktree_registry.clone();
-                move || {
-                    let registry = Arc::clone(&registry);
-                    let state = state.clone();
-                    let event_tx = event_tx.clone();
-                    let worktree_registry = worktree_registry.clone();
-                    move |id: String, keep: bool| async move {
-                        let (outcome, hold) = stop_agent_request(
-                            &id,
-                            keep,
-                            &registry,
-                            &state,
-                            &event_tx,
-                            &worktree_registry,
-                        )
-                        .await;
-                        drop(hold);
-                        outcome
-                    }
-                }
-            };
-            let resp = match crate::agent_cards::invoke_batch(
-                &registry,
-                &state,
-                mode,
-                &request_id,
-                &action_id,
-                &entries,
-                close,
-            )
-            .await
-            {
-                Ok(result) => AttachResponse {
-                    card_action_batch: Some(result),
-                    ..AttachResponse::ok()
-                },
-                Err(refusal) => AttachResponse::err(format!("invoke-card-action-batch: {refusal}")),
             };
             write_resp(&mut stream, &resp).await?
         }
@@ -10294,10 +9956,34 @@ async fn handle_connection(
             // CLI treat it as success). PRD #127 C5: surface the started-vs-
             // skipped outcome in `agents` so the caller can report it
             // distinctly; an unknown task → ok=false.
-            match scheduler.run_now(&name) {
-                Ok(started) => {
-                    let token = if started { "started" } else { "skipped" };
+            //
+            // PRD #2828: a run that started nothing answers `refused`, with
+            // why in `error`. Still ok=true, which says that the task is
+            // registered; a client from before it reads any other token as
+            // started, as it did. A run that takes longer than
+            // `RUN_NOW_REPORT_WAIT` to start answers `started`.
+            match scheduler.run_now_reporting(&name) {
+                Ok(fired) => {
                     let mut resp = AttachResponse::ok();
+                    let token = match fired {
+                        None => "skipped",
+                        Some(report) => {
+                            match tokio::time::timeout(RUN_NOW_REPORT_WAIT, report).await {
+                                Ok(Ok(Err(why))) => {
+                                    resp.error = Some(why);
+                                    crate::daemon_client::RUN_NOW_REFUSED
+                                }
+                                Ok(Err(_)) => {
+                                    resp.error = Some(
+                                        "the run stopped unexpectedly; the daemon's log says more"
+                                            .to_string(),
+                                    );
+                                    crate::daemon_client::RUN_NOW_REFUSED
+                                }
+                                Ok(Ok(Ok(()))) | Err(_) => "started",
+                            }
+                        }
+                    };
                     resp.agents = Some(vec![token.to_string()]);
                     write_resp(&mut stream, &resp).await?
                 }
@@ -11094,78 +10780,23 @@ async fn project_candidates(
     )
 }
 
-/// PRD #819 M2/A5: the wire-boundary check every caller-supplied project path
-/// passes **before** any filesystem access.
-///
-/// It reuses [`crate::agent_pty::is_valid_orchestration_cwd`] rather than
-/// spelling a second validator, because that predicate is already exactly this
-/// shape — non-empty, at most [`crate::agent_pty::CWD_MAX_LEN`] (4096) bytes,
-/// free of ASCII control characters, and absolute for this platform — and it is
-/// already the rule applied to the `orchestration_cwd` these paths become. A
-/// path that survives here and a path the daemon will later accept as an
-/// orchestration identity are then the same set by construction.
-///
-/// Non-UTF-8 needs no check here and is not lossily converted: the frame is
-/// JSON and `path` is a `String`, so a non-UTF-8 byte sequence fails the frame
-/// decode and never reaches this function. That is a refusal, which is the
-/// intended outcome.
-///
-/// On refusal it returns the message the caller wraps in an
-/// [`AttachResponse::err`], and that message names no path. See
-/// [`PROJECT_ERR_INVALID_PATH`].
 /// PRD #819 audit fix: refuse [`AttachRequest::PrepareOrchestration`] (in either
-/// spelling) outright where
-/// the publish cannot deliver its owner-only, reparse-safe guarantee.
+/// spelling), and [`AttachRequest::StartPreparedAgent`] with it, outright where
+/// the publish cannot deliver its owner-only, reparse-safe guarantee. Unix
+/// delivers it by mode and `openat`, Windows by access lists and held folders
+/// (`crate::platform::held_dir`), so this refuses on neither.
 ///
 /// **First, before the path and the task are even validated.** The refusal is a
 /// property of the build rather than of the request, so it must not depend on
-/// the request being well-formed — and reporting "invalid path" on a platform
-/// where no path would have worked sends the operator after the wrong thing.
-///
-/// See [`PROJECT_ERR_UNSUPPORTED_PLATFORM`] for why this is a refusal rather
-/// than a Windows DACL implementation, and note that the verb is also absent
-/// from [`DAEMON_CAPABILITIES`] there, so a client that negotiates never reaches
-/// this line.
+/// the request being well-formed.
 fn refuse_prepare_where_unsupported() -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        Ok(())
+    if cfg!(any(unix, windows)) {
+        return Ok(());
     }
-    #[cfg(not(unix))]
-    {
-        Err(format!(
-            "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon cannot publish an orchestrator \
-             context with owner-only permissions on this platform, so preparing an orchestration \
-             is refused; launch the orchestration from a daemon running on Unix"
-        ))
-    }
-}
-
-/// PRD #819 audit follow-up: the same refusal for
-/// [`AttachRequest::StartPreparedAgent`], for the same reason one hop earlier.
-///
-/// Not a property of the request: [`refuse_prepare_where_unsupported`] refuses
-/// every preparation on such a build, and the `PrepareOrchestration` arm is the only
-/// production path to [`crate::prep_token::issue`] — so this daemon can never
-/// have issued a token, and every prepared start on it is answering for a
-/// preparation that could not have happened. `PROJECT_ERR_STALE_TOKEN` would also be true of that and is
-/// the wrong sentence — it sends an operator after an expiry or a client bug
-/// instead of after the platform. The verb is withheld from
-/// [`DAEMON_CAPABILITIES`] there too, so a client that negotiates never reaches
-/// this line.
-fn refuse_prepared_start_where_unsupported() -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        Err(format!(
-            "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon cannot prepare an orchestration on \
-             this platform, so it holds no preparation to start a role against; launch the \
-             orchestration from a daemon running on Unix"
-        ))
-    }
+    Err(format!(
+        "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon cannot publish an orchestrator context \
+         with owner-only permissions on this platform, so preparing an orchestration is refused"
+    ))
 }
 
 /// PRD #1223 audit V6: whether the TARGET platform's environment treats two
@@ -11389,6 +11020,25 @@ fn project_trust_reply(
     }
 }
 
+/// PRD #819 M2/A5: the wire-boundary check every caller-supplied project path
+/// passes **before** any filesystem access.
+///
+/// It reuses [`crate::agent_pty::is_valid_orchestration_cwd`] rather than
+/// spelling a second validator, because that predicate is already exactly this
+/// shape — non-empty, at most [`crate::agent_pty::CWD_MAX_LEN`] (4096) bytes,
+/// free of ASCII control characters, and absolute for this platform — and it is
+/// already the rule applied to the `orchestration_cwd` these paths become. A
+/// path that survives here and a path the daemon will later accept as an
+/// orchestration identity are then the same set by construction.
+///
+/// Non-UTF-8 needs no check here and is not lossily converted: the frame is
+/// JSON and `path` is a `String`, so a non-UTF-8 byte sequence fails the frame
+/// decode and never reaches this function. That is a refusal, which is the
+/// intended outcome.
+///
+/// On refusal it returns the message the caller wraps in an
+/// [`AttachResponse::err`], and that message names no path. See
+/// [`PROJECT_ERR_INVALID_PATH`].
 fn validate_project_path(path: &str) -> Result<(), String> {
     if crate::agent_pty::is_valid_orchestration_cwd(path) {
         return Ok(());
@@ -11473,47 +11123,18 @@ pub async fn write_resp<W: AsyncWrite + Unpin>(w: &mut W, resp: &AttachResponse)
 /// [`AppState::handle_work_done`]) and the surviving PTY scrollback
 /// makes a separate replay path unnecessary.
 ///
-/// PRD #2374 (review B1): agent-card doorbells reach the stream only when
-/// `agent_cards` opted in; while one that did is open, the daemon's card
-/// watcher runs ([`agent_card_subscribers`]).
+/// Fleet-view doorbells reach the stream only when `agent_cards` opted in.
 async fn handle_subscribe_events(
     stream: IpcStream,
     event_tx: broadcast::Sender<BroadcastMsg>,
     agent_cards: bool,
 ) -> io::Result<()> {
     let rx = event_tx.subscribe();
-    let _opted_in = agent_cards.then(AgentCardSubscriber::enter);
     let carried = EventFrames {
         agent_cards,
         agent_labels: false,
     };
     forward_event_stream(stream, rx, &AttachResponse::ok(), carried).await
-}
-
-/// How many open event subscriptions opted into agent-card doorbells.
-static AGENT_CARD_SUBSCRIBERS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-/// PRD #2374: how many open event subscriptions opted into agent-card
-/// doorbells. The card watcher recomputes only while one is open.
-pub fn agent_card_subscribers() -> usize {
-    AGENT_CARD_SUBSCRIBERS.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-/// Counts one opted-in subscription for as long as it lives.
-struct AgentCardSubscriber;
-
-impl AgentCardSubscriber {
-    fn enter() -> Self {
-        AGENT_CARD_SUBSCRIBERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        AgentCardSubscriber
-    }
-}
-
-impl Drop for AgentCardSubscriber {
-    fn drop(&mut self) {
-        AGENT_CARD_SUBSCRIBERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 /// Issue #1555: [`AttachRequest::SubscribeEventsWithSnapshot`]. The receiver is
@@ -11619,7 +11240,7 @@ async fn handle_subscribe_events_with_snapshot(
 
 /// The forwarding loop both subscribe handlers share: confirm with `resp`, then
 /// write each broadcast `rx` receives as a `KIND_EVENT` frame until the stream
-/// ends — an agent-card doorbell only when `agent_cards` opted in. See
+/// ends — a fleet-view doorbell only when `agent_cards` opted in. See
 /// [`handle_subscribe_events`].
 async fn forward_event_stream(
     stream: IpcStream,
@@ -11641,21 +11262,21 @@ async fn forward_event_stream(
 /// The opt-in messages an event subscription asked for.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct EventFrames {
-    /// Agent-card doorbells (PRD #2374, review B1).
+    /// Fleet-view doorbells ([`crate::event::EventType::AgentCard`]).
     pub agent_cards: bool,
     /// Label changes, [`BroadcastMsg::AgentLabel`] (PR #2660 fix24).
     pub agent_labels: bool,
 }
 
 /// The `KIND_EVENT` payload of one broadcast on an event subscription, or
-/// `None` for a message it does not carry: an agent-card doorbell on a
+/// `None` for a message it does not carry: a fleet-view doorbell on a
 /// subscription that did not opt in (PRD #2374, review B1), or a label
 /// change on one that did not ask for labels (PR #2660 fix24).
 pub(crate) fn event_frame(
     msg: &BroadcastMsg,
     carried: EventFrames,
 ) -> Option<serde_json::Result<Vec<u8>>> {
-    if !carried.agent_cards && crate::agent_cards::is_doorbell(msg) {
+    if !carried.agent_cards && crate::fleet_view_store::is_doorbell(msg) {
         return None;
     }
     if !carried.agent_labels && matches!(msg, BroadcastMsg::AgentLabel(_)) {
@@ -12148,6 +11769,33 @@ async fn handle_attach_stream(
                     #[cfg(feature = "e2e")]
                     if waiter.is_none() {
                         crate::doorbell::record_for_test(&format!("human-arrived {pane_id}"));
+                    }
+                    // A ring can hold the writer for a minute while an agent
+                    // has not drawn its line yet. A terminal's own report
+                    // (focus, a query's reply, the pointer moving, the wheel)
+                    // is handed to it, so it is written meanwhile and does not
+                    // end that wait; the ring checks the generation again, and
+                    // that the pane still takes input. Keys, mouse buttons,
+                    // and a report with no such ring go the usual way below.
+                    if waiter.is_none() {
+                        let live = {
+                            let (state, id, pane_id) = (state.clone(), id.clone(), pane_id.clone());
+                            move || {
+                                let guard = state.try_read().ok()?;
+                                let writable = if is_paneless {
+                                    guard.agent_writable(&id)
+                                } else {
+                                    guard.pane_writable(&pane_id)
+                                };
+                                Some(writable == crate::event::Writable::Live)
+                            }
+                        };
+                        match registry.write_during_ring(&id, frame, live).await {
+                            crate::agent_pty::DuringRing::Written(Ok(()))
+                            | crate::agent_pty::DuringRing::Held => continue 'frames,
+                            crate::agent_pty::DuringRing::Written(Err(_)) => break 'frames,
+                            crate::agent_pty::DuringRing::NotTaken(back) => frame = *back,
+                        }
                     }
                     let w = writer.lock().await;
                     // PRD #20 R20-006 (finding #7): RE-VALIDATE under the held writer,
@@ -12715,15 +12363,10 @@ mod tests {
     /// publish can deliver its owner-only guarantee, and the capability list
     /// says the same thing the dispatch does.
     ///
-    /// **Both halves are asserted against `cfg!(unix)` rather than against a
-    /// hardcoded expectation**, which is what makes this one test rather than
-    /// two that cannot both run. It pins the property that matters — the gate
-    /// and the advertisement agree — so a later change that refuses the verb
-    /// while still advertising it, or advertises it while still refusing it,
-    /// fails here on whichever platform it is built for. What it deliberately
-    /// does **not** do is prove the Windows refusal *text*; only a Windows build
-    /// can execute that arm, and `cargo clippy --all-targets` for a Windows
-    /// target type-checks it.
+    /// Unix and Windows both can (PRD #2828). It pins the property that
+    /// matters — the gate and the advertisement agree — so a later change that
+    /// refuses the verb while still advertising it, or advertises it while
+    /// still refusing it, fails here on whichever platform it is built for.
     #[test]
     fn prepare_orchestration_is_offered_exactly_where_it_is_supported() {
         let gate = refuse_prepare_where_unsupported();
@@ -12744,9 +12387,8 @@ mod tests {
         );
         assert_eq!(
             advertised,
-            cfg!(unix),
-            "the verb is Unix-only because the publish's mode bits and its \
-             `O_NOFOLLOW | O_DIRECTORY` open are"
+            cfg!(any(unix, windows)),
+            "the verb is offered where a context can be published for its owner alone"
         );
         // The read-only verbs are unaffected — the refusal is about the write.
         assert!(DAEMON_CAPABILITIES.contains(&CAP_LIST_PROJECTS));
@@ -16214,6 +15856,42 @@ mod tests {
         assert!(resp.ok);
     }
 
+    /// PRD #3038: `decision` on a control press is additive on both verbs: a
+    /// press without one is what an older daemon already reads, and a request
+    /// from an older app decodes as none.
+    #[test]
+    fn a_press_decision_is_omitted_when_none_and_defaults_to_none() {
+        let control = serde_json::json!({"op": "fleet-control", "dispatcher_pane_id": "p",
+            "revision": 3, "view_id": "v", "source_component_id": "page",
+            "text": "Keep 14 days", "request_id": "r"});
+        let typed = serde_json::json!({"op": "typed-press", "request_id": "r", "press": {
+            "kind": "fleet_control", "dispatcher_pane_id": "p", "revision": 3, "view_id": "v",
+            "source_component_id": "page", "text": "Keep 14 days"}});
+        for old in [control, typed] {
+            let decision_of = |request: &AttachRequest| match request {
+                AttachRequest::FleetControl { decision, .. }
+                | AttachRequest::TypedPress { decision, .. } => decision.clone(),
+                other => panic!("not a press: {other:?}"),
+            };
+            let read: AttachRequest = serde_json::from_value(old.clone()).expect("an older app's");
+            assert_eq!(decision_of(&read), None);
+            assert!(
+                serde_json::to_value(&read)
+                    .unwrap()
+                    .get("decision")
+                    .is_none()
+            );
+            let mut new = old;
+            new["decision"] = "log-retention".into();
+            let read: AttachRequest = serde_json::from_value(new.clone()).expect("a newer app's");
+            assert_eq!(decision_of(&read).as_deref(), Some("log-retention"));
+            assert_eq!(
+                serde_json::to_value(&read).unwrap()["decision"],
+                "log-retention"
+            );
+        }
+    }
+
     /// Issue #1958 (U1): `keep_worktree` is omitted from the wire when
     /// `false`, so a plain stop or close is byte-for-byte what an older daemon
     /// already reads, and a request without it decodes as `false`.
@@ -17533,7 +17211,7 @@ mod tests {
     }
 
     /// Issue #1233 item 4 — `prepare-deadline` is advertised exactly where the
-    /// prepare verb it qualifies is (Unix), and nowhere else.
+    /// prepare verb it qualifies is, and nowhere else.
     #[test]
     fn prepare_deadline_is_advertised_exactly_where_the_prepare_verb_is() {
         assert_eq!(CAP_PREPARE_DEADLINE, "prepare-deadline");
@@ -17544,12 +17222,12 @@ mod tests {
         );
         assert_eq!(
             DAEMON_CAPABILITIES.contains(&CAP_PREPARE_DEADLINE),
-            cfg!(unix)
+            cfg!(any(unix, windows))
         );
     }
 
     /// PRD #1223 M6 — `prepared-role-command` is advertised exactly where the
-    /// verb it modifies is (Unix), and `use_configured_command` is OMITTED when
+    /// verb it modifies is, and `use_configured_command` is OMITTED when
     /// false, so every prepared start that does not opt in keeps the exact wire
     /// shape an older daemon already parses; set, it round-trips. A payload
     /// without the key — every sender before M6 — decodes as `false`.
@@ -17563,7 +17241,7 @@ mod tests {
         );
         assert_eq!(
             DAEMON_CAPABILITIES.contains(&CAP_PREPARED_ROLE_COMMAND),
-            cfg!(unix)
+            cfg!(any(unix, windows))
         );
 
         let start = |use_configured_command| AttachRequest::StartPreparedAgent {
@@ -17814,6 +17492,39 @@ mod tests {
         assert_eq!(AttachRequest::ListAgents.prepare_spelling(), None);
     }
 
+    /// Issue #3013: the agent cards are withdrawn as a capability, which is
+    /// what keeps their removal from being a contract break: a released
+    /// client asks for cards only of a daemon that advertises them. A request
+    /// for one from a client that does not check does not decode.
+    #[test]
+    fn agent_cards_are_neither_advertised_nor_served() {
+        for capability in [
+            "agent-cards",
+            "agent-cards-tree",
+            "agent-cards-batch",
+            "agent-cards-catalog-edit",
+        ] {
+            assert!(
+                !DAEMON_CAPABILITIES.contains(&capability),
+                "{capability} is advertised"
+            );
+        }
+        for op in [
+            "list-agent-cards",
+            "agent-card-catalog",
+            "invoke-card-action",
+            "invoke-card-action-batch",
+            "typed-card-action-batch",
+            "card-catalog-edit",
+        ] {
+            let request = serde_json::json!({ "op": op });
+            let error = serde_json::from_value::<AttachRequest>(request)
+                .expect_err(op)
+                .to_string();
+            assert!(error.contains("unknown variant"), "{op}: {error}");
+        }
+    }
+
     /// Issue #1045: both capability strings are advertised together — the new
     /// one for this build's clients, the legacy one for older desktops — and
     /// each spelling names its own.
@@ -17821,11 +17532,11 @@ mod tests {
     fn daemon_capabilities_advertise_both_prepare_spellings() {
         assert_eq!(
             DAEMON_CAPABILITIES.contains(&CAP_PREPARE_ORCHESTRATION),
-            cfg!(unix)
+            cfg!(any(unix, windows))
         );
         assert_eq!(
             DAEMON_CAPABILITIES.contains(&CAP_PREPARE_WORKFLOW),
-            cfg!(unix)
+            cfg!(any(unix, windows))
         );
         assert_eq!(CAP_PREPARE_ORCHESTRATION, "prepare-orchestration");
         assert_eq!(CAP_PREPARE_WORKFLOW, "prepare-workflow");

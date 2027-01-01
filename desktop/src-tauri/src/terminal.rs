@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use dot_agent_deck::daemon_client::{Endpoint, EndpointIdentity, FocusReport, Incarnation};
@@ -286,23 +286,16 @@ pub(crate) struct DesktopState {
     /// while the watcher is between subscriptions is still seen. Entries go
     /// with their deck in [`Self::retain_watchers`].
     refetch: Mutex<HashMap<EndpointIdentity, tokio::sync::watch::Sender<u64>>>,
-    /// PRD #2374: whether the webview consumes agent cards. `false` until the
-    /// webview calls `agent_cards_consume`; from then on every deck watcher
-    /// subscribes with the card doorbells and pushes cards, and
-    /// `agent_cards_list` reads them. Until then no watcher asks a daemon for
-    /// cards. The bridge decides from this request.
+    /// PRD #3014: whether an agent's Brief was opened in this app. `false`
+    /// until the webview first reads one (`get_brief`); from then on every
+    /// deck watcher subscribes with the Brief doorbells and names the agents
+    /// whose Brief changed (`desktop://brief`). Until then no daemon runs a
+    /// doorbell watcher for this app.
     ///
     /// A [`tokio::sync::watch`] for [`Self::selection`]'s reason: a watcher
     /// already subscribed without the doorbells observes the request as an
     /// edge and re-subscribes with them.
-    agent_cards: tokio::sync::watch::Sender<bool>,
-    /// PRD #2557: whether the dashboard shows Fleet. The webview says when it
-    /// opens and closes (`fleet_view_open`); while it is closed a deck
-    /// watcher re-reads a fleet listing only on a fleet-view doorbell, never
-    /// on a membership change or the reconciliation tick, so a user who stays
-    /// on Table or Cards costs no daemon a listing
-    /// ([`crate::agent_view::AgentView::take_fleet_views_due`]).
-    fleet_open: AtomicBool,
+    brief_doorbells: tokio::sync::watch::Sender<bool>,
     /// PRD #1223 M4: the command each deck last started a plain agent with from
     /// this app, which the New agent form prefills when the deck configures no
     /// `default_command` — the TUI's `last_command`, kept **per deck** because
@@ -398,8 +391,7 @@ impl Default for DesktopState {
             tunnels: daemon.tunnels(),
             selection: tokio::sync::watch::Sender::new(0),
             refetch: Mutex::new(HashMap::new()),
-            agent_cards: tokio::sync::watch::Sender::new(false),
-            fleet_open: AtomicBool::new(false),
+            brief_doorbells: tokio::sync::watch::Sender::new(false),
             last_commands: Mutex::new(HashMap::new()),
             window_focus: Arc::new(Mutex::new(WindowFocus::default())),
             saved_selections: crate::selection_saves::SavedSelections::default(),
@@ -583,34 +575,19 @@ impl DesktopState {
         }
     }
 
-    /// PRD #2374: the webview consumes agent cards from now on. See
-    /// [`Self::agent_cards`]. Idempotent: a second request moves nothing, so
-    /// no watcher re-subscribes for it.
-    pub(crate) fn consume_agent_cards(&self) {
-        self.agent_cards
+    /// PRD #3014: a Brief was opened, so its doorbells are wanted from now on.
+    /// See [`Self::brief_doorbells`]. Idempotent: a second request moves
+    /// nothing, so no watcher re-subscribes for it.
+    pub(crate) fn want_brief_doorbells(&self) {
+        self.brief_doorbells
             .send_if_modified(|wanted| !std::mem::replace(wanted, true));
     }
 
-    /// Whether the webview asked for agent cards ([`Self::consume_agent_cards`]).
-    pub(crate) fn agent_cards_consumed(&self) -> bool {
-        *self.agent_cards.borrow()
-    }
-
-    /// PRD #2557: the webview opened (`true`) or closed (`false`) Fleet.
-    pub(crate) fn set_fleet_open(&self, open: bool) {
-        self.fleet_open.store(open, Ordering::Relaxed);
-    }
-
-    /// PRD #2557: whether the dashboard shows Fleet ([`Self::set_fleet_open`]).
-    pub(crate) fn fleet_open(&self) -> bool {
-        self.fleet_open.load(Ordering::Relaxed)
-    }
-
-    /// Subscribe a deck watcher to the card request. Taken before its task is
-    /// spawned, like [`Self::refetch_signal`], so a request landing the moment
-    /// after is an edge this receiver observes.
-    pub(crate) fn agent_cards_signal(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.agent_cards.subscribe()
+    /// Subscribe a deck watcher to [`Self::want_brief_doorbells`]. Taken
+    /// before its task is spawned, like [`Self::refetch_signal`], so a request
+    /// landing the moment after is an edge this receiver observes.
+    pub(crate) fn brief_doorbells_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.brief_doorbells.subscribe()
     }
 
     /// Record the command a plain agent was just started with on `deck` (PRD

@@ -160,7 +160,7 @@ fn doorbell_053_permission_needs_the_header_a_verified_record_and_the_root() {
         Inert(NoEditorRecord)
     );
     // An agent with no facts.
-    for agent in [AgentType::OpenCode, AgentType::Pi, AgentType::Devin] {
+    for agent in [AgentType::OpenCode, AgentType::Pi] {
         assert_eq!(
             permission(&records, &[], &agent, known("2.1.310").as_ref(), Bound),
             Inert(UnsupportedAgent),
@@ -216,11 +216,49 @@ fn doorbell_053_only_the_activated_release_is_armable() {
     }
 }
 
-/// Scenario: Run this test again in separate subprocesses of a build without the e2e feature, with valid and malformed editor-probe assumption variables set. The production reader ignores both values: every Claude Code and every Codex release can arm on its agent's verified editor-probe fact. On Linux, the actual production daemon also starts synthetic commands: a direct Claude Code gets the installation the Claude activation rolled out (the deck's helper as its editor and a tool environment file), a direct Codex the one the Codex activation rolled out (the helper as its editor, no environment file, and its shell tool's editor settings as arguments after its own for the set values), every other command keeps its original editor environment and its complete argv, whatever the variable names.
+/// Scenario: Run this test again in a subprocess of a build without the e2e feature, with the editor-probe assumption variable naming a Claude Code release. The production reader ignores the value: every Claude Code and every Codex release can arm on its agent's verified editor-probe fact. On Linux, the actual production daemon also starts synthetic commands: a direct Claude Code gets the installation the Claude activation rolled out (the deck's helper as its editor and a tool environment file), a direct Codex the one the Codex activation rolled out (the helper as its editor, no environment file, and its shell tool's editor settings as arguments after its own for the set values), every other command keeps its original editor environment and its complete argv, whatever the variable names.
 #[spec("inbox/probe/012")]
 #[test]
 #[cfg(not(feature = "e2e"))]
-fn probe_012_production_reader_ignores_set_editor_assumption() {
+fn probe_012_production_reader_ignores_a_claude_assumption() {
+    production_reader_ignores(
+        "probe_012_production_reader_ignores_a_claude_assumption",
+        "claude@2.1.310",
+    );
+}
+
+/// Scenario: As the Claude Code case, with the variable naming a Codex release: the production reader ignores it, and the production daemon starts every synthetic command as it does without it.
+#[spec("inbox/probe/012")]
+#[test]
+#[cfg(not(feature = "e2e"))]
+fn probe_012_production_reader_ignores_a_codex_assumption() {
+    production_reader_ignores(
+        "probe_012_production_reader_ignores_a_codex_assumption",
+        "codex@0.164.0",
+    );
+}
+
+/// Scenario: As the Claude Code case, with a value that is no assumption at all: the production reader ignores it rather than refusing it, and the production daemon starts every synthetic command as it does without it.
+#[spec("inbox/probe/012")]
+#[test]
+#[cfg(not(feature = "e2e"))]
+fn probe_012_production_reader_ignores_a_malformed_assumption() {
+    production_reader_ignores(
+        "probe_012_production_reader_ignores_a_malformed_assumption",
+        "broken",
+    );
+}
+
+/// `inbox/probe/012`'s production control for one `value` of the assumption
+/// variable; `test` is the calling test, which this runs again in a subprocess
+/// with the variable set.
+///
+/// One value per test, because each starts a daemon and fifteen agents, and one
+/// test for all three was killed at the 180 second limit with nothing to say
+/// where it was (issue #3077). The subprocess writes to this test's own output,
+/// so a run that is killed names the agent it was starting.
+#[cfg(not(feature = "e2e"))]
+fn production_reader_ignores(test: &str, value: &str) {
     const ASSUME: &str = "DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE";
     const CHILD: &str = "DOT_AGENT_DECK_PRODUCTION_READER_CHILD";
     if let Some(expected) = std::env::var_os(CHILD) {
@@ -283,6 +321,7 @@ fn probe_012_production_reader_ignores_set_editor_assumption() {
                     ("set", Some("user-editor --literal")),
                 ] {
                     let name = format!("production-{kind}-{state}");
+                    eprintln!("probe_012: starting {name}");
                     let release = if kind == "codex" {
                         "0.164.0"
                     } else {
@@ -338,34 +377,26 @@ fn probe_012_production_reader_ignores_set_editor_assumption() {
         }
         return;
     }
-    for value in ["claude@2.1.310", "codex@0.164.0", "broken"] {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "probe_012_production_reader_ignores_set_editor_assumption",
-                "--nocapture",
-            ])
-            .env(ASSUME, value)
-            .env(CHILD, value)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "production reader with {value:?}: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(ASSUME, value)
+        .env(CHILD, value)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "production reader with {value:?}: {status}"
+    );
 }
 
 /// The cargo features of the deck binary this process actually runs: the
 /// harness's frozen, contained copy ([`common::contained_deck_binary`]), not
 /// the mutable `target/<profile>/dot-agent-deck` a concurrent build may
-/// replace (PRD #1790 review R13). Cargo's records give them: the build in
-/// `deps/` that the contained copy is a hard link to (the same inode), or,
-/// where the harness had to copy it to another filesystem, the one build in
-/// `deps/` with the same bytes; then that build's fingerprint. `None` when
-/// the records do not say, so the caller goes on as without the check.
+/// replace (PRD #1790 review R13). Cargo's records give them: the build of the
+/// deck that the contained copy is a hard link to (the same inode), or, where
+/// the harness had to copy it to another filesystem, the one build with the
+/// same bytes; then that build's fingerprint. `None` when the records do not
+/// say, so the caller goes on as without the check.
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn deck_under_test_features() -> Option<Vec<String>> {
     let built = std::path::Path::new(common::deck_binary_path());
@@ -379,12 +410,12 @@ const DECK_RECORD: &str = "bin-dot-agent-deck.json";
 /// [`deck_under_test_features`] with cargo's profile directory and the deck
 /// given.
 ///
-/// The builds come from `.fingerprint/`, one directory per build, and are then
-/// opened in `deps/` by name. `deps/` is not listed: in a long-lived checkout it
-/// held 2.1 million files, nearly all split debug files (`.dwo`), and one
-/// listing took 27 seconds in a `cargo test-fast` while other builds used the
-/// disk. The test makes this check three times, and has run into its 180 second
-/// limit.
+/// Since cargo 1.100 each build of the package has a directory of its own,
+/// `build/dot-agent-deck/<hash>/`, with its record in `fingerprint/` and what it
+/// produced in `out/`. The binary is opened in `out/` by name. `out/` is not
+/// listed: it also holds the split debug files (`.dwo`), and listing the one
+/// directory cargo kept them all in before took 27 seconds in a long-lived
+/// checkout, which ran this test into its 180 second limit.
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn recorded_features(
     profile: &std::path::Path,
@@ -392,28 +423,23 @@ fn recorded_features(
 ) -> Option<Vec<String>> {
     use std::os::unix::fs::MetadataExt;
     let frozen = contained.metadata().ok()?;
-    let deps = profile.join("deps");
-    let candidates: Vec<(String, std::fs::Metadata, std::path::PathBuf)> =
-        std::fs::read_dir(profile.join(".fingerprint"))
+    let candidates: Vec<(std::path::PathBuf, std::fs::Metadata, std::path::PathBuf)> =
+        std::fs::read_dir(profile.join("build/dot-agent-deck"))
             .ok()?
             .filter_map(Result::ok)
             .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let hash = name.strip_prefix("dot-agent-deck-")?;
                 // Only a build of the deck itself has this record.
-                let record = entry.path().join(DECK_RECORD);
-                record.is_file().then(|| hash.to_string())
+                let record = entry.path().join("fingerprint").join(DECK_RECORD);
+                let deck = entry.path().join("out/dot_agent_deck");
+                record.is_file().then_some((record, deck))
             })
-            .filter_map(|hash| {
-                let path = deps.join(format!("dot_agent_deck-{hash}"));
-                Some((hash, path.metadata().ok()?, path))
-            })
+            .filter_map(|(record, deck)| Some((record, deck.metadata().ok()?, deck)))
             .collect();
     let same_bytes = |path: &std::path::Path| {
         let read = |p: &std::path::Path| std::fs::read(p).ok();
         read(path).is_some_and(|theirs| read(contained).is_some_and(|ours| ours == theirs))
     };
-    let hash = candidates
+    let record = candidates
         .iter()
         .find(|(_, meta, _)| meta.dev() == frozen.dev() && meta.ino() == frozen.ino())
         .or_else(|| {
@@ -425,50 +451,52 @@ fn recorded_features(
                 _ => None,
             }
         })
-        .map(|(hash, _, _)| hash.clone())?;
-    let fingerprint = profile
-        .join(".fingerprint")
-        .join(format!("dot-agent-deck-{hash}"))
-        .join(DECK_RECORD);
-    let record: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(fingerprint).ok()?).ok()?;
+        .map(|(record, _, _)| record)?;
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(record).ok()?).ok()?;
     serde_json::from_str(record["features"].as_str()?).ok()
 }
 
 /// The check `inbox/probe/012` makes of the deck it runs reads cargo's records
-/// and the builds they name, never the list of `deps/`, which can hold millions
-/// of files. So it works here with a `deps/` nobody may list, for a deck that is
-/// a hard link of its build and for one that is a copy.
+/// and the builds they name, never the list of a build's `out/`, which also
+/// holds its debug files. So it works here with an `out/` nobody may list, for a
+/// deck that is a hard link of its build and for one that is a copy.
 #[test]
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn the_deck_under_test_is_identified_without_listing_every_build_file() {
     use std::os::unix::fs::PermissionsExt;
     let dir = common::harness_tempdir().unwrap();
     let profile = dir.path();
-    let deps = profile.join("deps");
-    std::fs::create_dir(&deps).unwrap();
+    let unit = |hash: &str| profile.join("build/dot-agent-deck").join(hash);
+    let deck = |hash: &str| unit(hash).join("out/dot_agent_deck");
     for (hash, bytes, features) in [
         ("aaaa", "plain deck", r#"["default"]"#),
         ("bbbb", "e2e deck..", r#"["default","e2e"]"#),
     ] {
-        std::fs::write(deps.join(format!("dot_agent_deck-{hash}")), bytes).unwrap();
-        let record = profile.join(format!(".fingerprint/dot-agent-deck-{hash}"));
+        std::fs::create_dir_all(unit(hash).join("out")).unwrap();
+        std::fs::write(deck(hash), bytes).unwrap();
+        let record = unit(hash).join("fingerprint");
         std::fs::create_dir_all(&record).unwrap();
         let json = serde_json::json!({ "features": features });
         std::fs::write(record.join("bin-dot-agent-deck.json"), json.to_string()).unwrap();
     }
     // Another target of the package: a directory without the deck's record.
-    std::fs::create_dir(profile.join(".fingerprint/dot-agent-deck-cccc")).unwrap();
+    std::fs::create_dir_all(unit("cccc").join("fingerprint")).unwrap();
     let linked = profile.join("linked");
-    std::fs::hard_link(deps.join("dot_agent_deck-bbbb"), &linked).unwrap();
+    std::fs::hard_link(deck("bbbb"), &linked).unwrap();
     let copied = profile.join("copied");
-    std::fs::copy(deps.join("dot_agent_deck-aaaa"), &copied).unwrap();
+    std::fs::copy(deck("aaaa"), &copied).unwrap();
     let unknown = profile.join("unknown");
     std::fs::write(&unknown, "other deck").unwrap();
     // Files in it can be opened by name; the directory cannot be listed.
-    std::fs::set_permissions(&deps, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let allow = |mode: u32| {
+        for hash in ["aaaa", "bbbb"] {
+            let out = unit(hash).join("out");
+            std::fs::set_permissions(out, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    allow(0o300);
     let found = [&linked, &copied, &unknown].map(|deck| recorded_features(profile, deck));
-    std::fs::set_permissions(&deps, std::fs::Permissions::from_mode(0o700)).unwrap();
+    allow(0o700);
     let list = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
     assert_eq!(
         found,

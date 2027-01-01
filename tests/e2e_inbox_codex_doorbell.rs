@@ -12,7 +12,11 @@
 //! (`Deck::idle`), where a real Codex sends its first only with its first
 //! prompt (028 has no such step); the hooks are trusted through a `codex
 //! app-server` stand-in, so the wrapper reports nothing from the screen's
-//! output (the untrusted-hooks path is not covered here). The daemon reads
+//! output (the untrusted-hooks path is not covered here), except where the
+//! launch command can move Codex to another folder ([`Launch`], issue #2995).
+//! `fleet-view/typed/034` sends the user's own message into the same stand-in
+//! (issue #2997), whose drawing of a pasted text is Codex 0.180.0's; what the
+//! real one draws is replayed in `tests/doorbell_screen_profiles.rs`. The daemon reads
 //! Codex's shipped facts, `head_echo` included, as production does: nothing
 //! assumes a measurement here.
 dot_agent_deck_test_harness::link!();
@@ -220,6 +224,33 @@ impl Deck {
     /// before the shim on the pane's command, so the deck classes the pane
     /// as a launcher of its declared Codex (`env '<shim>' …`).
     fn codex_through(&self, name: &str, release: &str, launcher: &str) -> Codex {
+        self.codex_in(name, release, launcher, &self.daemon.home, "")
+    }
+
+    /// [`Self::codex_through`] in a pane that starts in `cwd`, with `flags`
+    /// (words, ending in a blank) right after the shim, as Codex's own.
+    fn codex_in(
+        &self,
+        name: &str,
+        release: &str,
+        launcher: &str,
+        cwd: &Path,
+        flags: &str,
+    ) -> Codex {
+        self.codex_as(name, release, launcher, cwd, flags, None)
+    }
+
+    /// [`Self::codex_in`], recorded as an agent of `kind`: the user's own
+    /// message is typed only into a `dispatcher`.
+    fn codex_as(
+        &self,
+        name: &str,
+        release: &str,
+        launcher: &str,
+        cwd: &Path,
+        flags: &str,
+        kind: Option<&str>,
+    ) -> Codex {
         let bin = self.daemon.home.join(format!("bin-{name}"));
         std::fs::create_dir(&bin).unwrap();
         let shim = bin.join("codex");
@@ -227,7 +258,8 @@ impl Deck {
         std::fs::write(
             &shim,
             format!(
-                "#!/bin/sh\n(umask 077; printf '%s' \"$DOT_AGENT_DECK_PANE_CAPABILITY\" > \".test-capability-$DOT_AGENT_DECK_AGENT_ID\")\nexec python3 '{}' \"$@\"\n",
+                "#!/bin/sh\n(umask 077; printf '%s' \"$DOT_AGENT_DECK_PANE_CAPABILITY\" > '{}'/\".test-capability-$DOT_AGENT_DECK_AGENT_ID\")\nexec python3 '{}' \"$@\"\n",
+                quote(&self.daemon.home),
                 quote(&self.script)
             ),
         )
@@ -235,7 +267,7 @@ impl Deck {
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
         let base = self.daemon.home.join(name);
         let command = format!(
-            "{launcher}'{}' '{}' '{}' '{release}'",
+            "{launcher}'{}' {flags}'{}' '{}' '{release}'",
             quote(&shim),
             quote(&base),
             quote(Path::new(env!("CARGO_BIN_EXE_dot-agent-deck")))
@@ -243,7 +275,7 @@ impl Deck {
         let reply = attach(
             &self.daemon,
             json!({"op":"start-agent","command":command,"agent_type":"codex",
-            "cwd":self.daemon.home,"rows":40,"cols":140,
+            "client_seeded_kind":kind,"cwd":cwd,"rows":40,"cols":140,
             "env":[["DOT_AGENT_DECK_PANE_ID",name],["CODEX_HOME",self.daemon.home.join(".codex")],
                 ["PATH",path()]],
             "display_name":name}),
@@ -380,6 +412,11 @@ impl Deck {
             "hidden",
             "redraw",
             "noheader",
+            "late",
+            "late_enter",
+            "stall_on_head",
+            "browser_on_rest",
+            "browser_state",
         ] {
             let _ = std::fs::remove_file(base.with_extension(suffix));
         }
@@ -433,6 +470,12 @@ fn head(line: &str) -> &str {
     &line[..8]
 }
 
+/// Every byte the deck writes to ring `line` into a Codex pane: the token
+/// head as keys, the rest as one bracketed paste, and one Enter.
+fn typed_ring(line: &str) -> String {
+    format!("{}\r", ring_bytes("codex", line))
+}
+
 /// Ring `id` into `codex` and wait for it to be submitted and the task taken
 /// by the prompt hook; returns the line.
 fn delivered(deck: &Deck, codex: &Codex, id: &str) -> String {
@@ -446,7 +489,7 @@ fn delivered(deck: &Deck, codex: &Codex, id: &str) -> String {
     codex.rung(id).unwrap()
 }
 
-/// Scenario: Start the scripted Codex screen drawing measured release 0.164.0 behind the real wrapper, report its own SessionStart and Stop, and queue a task. No byte reaches it before its settle window (the slowest recorded start-up dialog plus half, 6.69 s after the anchor) has passed; then the deck types the token head `(xxxxxx)` alone, the rest of the line once the head is on screen, and one Enter, nothing else; Codex's own prompt hook hands the task over and it is acknowledged, and the record's WAKE names Codex's turn-end hand-over with nothing holding the doorbell.
+/// Scenario: Start the scripted Codex screen drawing measured release 0.164.0 behind the real wrapper, report its own SessionStart and Stop, and queue a task. No byte reaches it before its settle window (the slowest recorded start-up dialog plus half, 6.69 s after the anchor) has passed; then the deck types the token head `(xxxxxx)` alone, the rest of the line as one bracketed paste once the head is on screen, and one Enter, nothing else; Codex's own prompt hook hands the task over and it is acknowledged, and the record's WAKE names Codex's turn-end hand-over with nothing holding the doorbell.
 #[spec("inbox/codex/027")]
 #[test]
 fn codex_027_a_measured_codex_is_rung_in_two_stages_after_its_settle_window() {
@@ -459,8 +502,8 @@ fn codex_027_a_measured_codex_is_rung_in_two_stages_after_its_settle_window() {
     assert!(is_ring_line(&line, &id), "{line}");
     assert_eq!(
         codex.typed(),
-        format!("{line}\r"),
-        "the head, the rest and one Enter, nothing else"
+        typed_ring(&line),
+        "the head as keys, the rest as one bracketed paste, and one Enter, nothing else"
     );
     let inputs = codex.inputs();
     assert_eq!(
@@ -560,7 +603,7 @@ fn codex_027_a_dialog_at_admission_gets_no_byte() {
 
         codex.clear(".dialog");
         let line = delivered(&deck, &codex, &id);
-        assert_eq!(codex.typed(), format!("{line}\r"), "{dialog}");
+        assert_eq!(codex.typed(), typed_ring(&line), "{dialog}");
     }
 }
 
@@ -611,6 +654,258 @@ fn codex_027_a_dialog_on_the_head_gets_nothing_more() {
         "{}",
         deck.record(&codex)
     );
+}
+
+/// Scenario: Measured Codex 0.164.0 opens its hooks browser on reading the first byte after the deck's token head, so the browser, drawn as Codex 0.178.0 draws it, takes the rest of the line. No hook is trusted or turned off and no Enter reaches the pane; the browser still says three hooks need review and the task stays queued, and once the user closes it and clears the box their own prompt hands the task over.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_a_hooks_browser_that_takes_the_rest_trusts_no_hook() {
+    let deck = Deck::new();
+    let codex = deck.codex(
+        "codex-027-browser",
+        MEASURED,
+        Some("codex"),
+        &[(".browser_on_rest", "")],
+    );
+    deck.latched(&codex, MEASURED);
+    deck.idle(&codex);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    assert!(
+        common::wait_until(RING_WAIT, || !deck
+            .lines(&codex.pane.agent, "doorbell attempt ended")
+            .is_empty()),
+        "the attempt ends: {}",
+        deck.log()
+    );
+    unchanged(&codex.pane, Duration::from_millis(1500));
+    let browser: Value = std::fs::read_to_string(codex.base.with_extension("browser_state"))
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap_or_else(|error| {
+            panic!(
+                "set-up: the rest opens the browser: {error}\n{:?}\n{}",
+                codex.typed(),
+                deck.log()
+            )
+        });
+    for hook in browser["hooks"].as_array().unwrap() {
+        assert_eq!(
+            (&hook["trusted"], &hook["enabled"]),
+            (&json!(false), &json!(true)),
+            "the deck's line acted on a hook in Codex's hooks browser: {browser}"
+        );
+    }
+    assert!(
+        !codex.typed().contains('\r'),
+        "no Enter: {:?}",
+        codex.typed()
+    );
+    let shown = screen(&deck.daemon, &codex.pane);
+    assert!(
+        shown.contains("3 hooks need review") && shown.contains("esc close"),
+        "the browser as it opened: {shown}"
+    );
+    state(&deck.daemon, &codex.pane, &id, "queued");
+
+    let mut user = common::AttachInput::attach(&deck.daemon.attach_socket, &codex.pane.agent);
+    user.write("\x1b");
+    assert!(
+        common::wait_until(WAIT, || !screen(&deck.daemon, &codex.pane)
+            .contains("esc close")),
+        "Esc closes the browser"
+    );
+    user.write("\x15user-prompt\r");
+    state(&deck.daemon, &codex.pane, &id, "acknowledged");
+    assert!(codex.rung(&id).is_none(), "{:?}", codex.typed());
+}
+
+/// A direct Codex whose `$CODEX_HOME/config.toml` is `config`, idle with a
+/// task queued for it.
+fn codex_with_config(name: &str, config: &str) -> (Deck, Codex, String) {
+    let deck = Deck::with(PREPARED);
+    let home = codex_home(&deck);
+    std::fs::write(home.join("config.toml"), config).unwrap();
+    let codex = deck.direct_codex(name, MEASURED);
+    deck.latched(&codex, MEASURED);
+    deck.idle(&codex);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    (deck, codex, id)
+}
+
+/// How a [`codex_with_project`] stand-in gets to the project folder.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum EntersBy {
+    /// The pane starts there.
+    ItsPane,
+    /// The pane starts in the home folder; its command names the project.
+    ItsCommand,
+    /// The same, but the command reads the project's path from a file, so
+    /// only the running stand-in shows where it is. It runs as a script named
+    /// `codex`, as npm's Codex does. Linux: elsewhere the deck reads no
+    /// process.
+    #[cfg(target_os = "linux")]
+    AFile,
+}
+
+/// A Codex stand-in, idle with a task queued, whose project folder binds `b`
+/// to accept a list row and is recorded in Codex's own config as `trust`.
+fn codex_with_project(name: &str, trust: &str, enters: EntersBy) -> (Deck, Codex, String) {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut deck = Deck::with(PREPARED);
+    let project = deck.daemon.home.join("project");
+    std::fs::create_dir_all(project.join(".codex")).unwrap();
+    std::fs::write(
+        project.join(".codex/config.toml"),
+        "[tui.keymap.list]\naccept = [\"enter\", \"b\"]\n",
+    )
+    .unwrap();
+    let project = std::fs::canonicalize(project).unwrap();
+    std::fs::write(
+        codex_home(&deck).join("config.toml"),
+        format!(
+            "[projects.\"{}\"]\ntrust_level = \"{trust}\"\n",
+            project.display()
+        ),
+    )
+    .unwrap();
+    let codex = match enters {
+        EntersBy::ItsPane => deck.codex_in(name, MEASURED, "", &project, ""),
+        EntersBy::ItsCommand => {
+            let enter = format!("cd '{}' && ", project.display());
+            deck.codex_through(name, MEASURED, &enter)
+        }
+        #[cfg(target_os = "linux")]
+        EntersBy::AFile => {
+            let named = deck.script.with_file_name("codex");
+            std::fs::rename(&deck.script, &named).unwrap();
+            deck.script = named;
+            let file = deck.daemon.home.join("project-path");
+            std::fs::write(&file, project.to_str().unwrap()).unwrap();
+            let enter = format!("cd \"$(cat '{}')\" && ", file.display());
+            deck.codex_through(name, MEASURED, &enter)
+        }
+    };
+    deck.latched(&codex, MEASURED);
+    deck.idle(&codex);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    (deck, codex, id)
+}
+
+/// Scenario: Start a Codex stand-in in a trusted project whose own `.codex/config.toml` binds `b`, a letter the token head can hold, to accept a list row, once in a pane that starts in the project, once with the command `cd <project> && codex` from another folder, and once with a command that reads the project's path from a file, and queue a task. The deck types nothing, through the settle window and after, and the card's reason is the key binding.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_a_projects_key_binding_on_a_head_letter_is_never_rung() {
+    let ways = [
+        EntersBy::ItsPane,
+        EntersBy::ItsCommand,
+        #[cfg(target_os = "linux")]
+        EntersBy::AFile,
+    ];
+    for (n, enters) in ways.into_iter().enumerate() {
+        let (deck, codex, id) =
+            codex_with_project(&format!("codex-027-project-{n}"), "trusted", enters);
+        let held = || {
+            let inbox = &deck.record(&codex)["inbox"];
+            inbox["wake_hold"] == "cannot_type" && inbox["hold_detail"]["cause"] == "key_binding"
+        };
+        common::wait_until(RING_WAIT, || !bytes(&codex.pane).is_empty() || held());
+        assert!(
+            bytes(&codex.pane).is_empty(),
+            "{enters:?}: the deck rang a Codex whose project binds `b`: {:?}",
+            codex.typed()
+        );
+        assert!(held(), "{enters:?}: {}", deck.record(&codex));
+        unchanged(&codex.pane, MEASURED_SETTLE + Duration::from_secs(3));
+        state(&deck.daemon, &codex.pane, &id, "queued");
+    }
+}
+
+/// Scenario: Start the same Codex stand-in in its project, the project binding `b` as before but marked untrusted in Codex's own config, so Codex skips the project's file. The deck rings it once and the task is delivered.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_an_untrusted_projects_key_binding_is_still_rung() {
+    let (deck, codex, id) =
+        codex_with_project("codex-027-untrusted", "untrusted", EntersBy::ItsPane);
+    let line = delivered(&deck, &codex, &id);
+    assert_eq!(codex.typed(), typed_ring(&line));
+}
+
+/// Scenario: Start a direct Codex stand-in whose `config.toml` binds `b`, a letter the token head can hold, to accept a list row, and separately to approve a command, and queue a task. The deck types nothing, through the settle window and past it; the record holds with `cannot_type` and the cause `key_binding`, an attached TUI's card says a Codex key binding uses a letter the deck types, and the user's own prompt hands the task over.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_a_key_binding_on_a_head_letter_is_never_rung() {
+    let words: Value = serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
+    // A sidebar card cuts its notice row short; `inbox/probe/017` reads the
+    // whole sentence.
+    let expected: String = words["cannotTypeDetails"]["key_binding"]
+        .as_str()
+        .unwrap()
+        .chars()
+        .take(40)
+        .collect();
+    for (context, config) in [
+        ("list", "[tui.keymap.list]\naccept = [\"enter\", \"b\"]\n"),
+        (
+            "approval",
+            "[tui.keymap.approval]\napprove = [\"y\", \"b\"]\n",
+        ),
+    ] {
+        let (deck, codex, id) = codex_with_config(&format!("codex-027-bound-{context}"), config);
+        let held = || {
+            let inbox = &deck.record(&codex)["inbox"];
+            inbox["wake_hold"] == "cannot_type" && inbox["hold_detail"]["cause"] == "key_binding"
+        };
+        common::wait_until(RING_WAIT, || !bytes(&codex.pane).is_empty() || held());
+        assert!(
+            bytes(&codex.pane).is_empty(),
+            "{context}: the deck rang a Codex whose key binding uses `b`: {:?}",
+            codex.typed()
+        );
+        assert!(held(), "{context}: {}", deck.record(&codex));
+        unchanged(&codex.pane, MEASURED_SETTLE + Duration::from_secs(3));
+        state(&deck.daemon, &codex.pane, &id, "queued");
+
+        let tui = common::TuiDeck::builder()
+            .with_pty_size(200, 50)
+            .with_env(
+                "DOT_AGENT_DECK_ATTACH_SOCKET",
+                deck.daemon.attach_socket.to_string_lossy(),
+            )
+            .with_env(
+                "DOT_AGENT_DECK_SOCKET",
+                deck.daemon.hook_socket.to_string_lossy(),
+            )
+            .launch_with_fixture("minimal");
+        assert!(
+            common::wait_until(WAIT, || tui.snapshot_grid().contains(&expected)),
+            "{context}: the card says why:\n{}",
+            tui.snapshot_grid()
+        );
+        assert!(
+            bytes(&codex.pane).is_empty(),
+            "{context}: {:?}",
+            codex.typed()
+        );
+
+        let mut user = common::AttachInput::attach(&deck.daemon.attach_socket, &codex.pane.agent);
+        user.write("user-prompt\r");
+        state(&deck.daemon, &codex.pane, &id, "acknowledged");
+        assert!(
+            codex.rung(&id).is_none(),
+            "{context}: the prompt route, not a ring: {:?}",
+            codex.typed()
+        );
+    }
+}
+
+/// Scenario: The control for the test above: the same direct Codex stand-in whose `config.toml` binds a modified stroke (`alt-b`) and a letter the token head never holds (`u`) to accept a list row, and `b` to scroll the pager. None of them can act on the head, so the deck rings and the task is delivered.
+#[spec("inbox/codex/027")]
+#[test]
+fn codex_027_a_harmless_key_binding_is_still_rung() {
+    let (deck, codex, id) = codex_with_config(
+        "codex-027-harmless",
+        "[tui.keymap.list]\naccept = [\"enter\", \"alt-b\", \"u\"]\n\n[tui.keymap.pager]\nscroll_up = [\"up\", \"b\"]\n",
+    );
+    delivered(&deck, &codex, &id);
 }
 
 /// Scenario: Type a doorbell-shaped line naming another message into measured Codex 0.164.0's composer, as a user would, and queue a task: the deck adds no byte (no line, no Enter, no delete) through its settle window and well past it. Clearing the composer leaves a box no check can read (the deck never finds a Codex process below this launched stand-in to check it with), so the task stays held, the card saying the box can't be checked, and nothing is typed; the user's own prompt hands it over. The deck's own old line typed back is `codex_027_the_decks_own_line_typed_back_gets_no_byte_and_the_next_ring_a_fresh_token`, where a check can read the box.
@@ -671,7 +966,7 @@ fn codex_027_a_pane_its_hooks_call_codex_is_rung() {
     codex.set(".redraw", "");
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
     assert_eq!(head(&codex.inputs()[0].1), head(&line));
 }
 
@@ -762,6 +1057,36 @@ fn holds(deck: &Deck, codex: &Codex, hold: &str) {
     );
 }
 
+/// Scenario: Start the scripted Codex screen behind the real wrapper, which cannot get the deck's hooks trusted, so none runs, and queue a task. The deck types its notice and one Enter, which asks the agent to fetch the task itself; this one doesn't, so the task waits, and the card says to ask the agent to fetch it and to reinstall the integration.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_codex_without_trusted_hooks_says_how_to_get_its_message() {
+    let deck = Deck::with(&[("CODEX_HOOK_LIST_RESPONSE", "{}")]);
+    let codex = deck.codex(
+        "codex-028-untrusted",
+        MEASURED,
+        Some("codex"),
+        &[(".nohook", "")],
+    );
+    deck.latched(&codex, MEASURED);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    // Its settling time, the notice and the stall window come first.
+    assert!(
+        common::wait_until(3 * WAIT, || deck.record(&codex)["inbox"]["wake_hold"]
+            == "needs_fetch"),
+        "{}\n{}",
+        deck.record(&codex),
+        deck.log()
+    );
+    state(&deck.daemon, &codex.pane, &id, "queued");
+    let line = codex.rung(&id).expect("the notice went in");
+    assert!(
+        codex.typed().starts_with(&typed_ring(&line)),
+        "{:?}",
+        codex.typed()
+    );
+}
+
 /// Scenario: Start the scripted Codex screen drawing measured release 0.164.0 behind the real wrapper and queue a task, running no hook by hand: like a real Codex worker the deck has just started, it reports nothing until its first prompt. After its settle window the deck types the token head, the rest of the line and one Enter on the generation's own proof, assuming no hook route; the Enter brings the generation's first own hook, whose prompt hook hands the task over, and it is acknowledged.
 #[spec("inbox/codex/028")]
 #[test]
@@ -771,7 +1096,7 @@ fn codex_028_a_fresh_codex_is_rung_before_its_first_prompt() {
     deck.latched(&codex, MEASURED);
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
     let inputs = codex.inputs();
     assert_eq!(inputs[0].1, head(&line), "{inputs:?}");
     assert!(
@@ -799,6 +1124,119 @@ fn codex_028_a_fresh_codex_is_rung_before_its_first_prompt() {
     );
 }
 
+/// Scenario: Start the scripted Codex screen as a Codex the deck has just started, on a machine so loaded that it draws what it is sent 2.5 seconds later, and queue its first task. The deck waits for the token head to show, types the rest once, waits again, and presses Enter once; the task arrives and is acknowledged, with nothing typed twice.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_fresh_codex_that_draws_late_gets_its_first_task() {
+    let deck = Deck::new();
+    let codex = deck.codex(
+        "codex-028-late",
+        MEASURED,
+        Some("codex"),
+        &[(".late", "2.5")],
+    );
+    deck.latched(&codex, MEASURED);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    let line = delivered(&deck, &codex, &id);
+    assert_eq!(codex.typed(), typed_ring(&line));
+    let inputs = codex.inputs();
+    assert_eq!(inputs[0].1, head(&line), "{inputs:?}");
+    assert!(
+        inputs[1].0 >= inputs[0].0 + 2_500_000_000,
+        "the rest waits for the head's late echo: {inputs:?}"
+    );
+}
+
+/// Scenario: Start the scripted Codex screen so slow that it draws what it is sent 12 seconds later, queue a task, and type a key into the pane while the deck waits for its token head to show. The deck deletes the head it typed before the key goes in, so once Codex catches up its box holds the key alone; no Enter is pressed.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_ring_that_fails_midway_leaves_the_box_as_it_was() {
+    let deck = Deck::new();
+    let codex = deck.codex(
+        "codex-028-midway",
+        MEASURED,
+        Some("codex"),
+        &[(".late", "12")],
+    );
+    deck.latched(&codex, MEASURED);
+    let mut user = common::AttachInput::attach(&deck.daemon.attach_socket, &codex.pane.agent);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    assert!(
+        common::wait_until(RING_WAIT, || codex.typed().len() == 8),
+        "the head is typed: {:?}\n{}",
+        codex.typed(),
+        deck.log()
+    );
+    user.write("k");
+    // The screen reads what came meanwhile only once its 12 seconds are over.
+    assert!(
+        common::wait_until(RING_WAIT, || codex.typed().ends_with('k')),
+        "{:?}",
+        codex.typed()
+    );
+    let typed = codex.typed();
+    assert_eq!(typed[8..], format!("{}k", "\u{7f}".repeat(8)), "{typed:?}");
+    state(&deck.daemon, &codex.pane, &id, "queued");
+}
+
+/// Scenario: Start the scripted Codex screen on a machine so loaded that, sent the token head of the deck's line, it stops part-way through a redraw for 10 seconds, longer than the deck's ring goes on, and queue its first task. Once Codex draws its box again, with the head in it, the deck deletes the head and rings again: the task arrives and is acknowledged from a line that stood alone in the box, and one Enter was pressed.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_head_left_by_a_ring_that_gave_up_is_removed_and_the_task_arrives() {
+    let deck = Deck::with(&[("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "500")]);
+    let codex = deck.codex(
+        "codex-028-stalled",
+        MEASURED,
+        Some("codex"),
+        &[(".stall_on_head", "10")],
+    );
+    deck.latched(&codex, MEASURED);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    assert!(
+        common::wait_until(RING_WAIT, || deck
+            .lines(&codex.pane.agent, "doorbell attempt ended")
+            .iter()
+            .any(|l| l.contains("Unresolved"))),
+        "the first ring gives up: {:?}\n{}",
+        codex.typed(),
+        deck.log()
+    );
+    let left = codex.typed();
+    assert_eq!(left.len(), 8, "only the head was typed: {left:?}");
+    let line = delivered(&deck, &codex, &id);
+    assert_ne!(head(&line), left, "a second ring");
+    assert_eq!(
+        codex.typed(),
+        format!("{left}{}{}", "\u{7f}".repeat(8), typed_ring(&line)),
+        "the head, its deletes, and one whole line with its Enter"
+    );
+}
+
+/// Scenario: Start the scripted Codex screen so loaded that it draws what it is sent, and acts on an Enter, 2.5 seconds later, and queue its first task. The task still arrives and is acknowledged from one submitted line, and no second ring is typed.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_fresh_codex_that_submits_late_gets_its_first_task_once() {
+    let deck = Deck::new();
+    let codex = deck.codex(
+        "codex-028-late-enter",
+        MEASURED,
+        Some("codex"),
+        &[(".late", "2.5"), (".late_enter", "")],
+    );
+    deck.latched(&codex, MEASURED);
+    let id = enqueue(&deck.daemon, &codex.pane, BODY);
+    let line = delivered(&deck, &codex, &id);
+    assert!(
+        common::wait_until(WAIT, || !deck
+            .lines(&codex.pane.agent, "doorbell attempt ended")
+            .is_empty()),
+        "the ring ends\n{}",
+        deck.log()
+    );
+    let typed = codex.typed();
+    assert_eq!(typed, typed_ring(&line), "one line and one Enter");
+}
+
 /// Scenario: Start the scripted Codex screen behind the real wrapper drawing a pre-release header, `OpenAI Codex (v0.172.0-alpha.2)`, as a Codex alpha build does, and queue a task with no hook run by hand. The deck latches the whole pre-release version from the header, logs no `unknown_release` once it has, and types the token-led line and one Enter into the box after the settle window, the same as for a release; the prompt hook hands the task over (issue #2128).
 #[spec("inbox/codex/028")]
 #[test]
@@ -809,7 +1247,7 @@ fn codex_028_a_fresh_pre_release_codex_is_rung_before_its_first_prompt() {
     deck.latched(&codex, PRE_RELEASE);
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
     let inputs = codex.inputs();
     assert_eq!(inputs[0].1, head(&line), "{inputs:?}");
     assert!(
@@ -881,7 +1319,7 @@ fn codex_028_a_predecessors_idle_never_readies_its_replacement() {
 
     new.clear(".hidden");
     let line = delivered(&deck, &new, &id);
-    assert_eq!(new.typed(), format!("{line}\r"));
+    assert_eq!(new.typed(), typed_ring(&line));
     assert!(
         !new.typed().contains(&old_id),
         "the predecessor's task rang"
@@ -921,7 +1359,7 @@ fn codex_028_a_fresh_codex_behind_a_dialog_gets_no_byte_until_it_closes() {
 
         codex.clear(".dialog");
         let line = delivered(&deck, &codex, &id);
-        assert_eq!(codex.typed(), format!("{line}\r"), "{dialog}");
+        assert_eq!(codex.typed(), typed_ring(&line), "{dialog}");
     }
 }
 
@@ -972,7 +1410,7 @@ fn codex_028_launcher_output_is_no_readiness() {
     deck.latched(&codex, MEASURED);
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
 
     let base = deck.daemon.home.join("codex-028-launcher-only");
     let capture = base.with_extension("bytes");
@@ -1033,13 +1471,400 @@ fn codex_028_a_small_fresh_codex_without_a_width_witness_is_rung() {
     deck.latched(&codex, MEASURED);
     let id = enqueue(&deck.daemon, &codex.pane, BODY);
     let line = delivered(&deck, &codex, &id);
-    assert_eq!(codex.typed(), format!("{line}\r"));
+    assert_eq!(codex.typed(), typed_ring(&line));
     let inputs = codex.inputs();
     assert_eq!(inputs[0].1, head(&line), "{inputs:?}");
     assert!(
         inputs[0].0 >= deck.anchor(&codex) + MEASURED_SETTLE.as_nanos() as u64,
         "no byte before the settle window"
     );
+}
+
+/// How a pane's command starts Codex, issue #2995.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Launch {
+    /// `codex`: its hooks decide the card's status.
+    Plain,
+    /// `cd <dir> && codex`: the wrapper also reads the status from the
+    /// screen's output, the echo of the deck's own line included.
+    Cd,
+    /// `codex -C <dir>`: the same.
+    Dir,
+}
+
+impl Launch {
+    /// A fresh stand-in started this way, `before` written beside it first,
+    /// its header latched and a task queued for it.
+    fn start(self, deck: &Deck, name: &str, before: &[(&str, &str)]) -> (Codex, String) {
+        let codex = self.start_as(deck, name, before, None);
+        let id = enqueue(&deck.daemon, &codex.pane, BODY);
+        (codex, id)
+    }
+
+    /// [`Self::start`] as a dispatcher and with no task queued, for a message
+    /// the user sends it.
+    fn dispatcher(self, deck: &Deck, name: &str, before: &[(&str, &str)]) -> Codex {
+        self.start_as(deck, name, before, Some("dispatcher"))
+    }
+
+    fn start_as(
+        self,
+        deck: &Deck,
+        name: &str,
+        before: &[(&str, &str)],
+        kind: Option<&str>,
+    ) -> Codex {
+        let work = deck.daemon.home.join(format!("work-{name}"));
+        std::fs::create_dir(&work).unwrap();
+        let base = deck.daemon.home.join(name);
+        for (suffix, text) in before {
+            std::fs::write(format!("{}{suffix}", base.display()), text).unwrap();
+        }
+        let (launcher, flags) = match self {
+            Launch::Plain => (String::new(), String::new()),
+            Launch::Cd => (format!("cd '{}' && ", work.display()), String::new()),
+            Launch::Dir => (String::new(), format!("-C '{}' ", work.display())),
+        };
+        let codex = deck.codex_as(name, MEASURED, &launcher, &deck.daemon.home, &flags, kind);
+        deck.latched(&codex, MEASURED);
+        codex
+    }
+}
+
+/// The log line that ends `codex`'s first ring, once it is there.
+fn first_ring_ended(deck: &Deck, codex: &Codex) -> String {
+    let ended = || {
+        deck.lines(&codex.pane.agent, "doorbell attempt ended")
+            .into_iter()
+            .find(|l| l.contains("attempt=1"))
+    };
+    assert!(
+        common::wait_until(RING_WAIT, || ended().is_some()),
+        "the first ring ends: {:?}\n{}",
+        codex.typed(),
+        deck.log()
+    );
+    ended().unwrap()
+}
+
+/// `codex`'s first ring submitted the line for `id`: exactly the ring's bytes
+/// reached the pane, and it took one turn.
+fn rung_at_first_ring(deck: &Deck, codex: &Codex, id: &str, what: &str) {
+    let ended = first_ring_ended(deck, codex);
+    let moved = deck.lines(&codex.pane.agent, "admission moved");
+    assert!(
+        ended.contains("outcome=Submitted"),
+        "{what}: the deck's first ring was not submitted.\nended: {ended}\nadmission: {moved:#?}\ntyped: {:?}",
+        codex.typed()
+    );
+    let line = codex.rung(id).expect("the ring's line was submitted");
+    assert!(is_ring_line(&line, id), "{what}: {line}");
+    unchanged(&codex.pane, Duration::from_millis(1500));
+    assert_eq!(codex.typed(), typed_ring(&line), "{what}");
+    assert_eq!(turns(&codex.pane).len(), 1, "{what}");
+}
+
+/// Scenario: Start a fresh Codex stand-in with `cd <dir> && codex` and queue a task. The deck's first ring types its line and one Enter, the line is submitted once as one exact line, and the task is delivered (issue #2995).
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_codex_started_with_cd_is_rung_at_the_first_ring() {
+    let deck = Deck::new();
+    let (codex, id) = Launch::Cd.start(&deck, "codex-028-cd", &[]);
+    rung_at_first_ring(&deck, &codex, &id, "cd <dir> && codex");
+    state(&deck.daemon, &codex.pane, &id, "acknowledged");
+}
+
+/// Scenario: Start a fresh Codex stand-in with `codex -C <dir>` and queue a task. The deck's first ring types its line and one Enter, the line is submitted once as one exact line, and the task is delivered (issue #2995).
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_codex_started_with_dash_c_is_rung_at_the_first_ring() {
+    let deck = Deck::new();
+    let (codex, id) = Launch::Dir.start(&deck, "codex-028-dir", &[]);
+    rung_at_first_ring(&deck, &codex, &id, "codex -C <dir>");
+    state(&deck.daemon, &codex.pane, &id, "acknowledged");
+}
+
+/// Scenario: Start a fresh Codex stand-in whose session does not exist yet: it draws its empty box, keeps the deck's Enter and says so in its footer, and any edit drops that Enter. Its session comes 6 seconds after the Enter. The deck deletes nothing meanwhile, so Codex submits the line by itself, once, and the task arrives.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_an_enter_a_starting_codex_keeps_is_left_to_it() {
+    let deck = Deck::new();
+    let (codex, id) = Launch::Plain.start(&deck, "codex-028-starting", &[(".starting", "")]);
+    assert!(
+        common::wait_until(RING_WAIT, || screen(&deck.daemon, &codex.pane)
+            .contains("Waiting for startup")),
+        "set-up: Codex keeps the deck's Enter: {:?}",
+        codex.typed()
+    );
+    unchanged(&codex.pane, Duration::from_secs(6));
+    codex.clear(".starting");
+    rung_at_first_ring(&deck, &codex, &id, "an Enter kept while starting");
+    state(&deck.daemon, &codex.pane, &id, "acknowledged");
+}
+
+/// Scenario: Start a fresh Codex stand-in with `cd <dir> && codex` whose hooks are switched off, and have a turn start in it as the deck's token head lands: a `Working` row redraws above its composer, and no hook reports it. The composer still shows exactly the deck's line, so the deck presses Enter once and sends nothing else, no Esc and no delete, that could stop the turn.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_turn_only_output_shows_gets_the_line_and_one_enter() {
+    let deck = Deck::new();
+    let (codex, id) = Launch::Cd.start(
+        &deck,
+        "codex-028-turn",
+        &[(".turn_on_head", ""), (".nohook", "")],
+    );
+    rung_at_first_ring(&deck, &codex, &id, "a turn on the head");
+    assert!(
+        screen(&deck.daemon, &codex.pane).contains("esc to interrupt"),
+        "set-up: the turn runs"
+    );
+    assert!(!codex.hooked(), "set-up: no hook ran");
+}
+
+/// Scenario: Start fresh Codex stand-ins, one with plain `codex` and the others with `cd <dir> && codex`, and have each run one of Codex's hooks (a tool call or a permission request) after the deck's first byte and before its Enter: as the token head lands, or once the whole line has been read, when the head's own drawing has already been reported as activity. The deck sends no Enter, takes its line back, and the task stays queued. A stand-in started with `cd` that opens a dialog on the head gets no byte after the head.
+#[spec("inbox/codex/028")]
+#[test]
+fn codex_028_a_hook_or_a_dialog_after_the_first_byte_still_stops_the_ring() {
+    let deck = Deck::new();
+    let (dialog, dialog_id) =
+        Launch::Cd.start(&deck, "codex-028-stop-dialog", &[(".dialog_on_head", "")]);
+    let mut cases = vec![
+        (Launch::Plain, ".hook_on_head", "PreToolUse"),
+        (Launch::Plain, ".hook_on_rest", "PermissionRequest"),
+        (Launch::Cd, ".hook_on_head", "PreToolUse"),
+        (Launch::Cd, ".hook_on_head", "PermissionRequest"),
+        (Launch::Cd, ".hook_on_rest", "PreToolUse"),
+        (Launch::Cd, ".hook_on_rest", "PermissionRequest"),
+    ];
+    // The stand-in draws nothing while its hook runs. On a loaded machine that
+    // can outlast the deck's 1.5 s wait for its echo, which takes the line back
+    // too and says nothing about the hook: such a case runs again.
+    for round in 0..3 {
+        let started: Vec<_> = std::mem::take(&mut cases)
+            .into_iter()
+            .enumerate()
+            .map(|(n, case)| {
+                let name = format!("codex-028-stop-{round}-{n}");
+                let (codex, id) = case.0.start(&deck, &name, &[(case.1, case.2)]);
+                (case, codex, id)
+            })
+            .collect();
+        for (case, codex, id) in started {
+            let what = format!("{case:?}");
+            let ended = first_ring_ended(&deck, &codex);
+            assert!(ended.contains("outcome=Withdrawn"), "{what}: {ended}");
+            assert!(
+                !codex.typed().contains('\r'),
+                "{what}: no Enter: {:?}",
+                codex.typed()
+            );
+            state(&deck.daemon, &codex.pane, &id, "queued");
+            let moved = !deck.lines(&codex.pane.agent, "admission moved").is_empty();
+            if !moved || codex.hook_events() != [case.2] {
+                eprintln!("{what}: run again, the hook did not stop round {round}: {ended}");
+                cases.push(case);
+            }
+        }
+        if cases.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        cases.is_empty(),
+        "the hook never stopped the ring: {cases:?}\n{}",
+        deck.log()
+    );
+
+    let ended = first_ring_ended(&deck, &dialog);
+    assert!(ended.contains("DialogAfterTyping"), "{ended}");
+    unchanged(&dialog.pane, Duration::from_millis(1500));
+    assert_eq!(
+        dialog.typed().len(),
+        8,
+        "the head alone: {:?}",
+        dialog.typed()
+    );
+    assert!(dialog.dialog_bytes().is_empty());
+    state(&deck.daemon, &dialog.pane, &dialog_id, "queued");
+}
+
+/// Send `text` to the dispatcher `codex` as the user's own message, as the
+/// desktop's Brief tab does.
+fn send_message(deck: &Deck, codex: &Codex, text: &str, request: &str) {
+    let reply = attach(
+        &deck.daemon,
+        json!({"op":"typed-press","request_id":request,"press":{
+            "kind":"fleet_message","dispatcher_pane_id":codex.pane.id,
+            "expected_agent_id":codex.pane.agent,"text":text}}),
+    );
+    assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
+    assert_eq!(reply["typed_press"]["route"], "typed", "{reply}");
+}
+
+/// The lines `codex` submitted, in order.
+fn submitted(codex: &Codex) -> Vec<String> {
+    turns(&codex.pane)
+        .iter()
+        .map(|t| t["line"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// How `codex`'s first typed press ended, once it has.
+fn first_press_ended(deck: &Deck, codex: &Codex) -> String {
+    let ended = || {
+        deck.lines(&codex.pane.agent, "typed press ended")
+            .into_iter()
+            .next()
+    };
+    assert!(
+        common::wait_until(RING_WAIT, || ended().is_some()),
+        "the first press ends: {:?}\n{}",
+        codex.typed(),
+        deck.log()
+    );
+    let ended = ended().unwrap();
+    let outcome = ended.split("outcome=").nth(1).unwrap_or_default();
+    outcome.split(' ').next().unwrap_or_default().to_string()
+}
+
+/// Scenario: Start idle dispatcher Codex stand-ins with `codex`, `cd <dir> && codex` and `codex -C <dir>` and send each a message: one line, several lines with a blank one, a line longer than the row, and one Codex shows only as `[Pasted Content N chars]`. Each message is typed as one paste and one Enter and becomes one exact turn, whichever way its Codex was started.
+#[spec("fleet-view/typed/034")]
+#[test]
+fn typed_034_a_message_reaches_a_codex_however_it_was_started() {
+    let deck = Deck::new();
+    let texts = [
+        "Merge PR 1".to_string(),
+        "Merge PR 1\nthen report\n\n  1. what merged\n  2. what is left".to_string(),
+        "Look at src/agent_pty_doorbell.rs and the follow-up, then say what is left to do. "
+            .repeat(4)
+            .trim_end()
+            .to_string(),
+        "A long message about the queue. "
+            .repeat(40)
+            .trim_end()
+            .to_string(),
+    ];
+    assert!(texts[2].len() > 140 && texts[3].len() > 1000, "set-up");
+    let mut started = Vec::new();
+    for (l, launch) in [Launch::Plain, Launch::Cd, Launch::Dir]
+        .into_iter()
+        .enumerate()
+    {
+        for (t, text) in texts.iter().enumerate() {
+            let name = format!("codex-typed-{l}-{t}");
+            let codex = launch.dispatcher(&deck, &name, &[]);
+            send_message(&deck, &codex, text, &name);
+            started.push((launch, text, codex));
+        }
+    }
+    let read: Vec<_> = started
+        .iter()
+        .map(|(launch, _, codex)| {
+            let outcome = first_press_ended(&deck, codex);
+            unchanged(&codex.pane, Duration::from_millis(1500));
+            (*launch, outcome, codex.typed(), submitted(codex))
+        })
+        .collect();
+    let want: Vec<_> = started
+        .iter()
+        .map(|(launch, text, _)| {
+            (
+                *launch,
+                "Submitted".to_string(),
+                format!("\x1b[200~{text}\x1b[201~\r"),
+                vec![text.to_string()],
+            )
+        })
+        .collect();
+    assert_eq!(read, want, "\n{}", deck.log());
+}
+
+/// Scenario: Start idle dispatcher Codex stand-ins with `cd <dir> && codex`, send each a message, and have each run one of Codex's hooks (a tool call, a prompt or a permission request), open a dialog, or show something other than the message in its box once it has read the paste. The deck sends no Enter, so the message starts no turn and answers no dialog.
+#[spec("fleet-view/typed/034")]
+#[test]
+fn typed_034_a_hook_a_dialog_or_another_text_after_the_paste_stops_the_message() {
+    let deck = Deck::new();
+    // The stand-in acts on a text shaped as a ring's token head.
+    let long = "A long message about the queue. ".repeat(40);
+    let cases = [
+        (".hook_on_rest", "PreToolUse", "(abcdef) Merge PR 1"),
+        (".hook_on_rest", "UserPromptSubmit", "(abcdef) Merge PR 1"),
+        (".hook_on_rest", "PermissionRequest", "(abcdef) Merge PR 1"),
+        (".dialog_on_head", "", "(abcdef)"),
+        (".paste_adds", " and PR 2", "Merge PR 1"),
+        (".paste_adds", "\n\nand PR 2", "Merge PR 1"),
+        (".paste_adds", "!", long.trim_end()),
+    ];
+    let started: Vec<_> = cases
+        .into_iter()
+        .enumerate()
+        .map(|(n, case)| {
+            let name = format!("codex-typed-stop-{n}");
+            let codex = Launch::Cd.dispatcher(&deck, &name, &[(case.0, case.1)]);
+            send_message(&deck, &codex, case.2, &name);
+            (case, codex)
+        })
+        .collect();
+    for (case, codex) in started {
+        assert_eq!(
+            first_press_ended(&deck, &codex),
+            "LeftInInput",
+            "{case:?}\n{}",
+            deck.log()
+        );
+        unchanged(&codex.pane, Duration::from_millis(1500));
+        assert_eq!(
+            codex.typed(),
+            format!("\x1b[200~{}\x1b[201~", case.2),
+            "{case:?}: the paste alone, no Enter"
+        );
+        assert!(turns(&codex.pane).is_empty(), "{case:?}");
+        match case.0 {
+            ".dialog_on_head" => {
+                assert!(codex.file(".dialog").exists(), "set-up: the dialog opened");
+                assert!(codex.dialog_bytes().is_empty(), "nothing into the dialog");
+            }
+            ".hook_on_rest" => assert_eq!(codex.hook_events(), [case.1], "set-up: the hook ran"),
+            _ => assert!(!codex.file(".paste_adds").exists(), "set-up: added"),
+        }
+    }
+}
+
+/// Scenario: Type an unsent draft into a dispatcher Codex stand-in started with `cd <dir> && codex`, then send it a message: nothing is typed and the draft stays as it was. In a second one, send first and type `No, wait` and Enter as soon as the message's paste is in: the message and the person's own words arrive as two turns, never one.
+#[spec("fleet-view/typed/034")]
+#[test]
+fn typed_034_a_message_never_joins_the_persons_own_text() {
+    let deck = Deck::new();
+    let drafted = Launch::Cd.dispatcher(&deck, "codex-typed-draft", &[]);
+    let mut user = common::AttachInput::attach(&deck.daemon.attach_socket, &drafted.pane.agent);
+    user.write("my own draft");
+    assert!(common::wait_until(WAIT, || drafted.typed() == "my own draft"));
+    send_message(&deck, &drafted, "Merge PR 1", "typed-draft");
+
+    let codex = Launch::Cd.dispatcher(&deck, "codex-typed-keys", &[]);
+    let mut user = common::AttachInput::attach(&deck.daemon.attach_socket, &codex.pane.agent);
+    send_message(&deck, &codex, "Merge PR 1", "typed-keys");
+    let paste = "\x1b[200~Merge PR 1\x1b[201~";
+    assert!(
+        common::wait_until(RING_WAIT, || codex.typed().contains(paste)),
+        "{}",
+        deck.log()
+    );
+    user.write("No, wait\r");
+    assert!(
+        common::wait_until(WAIT, || turns(&codex.pane).len() == 2),
+        "{:?}\n{}",
+        codex.typed(),
+        deck.log()
+    );
+    assert_eq!(submitted(&codex), ["Merge PR 1", "No, wait"]);
+
+    assert!(
+        !drafted.typed().contains("Merge PR 1") && !drafted.typed().contains('\r'),
+        "{:?}",
+        drafted.typed()
+    );
+    assert!(screen(&deck.daemon, &drafted.pane).contains("my own draft"));
+    assert!(turns(&drafted.pane).is_empty());
 }
 
 /// The daemon's environment for Q35-27's tests: the composer probe's lines

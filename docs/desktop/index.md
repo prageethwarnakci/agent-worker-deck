@@ -4,6 +4,8 @@ The desktop app of DOT Deck (`dot-agent-deck`) is a graphical client of the same
 
 The daemon owns every agent, whichever client started it: an agent started in the desktop app appears in the TUI, and the reverse. Quitting the app leaves your agents running, as detaching the TUI does.
 
+Starting the app while it is already running brings its window to the front instead of opening a second one. To start it with different environment variables, quit it first.
+
 The desktop app runs on macOS on Apple Silicon and Linux amd64 only. No release of this repository carries it ([Installation → Desktop app](../installation.md#desktop-app)).
 
 ## Before you start: a daemon
@@ -26,12 +28,12 @@ The rail on the left has **Dashboard** and **Settings**.
 | See every agent on one or more daemons | **Dashboard** | [Dashboard](dashboard.md) |
 | Open an agent's live terminal | Click its row | [Dashboard → The agent pane](dashboard.md#the-agent-pane) |
 | Start an agent, an orchestration, a dispatcher or a schedule-authoring agent | **New agent**, or `Ctrl+N` / `⌘N` | [New Agent](new-agent.md) |
-| Read an agent's pull request inside the app | Its pull request badge | [Dashboard → Pull requests](dashboard.md#pull-requests) |
+| Open an agent's pull request in your browser | Its pull request badge | [Dashboard → Pull requests](dashboard.md#pull-requests) |
 | Have an agent write `.dot-agent-deck.toml` | **Generate config** in its pane | [Dashboard → Generate a config with an agent](dashboard.md#generate-a-config-with-an-agent) |
 | Stop an agent or an orchestration | **Close** on a row or group | [Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations) |
 | Watch, start or upgrade a daemon, here or over ssh | **Settings → Daemons**, the daemon's Dashboard section | [Daemons](daemons.md) |
 | Upgrade the app (and the CLI when it is behind) | The rail's upgrade button, or **Upgrade…** on the Dashboard's banner | [Upgrade the app](#upgrade-the-app) |
-| Change appearance, zoom or the GitHub sign-in | **Settings** | [Settings](settings.md) |
+| Change appearance, zoom or notifications | **Settings** | [Settings](settings.md) |
 
 ## What the TUI has and the desktop app does not
 
@@ -40,7 +42,7 @@ The rail on the left has **Dashboard** and **Settings**.
 - Saving and restoring the workspace, and the quit dialog's **Detach** / **Stop**.
 - Installing the deck on a remote machine (`dot-agent-deck remote add`); the app can then [start](daemons.md#start-a-daemon-from-the-app) and [upgrade](daemons.md#upgrade-a-remote-daemon) its daemon.
 
-Desktop-only: one Dashboard over several [daemons](daemons.md), [agent cards](agent-cards.md) with batches and the **Card actions** editor, and, with the `experimental` flag, [Fleet View](../fleet-view.md).
+Desktop-only: one Dashboard over several [daemons](daemons.md), and [Brief](../brief.md), the page an agent composes for you about its work, beside its terminal.
 
 ## Upgrade the app
 
@@ -89,7 +91,7 @@ The reminder is shared with the TUI on the same machine: launches of either coun
 
 ## Features behind the `experimental` flag
 
-The Dashboard's [Fleet view](../fleet-view.md) is hidden unless the `experimental` flag is on.
+In this release the desktop app has no feature behind the `experimental` flag. [Brief](../brief.md) needs no flag.
 
 **How the desktop app reads the flag**: once, at start, from its environment. Set `DOT_AGENT_DECK_EXPERIMENTAL=1`, or set `DOT_AGENT_DECK_FEATURES_CONFIG` to the path of a `.dot-agent-deck.toml` whose `[features]` table sets `experimental = true`; `DOT_AGENT_DECK_EXPERIMENTAL` wins when both are set. The app does not look for `.dot-agent-deck.toml` in any directory. An app launched from the Dock, Finder or a Linux desktop menu does not inherit your shell profile's variables; on Linux, start it from a terminal: `DOT_AGENT_DECK_EXPERIMENTAL=1 dot-agent-deck-desktop`.
 

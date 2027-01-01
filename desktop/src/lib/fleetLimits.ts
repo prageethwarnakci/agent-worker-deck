@@ -13,8 +13,6 @@ export const FLEET_LIMITS = {
   dispatchers: 64,
   /** Deliveries kept per dispatcher, the latest. */
   deliveries: 100,
-  /** Agents with no dispatcher one listing names. */
-  unownedAgents: 1000,
   /** Messages one view holds (`MAX_MESSAGES`). */
   messages: 64,
   /** Components one view holds (`MAX_COMPONENTS`). */
@@ -117,7 +115,7 @@ export function fleetRefusedChar(text: string): string | undefined {
 }
 
 /**
- * The dispatcher's prose (a Text, a Timeline entry) as Fleet draws it: every
+ * The dispatcher's prose (a Text, a Timeline entry) as the Brief tab draws it: every
  * character the policy refuses dropped, everything else kept — tabs and line
  * breaks (drawn with `white-space: pre-wrap`; round 4 of the 2026-11-28
  * review, finding 6: a tab is not deleted from `git\tstatus`), and the joiners
@@ -137,6 +135,21 @@ function codePoint(char: string): string {
 export const FLEET_TOO_LONG = `This is longer than ${FLEET_LIMITS.sentText} characters, so it cannot be sent. Shorten it.`;
 
 /**
+ * Why a text with one half of a surrogate pair cannot be sent: UTF-8 has no
+ * such character, so it could only arrive as another one than the user saw.
+ */
+export const FLEET_HALF_CHARACTER = "This has half of a character, such as part of an emoji, so it cannot be sent as it is. Remove it.";
+
+/** Whether `cp`, read from a string by code point, is half of a surrogate pair without the other. */
+const isHalf = (cp: number): boolean => cp >= 0xd800 && cp <= 0xdfff;
+
+/** Whether `text` has half of a character ({@link FLEET_HALF_CHARACTER}). */
+export function fleetHalfCharacter(text: string): boolean {
+  for (const char of text) if (isHalf(char.codePointAt(0) ?? 0)) return true;
+  return false;
+}
+
+/**
  * Why a PromptButton whose text would start with `/`, `!` or `#` (after any
  * leading spaces) cannot be sent, or `undefined` when it can (issue #2620,
  * decision 4; PR #2639 review). A view cannot start a button's own text so,
@@ -150,16 +163,16 @@ export const FLEET_TOO_LONG = `This is longer than ${FLEET_LIMITS.sentText} char
 export function fleetLeadingCommandProblem(text: string): string | undefined {
   const leader = text.trimStart().charAt(0);
   if (leader !== "/" && leader !== "!" && leader !== "#") return undefined;
-  return `This would start with ${leader}, which the dispatcher's input box runs as a command instead of a message, so it cannot be sent. Start it with a word.`;
+  return `This would start with ${leader}, which the agent's input box runs as a command instead of a message, so it cannot be sent. Start it with a word.`;
 }
 
 /**
  * Why text typed into a Fleet TextField cannot be sent, or `undefined` when
  * it can (review of 2026-11-28, blocker 1): it is longer than a control may
- * send, it has a line break in a one-line field, or it has a character that
- * shows nothing or reorders the text around it — which would make the button
- * read differently from what it sends. Nothing is stripped: the user sees why
- * and edits the text.
+ * send, it has a line break in a one-line field, it has half of a character,
+ * or it has a character that shows nothing or reorders the text around it —
+ * which would make the button read differently from what it sends. Nothing is
+ * stripped: the user sees why and edits the text.
  */
 export function fleetTypedProblem(value: string, multiline: boolean): string | undefined {
   /* The length first, reading no further than the bound: a multi-megabyte value is never split into characters. */
@@ -169,6 +182,7 @@ export function fleetTypedProblem(value: string, multiline: boolean): string | u
   const cps = chars.map((char) => char.codePointAt(0) ?? 0);
   for (let at = 0; at < chars.length; at++) {
     const char = chars[at];
+    if (isHalf(cps[at])) return FLEET_HALF_CHARACTER;
     if (char === "\n") {
       if (!multiline) return "This field takes one line, so a line break cannot be sent. Remove it.";
     } else if (fleetRefusedAt(cps, at)) {

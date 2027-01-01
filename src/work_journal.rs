@@ -594,6 +594,11 @@ pub enum ShimOutcome {
     /// daemon's own automatic restore asked, and the arguments the agent is
     /// really started with give it a task or run it without a person.
     CommandPrompt,
+    /// PRD #2828: the agent's program was not started at all: it is not on
+    /// `PATH`, or the system would not run it. Its conversation is as it was.
+    /// An older build reads this as [`Self::Unknown`], and so offers Start
+    /// over as it did before.
+    ProgramNotStarted,
     /// Refused, with a reason the deck could not read.
     Refused,
     /// An outcome of a newer daemon's.
@@ -755,6 +760,15 @@ pub enum Event {
         /// written before it existed.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto: bool,
+        /// Issue #3025: `to` was started over with its unit's saved task held
+        /// for a person to send, not sent. Written again, on the same `from`
+        /// and `to`, without it when the task is sent while a teammate is
+        /// still interrupted: the last line about `from` is what counts.
+        /// Additive under `v:1`; absent from every line written before it
+        /// existed, where an automatic start over of a dispatch's own agent
+        /// means the same.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        task_held: bool,
     },
     /// PRD #1790 stage 3: a resume of `attempt` was tried and did not take,
     /// so the agent it started was stopped before anything was sent to it.
@@ -844,6 +858,42 @@ impl Line {
     fn order_key(&self) -> (u64, &str, u64) {
         (self.ts_ms, self.run.as_str(), self.seq)
     }
+}
+
+/// What became of a session line handed over
+/// ([`WorkJournal::hand_over_session`]).
+#[derive(Debug)]
+pub(crate) enum Handoff {
+    /// Nothing is left to hand over, or there is no writer to take it.
+    Settled,
+    /// The writer has it, after everything queued before, and answers here
+    /// once it is written or refused.
+    Queued(mpsc::Receiver<Result<u64, RecordError>>),
+    /// The queue has no room now.
+    Full,
+    /// e2e only: the journal admits no session line.
+    Withheld,
+}
+
+/// See [`sessions_withheld_for_test`].
+#[cfg_attr(not(feature = "e2e"), allow(dead_code))]
+enum WithheldForTest {
+    Quota,
+    Full,
+}
+
+/// In an e2e build only: `DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS=1` admits no
+/// session event, as a full session quota would, so lane 1 can hold a
+/// restored agent's own report back (audit B1). `full` also leaves no room for
+/// the conversation a restore confirmed ([`Handoff::Full`]).
+fn sessions_withheld_for_test() -> Option<WithheldForTest> {
+    #[cfg(feature = "e2e")]
+    match std::env::var("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS").as_deref() {
+        Ok("1") => return Some(WithheldForTest::Quota),
+        Ok("full") => return Some(WithheldForTest::Full),
+        _ => {}
+    }
+    None
 }
 
 /// PRD #1790: the session `attempt` is in, as its latest `attempt_session`
@@ -1728,7 +1778,7 @@ pub fn run_is_live_in(state_dir: &Path, run: &str) -> bool {
         Err(_) => return true,
     };
     match dir.open_regular(lock_name(run)) {
-        Ok(file) => !matches!(crate::platform::lock::try_lock_file(&file), Ok(true)),
+        Ok(file) => crate::platform::lock::is_locked_exclusively(file).unwrap_or(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(_) => true,
     }
@@ -2612,7 +2662,7 @@ impl WorkJournal {
             return true;
         }
         match store.dir.open_regular(lock_name(run)) {
-            Ok(file) => !matches!(crate::platform::lock::try_lock_file(&file), Ok(true)),
+            Ok(file) => crate::platform::lock::is_locked_exclusively(file).unwrap_or(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(_) => true,
         }
@@ -2678,6 +2728,46 @@ impl WorkJournal {
         }
     }
 
+    /// An `attempt_session` that must not be lost, outside the session quota:
+    /// the conversation a restore confirmed, and the one an attempt held when
+    /// it ended. Never blocks; [`Handoff::Full`] leaves it with the caller, who
+    /// asks again or drops it ([`Self::note_dropped`]), so it counts none.
+    pub(crate) fn hand_over_session(&self, event: Event) -> Handoff {
+        let Some(store) = &self.shared.store else {
+            return Handoff::Settled;
+        };
+        match sessions_withheld_for_test() {
+            Some(WithheldForTest::Quota) => {
+                store.note_drop();
+                return Handoff::Withheld;
+            }
+            Some(WithheldForTest::Full) => return Handoff::Full,
+            None => {}
+        }
+        let Some(tx) = store.tx() else {
+            return Handoff::Settled;
+        };
+        let (reply, written) = mpsc::channel();
+        match tx.try_send(Cmd::Record {
+            event,
+            ts_ms: now_ms(),
+            reply: Some(reply),
+            quota: false,
+        }) {
+            Ok(()) => Handoff::Queued(written),
+            Err(TrySendError::Disconnected(_)) => Handoff::Settled,
+            Err(TrySendError::Full(_)) => Handoff::Full,
+        }
+    }
+
+    /// Count a session line dropped after [`Self::hand_over_session`] had no
+    /// room for it.
+    pub(crate) fn note_dropped(&self) {
+        if let Some(store) = &self.shared.store {
+            store.note_drop();
+        }
+    }
+
     /// PRD #1790: [`Self::record`] for an `attempt_session` event, under the
     /// session quota: at most a [`SESSION_QUEUE_SHARE`]th of the queue holds
     /// such events at once, so session churn leaves the rest to lifecycle
@@ -2688,11 +2778,7 @@ impl WorkJournal {
         let Some(store) = &self.shared.store else {
             return false;
         };
-        // In an e2e build only: `DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS=1`
-        // admits no session event, as a full session quota would, so lane 1
-        // can hold a restored agent's own report back (audit B1).
-        #[cfg(feature = "e2e")]
-        if std::env::var("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS").as_deref() == Ok("1") {
+        if sessions_withheld_for_test().is_some() {
             store.note_drop();
             return false;
         }
@@ -2873,7 +2959,7 @@ impl WorkJournal {
     }
 
     /// The runs whose lock is held: this one, and every other run named by a
-    /// listed file or lock whose `run-<run>.lock` exists and cannot be taken.
+    /// listed file or lock whose `run-<run>.lock` exists and is held.
     /// Each run's lock is probed by name, whether or not the listing reached
     /// it, so a listing that stopped at its cap between a live run's segment
     /// and its lock never makes that run look dead. A lock that cannot be
@@ -2892,7 +2978,7 @@ impl WorkJournal {
                 continue;
             }
             let held = match dir.open_regular(lock_name(run)) {
-                Ok(file) => !matches!(crate::platform::lock::try_lock_file(&file), Ok(true)),
+                Ok(file) => crate::platform::lock::is_locked_exclusively(file).unwrap_or(true),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => false,
                 Err(_) => true,
             };
@@ -3653,6 +3739,8 @@ struct WorkFacts {
     closed: bool,
     /// Its `opened` names it a delegation, which never gets a new attempt.
     delegation: bool,
+    /// A dispatched unit's work.
+    dispatch: bool,
     /// PRD #1790 round-4 F1: the successors its restore safety evidence
     /// names ([`Index::guards`]).
     guards: Vec<u32>,
@@ -3676,6 +3764,9 @@ struct Index<'a> {
     attempt_ids: Vec<AttemptId>,
     /// Attempt -> the work whose `attempt_started` line started it.
     starter: Vec<Option<u32>>,
+    /// For each attempt, the work of the one it was brought back from (issue
+    /// #3025): a dispatched unit's saved task is found through it.
+    origin: Vec<Option<u32>>,
     entries: usize,
     limit: usize,
     /// Over `limit`: the index is incomplete and drives no retention.
@@ -3692,6 +3783,7 @@ impl<'a> Index<'a> {
             ender: Vec::new(),
             attempt_ids: Vec::new(),
             starter: Vec::new(),
+            origin: Vec::new(),
             entries: 0,
             limit,
             full: false,
@@ -3725,6 +3817,7 @@ impl<'a> Index<'a> {
             files: Vec::new(),
             closed: false,
             delegation: false,
+            dispatch: false,
             live_attempt: false,
             guards: Vec::new(),
         });
@@ -3743,6 +3836,7 @@ impl<'a> Index<'a> {
         self.ender.push(None);
         self.attempt_ids.push(id.clone());
         self.starter.push(None);
+        self.origin.push(None);
         self.attempts.insert(id.clone(), a);
         Some(a)
     }
@@ -3766,11 +3860,17 @@ impl<'a> Index<'a> {
                 }
             }
         }
+        if let Event::AttemptRestored { to, .. } = &line.event
+            && let Some(a) = self.attempt(to)
+        {
+            self.origin[a as usize].get_or_insert(w);
+        }
         match &line.event {
             Event::Opened { parent, launch, .. } => {
                 if *launch == Launch::Delegation {
                     self.works[w as usize].delegation = true;
                 }
+                self.works[w as usize].dispatch |= *launch == Launch::Dispatch;
                 if let Some(parent) = parent
                     && self.works[w as usize].parent.is_none()
                     && let Some(p) = self.work(parent)
@@ -3906,7 +4006,8 @@ impl<'a> Index<'a> {
     /// unfinished for good), and the work that started each successor its
     /// restore safety evidence names (PRD #1790 round-4 F1), so that
     /// successor's launch record, which the evidence is checked against, is
-    /// kept with it.
+    /// kept with it. Issue #3025: and the work each agent it started was
+    /// brought back from, when it leads back to a dispatch.
     fn needs(&self, w: u32) -> impl Iterator<Item = u32> + '_ {
         let facts = &self.works[w as usize];
         facts
@@ -3915,10 +4016,42 @@ impl<'a> Index<'a> {
             .chain(facts.started.iter().filter_map(|a| self.ender[*a as usize]))
             .chain(
                 facts
+                    .started
+                    .iter()
+                    .filter_map(|a| self.origin[*a as usize])
+                    .filter(|from| self.of_dispatch(*from)),
+            )
+            .chain(
+                facts
                     .guards
                     .iter()
                     .filter_map(|a| self.starter[*a as usize]),
             )
+    }
+
+    /// Issue #3025: whether `w` is a dispatch's work, or leads back to one
+    /// through its parent and the works its agents were brought back from.
+    fn of_dispatch(&self, w: u32) -> bool {
+        let mut seen = HashSet::from([w]);
+        let mut stack = vec![w];
+        while let Some(w) = stack.pop() {
+            let facts = &self.works[w as usize];
+            if facts.dispatch {
+                return true;
+            }
+            let origins = facts
+                .started
+                .iter()
+                .filter_map(|a| self.origin[*a as usize]);
+            stack.extend(
+                facts
+                    .parent
+                    .into_iter()
+                    .chain(origins)
+                    .filter(|n| seen.insert(*n)),
+            );
+        }
+        false
     }
 
     /// Clear `drop` for everything a kept work needs, transitively.

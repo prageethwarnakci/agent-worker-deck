@@ -56,7 +56,7 @@
       # not bump it by hand — the workflow derives the pin and the tag from one
       # input, so an out-of-band edit can only disagree with one of them.
       # release.yml still refuses to release when the pin disagrees with the tag.
-      version = "0.52.5";
+      version = "0.52.6";
 
       # `<version>-g<short-sha>`, the same shape build.rs composes out of git
       # metadata (build_version_resolve.rs:180-196).
@@ -112,6 +112,10 @@
       #     workspace member .../desktop/src-tauri`, before the crate had ever
       #     been compiled — a workspace member is a resolution-time dependency
       #     whether or not it is a build-time one.
+      #   * `desktop/agent-page/` (PRD #3038), a workspace member too, for that
+      #     same reason.
+      #   * `desktop/package.json` (PRD #3038), which `src/page_libraries.rs`
+      #     `include_str!`s for the versions of the libraries pages may load.
       #   * `docs/` (PRD #1419), because `build.rs` embeds the published user
       #     docs for the `docs` subcommand: it parses `docs/published.toml` and
       #     `include_str!`s every page it lists, and fails the build when one is
@@ -122,7 +126,7 @@
       #     without it.
       #   * `startup-notice.md` (PRD #2974), which the library `include_str!`s.
       #   * `vendor/`, because Cargo.toml's `[patch.crates-io]` replaces
-      #     crossterm with the patched copy in `vendor/crossterm`, which the
+      #     crossterm and portable-pty with the patched copies there, which the
       #     binary compiles.
       #
       #   * `tests/common/` (issue #2083), the test-harness crate, for the same
@@ -149,6 +153,8 @@
           ./examples
           ./xtask
           ./tests/common
+          ./desktop/agent-page
+          ./desktop/package.json
           ./desktop/src-tauri
           ./vendor
           (lib.fileset.difference
@@ -159,10 +165,10 @@
         ];
       };
 
-      # The patched crossterm alone, for the dependency-only build below.
-      vendoredCrossterm = lib.fileset.toSource {
-        root = ./vendor/crossterm;
-        fileset = ./vendor/crossterm;
+      # The patched crates alone, for the dependency-only build below.
+      vendoredCrates = lib.fileset.toSource {
+        root = ./vendor;
+        fileset = ./vendor;
       };
 
       # Built once here and reused by packages, checks and the overlay, so the
@@ -227,20 +233,20 @@
           # keyed on Cargo.lock and Cargo.toml, so it survives every change to
           # our own code and gets rebuilt only when the dependency set moves.
           #
-          # Except `vendor/crossterm`: crane stubs every path crate, and that
-          # one is a dependency (Cargo.toml's `[patch.crates-io]`), so the stub
-          # left ratatui-crossterm compiling against an empty crossterm. The
-          # dummy source gets the real crate back, and this derivation is
-          # also rebuilt when that copy changes. It is copied from a source of
-          # its own, not from `src`, which would rebuild this derivation on
+          # Except `vendor/`: crane stubs every path crate, and those are
+          # dependencies (Cargo.toml's `[patch.crates-io]`), so the stub left
+          # ratatui-crossterm compiling against an empty crossterm. The dummy
+          # source gets the real crates back, and this derivation is also
+          # rebuilt when a copy changes. They are copied from a source of their
+          # own, not from `src`, which would rebuild this derivation on
           # every change to our code; and it goes in through `extraDummyScript`
           # rather than a `dummySrc` of our own, which makes crane read the
           # manifests out of a built derivation and fails `nix flake check
           # --all-systems` for the systems this runner cannot build.
           cargoArtifacts = craneLib.buildDepsOnly (commonArgs // {
             extraDummyScript = ''
-              rm -rf $out/vendor/crossterm
-              cp -r --no-preserve=mode ${vendoredCrossterm} $out/vendor/crossterm
+              rm -rf $out/vendor
+              cp -r --no-preserve=mode ${vendoredCrates} $out/vendor
             '';
           });
         in

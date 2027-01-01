@@ -1,4 +1,5 @@
-import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EndedRole, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, WorkflowStage } from "../types";
+import type { AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EndedRole, EvidenceItem, FleetDispatcher, HostLevel, HostMetricsReport, NewAgentOption, WorkflowStage } from "../types";
+import briefParts from "./fleet-view.dispatcher.json";
 import type { PendingQuestionDto } from "../lib/pendingQuestion";
 import type { ProjectTrustRole, TrustChange } from "../lib/projectTrust";
 import type { SelfCopy, SelfUpgradeApi, SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
@@ -125,7 +126,6 @@ const FIXTURE_AGENT_TYPES: Record<string, AgentTypeId> = {
   opencode: "open_code",
   codex: "codex",
   pi: "pi",
-  devin: "devin",
   agy: "antigravity",
 };
 
@@ -588,7 +588,6 @@ export function fixtureAgentRegistry(): NewAgentOption[] {
     { id: "opencode", displayName: "OpenCode", defaultCommand: "opencode" },
     { id: "pi", displayName: "Pi", defaultCommand: "pi" },
     { id: "codex", displayName: "Codex", defaultCommand: "codex" },
-    { id: "devin", displayName: "Devin", defaultCommand: "devin" },
     { id: "agy", displayName: "Antigravity", defaultCommand: "agy" },
   ];
 }
@@ -717,23 +716,14 @@ const DOCS_IMPL_TRANSCRIPT = [
   "Next: wire it into CheckoutView and cover the failed-payment path.",
   "",
 ].join("\r\n");
-/*
- * PR #2491 review J7 — Contract review's terminal in the `cards=tree` scenes,
- * whose Card tab screenshots show it: the reviewer comparing the payment
- * API's responses and running the checkout tests, as its card reports, so the
- * pane beside the panel reads as an agent at work rather than one that failed
- * to load. Deterministic: no clock, no paths outside the scene's project.
- */
-const DOCS_REVIEW_TRANSCRIPT = [
-  "\u001b[1m›\u001b[0m Check the payment API for breaking changes.",
-  "\u001b[36m•\u001b[0m Compared v2 and v3 responses",
-  "    \u001b[33m~ payment.status\u001b[0m  new value \"retrying\"",
-  "    \u001b[32m= payment.amount\u001b[0m  unchanged",
-  "\u001b[36m•\u001b[0m Ran cargo test checkout_retry",
-  "    \u001b[32mok\u001b[0m  14 passed; 1 ignored",
+/** What the Brief scene's agent shows in its terminal, so that going to Brief and back can be seen to keep it. */
+const BRIEF_AGENT_TRANSCRIPT = [
+  "\u001b[1m›\u001b[0m Map the checkout flow and propose a retry design.",
   "",
-  "One breaking change: the new status.",
-  "Asked on the card: ship it behind a flag?",
+  "\u001b[36m•\u001b[0m Read src/components/CheckoutView.tsx",
+  "\u001b[36m•\u001b[0m Read src/api/payments.ts",
+  "",
+  "The retry design is ready for your decision.",
   "",
 ].join("\r\n");
 const docsAgents: AgentSession[] = [
@@ -780,18 +770,34 @@ function sceneParam(name: string, value: string): boolean {
 }
 
 /**
+ * Issue #3029 — two of the `docs` agents just after the deck brought them
+ * back (`interrupted=auto-waiting`): Plan / architecture in its conversation,
+ * and Contract review, a Claude Code here, asking whether to trust its folder.
+ */
+function restoreWaitingDocsAgents(): AgentSession[] {
+  return autoRestoredDocsAgents()
+    .filter((agent) => agent.displayName === "Plan / architecture" || agent.displayName === "Contract review")
+    .map((agent) => agent.displayName !== "Contract review" ? agent : {
+      ...agent,
+      cli: "claude",
+      ...fixtureAgentIdentity("claude"),
+      status: "needs_input",
+    });
+}
+
+/**
  * PRD #1790 — the `docs` agents just after the deck brought them back on its
  * own (`interrupted=auto-docs`), each idle and up a minute: the Claude Code
- * and Codex agents in their conversations, and the unit started over, a Devin
- * because the deck cannot resume one.
+ * and Codex agents in their conversations, and the unit started over, a Pi
+ * standing in for an agent the deck cannot resume.
  */
 function autoRestoredDocsAgents(): AgentSession[] {
   return docsAgents.map((agent) => {
-    const cli = agent.displayName === "User-path verification" ? "devin" : agent.cli;
+    const cli = agent.displayName === "User-path verification" ? "pi" : agent.cli;
     return {
       ...agent,
       cli,
-      ...(cli === "devin" ? { role: "Devin" } : {}),
+      ...(cli === "pi" ? { role: "Pi" } : {}),
       ...fixtureAgentIdentity(cli),
       status: "idle",
       activeTool: undefined,
@@ -876,9 +882,14 @@ function onDemandEndedRoles(): EndedRole[] {
  * PRD #1790 PR C — two of the `docs` agents as the `launcher-warning` scene
  * runs them (`launcher=bypassed`): Plan / architecture started by its name,
  * and Contract review started by its full path, which its daemon saw, so a
- * restart would not bring it back. The TUI image runs the same two.
+ * restart would not bring it back. The TUI image runs the same two. With
+ * `launcher=missing` (PRD #2828) Contract review was started by its name while
+ * the deck's launcher was gone, the TUI's `launcher-missing`.
  */
-function launcherBypassedDocsAgents(): AgentSession[] {
+function launcherWarningDocsAgents(): AgentSession[] {
+  const reason = sceneParam("launcher", "missing")
+    ? "the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again."
+    : "it was started outside the deck's launcher.";
   return docsAgents
     .filter((agent) => agent.displayName === "Plan / architecture" || agent.displayName === "Contract review")
     .map((agent) => ({
@@ -888,53 +899,43 @@ function launcherBypassedDocsAgents(): AgentSession[] {
       status: "idle" as const,
       activeTool: undefined,
       activeToolDetail: undefined,
-      ...(agent.displayName === "Contract review" ? { restoreWarning: "it was started outside the deck's launcher." } : {}),
+      ...(agent.displayName === "Contract review" ? { restoreWarning: reason } : {}),
     }));
 }
 
-/** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */
-export function fleetViewScene(): boolean {
-  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fleet-view") === "1";
+/** PRD #3014 — which sample page the `docs` scene's Brief holds, by `brief=` in the URL: `1` the one made of the deck's own parts, `page` one the agent designed itself, `empty` none yet. */
+export function briefScene(): "parts" | "page" | "empty" | undefined {
+  const asked = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("brief");
+  return asked === "1" ? "parts" : asked === "page" || asked === "empty" ? asked : undefined;
 }
 
-/** PRD #2557 — the Fleet scene's dispatcher pane, and the pane of the agent that belongs to no dispatcher. */
-const FIXTURE_FLEET_DISPATCHER_PANE = "docs-pane-1";
-const FIXTURE_FLEET_UNOWNED_PANE = "docs-pane-4";
+/** PRD #3014 — the id of the Brief scene's agent with a sample page: "Plan / architecture". */
+export const FIXTURE_BRIEF_AGENT = "1";
 
-/**
- * PRD #2557 — the `docs` agents as the Fleet scene's deck runs them: the
- * first is a dispatcher, the next two its units, and the last an agent the
- * user started on their own. Each carries its pane, which is how the deck's
- * fleet listing names the agents that belong to no dispatcher.
- */
-function fleetViewAgents(): AgentSession[] {
-  return docsAgents.map((agent) => ({
-    ...agent,
-    paneId: `docs-pane-${agent.id}`,
-    ...(agent.id === "1" ? { displayName: "dispatcher", authoringKind: "dispatcher" as const } : {}),
-  }));
-}
+/** A page an agent designed itself, with a button that sends an instruction and one that opens a web page. */
+const FIXTURE_BRIEF_PAGE = `<!doctype html><html><head><style>h1 { color: rebeccapurple; }</style></head><body><h1>Release train</h1><button id="hold" data-fleet-prompt="Hold the release — keep café, $HOME and &#96;main&#96;.&#10;Ask me before merging.">Hold release</button><button id="notes" data-fleet-open="https://example.com/release-notes">Read release notes</button></body></html>`;
 
-/**
- * PRD #2557 — the Fleet scene's listing: the dispatcher with the round-three
- * view a real dispatcher composed (`fleet-view.dispatcher.json`), revision 3,
- * and the agent that belongs to no dispatcher.
- */
-export function fixtureFleetViews(messages: unknown[]): FleetViews {
+/** PRD #3014 — one agent's Brief in that scene: the sample page for {@link FIXTURE_BRIEF_AGENT}, and none for any other. */
+export function fixtureBrief(agent: AgentSession, sample: "parts" | "page" | "empty"): FleetDispatcher {
+  const messages: unknown[] = sample === "page"
+    ? [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [{ id: "root", component: "Column", children: ["page"] }, { id: "page", component: "HtmlPage", html: FIXTURE_BRIEF_PAGE }] } },
+    ]
+    : structuredClone(briefParts) as unknown[];
   return {
-    deckId: FIXTURE_DAEMON_ID,
-    dispatchers: [{
-      dispatcherPaneId: FIXTURE_FLEET_DISPATCHER_PANE,
-      agentId: "1",
-      name: "dispatcher",
-      status: "idle",
-      view: { revision: 3, viewId: "fixture-dispatcher-3-0123456789abcdef", composedAt: "2026-11-27T20:40:00Z", messages },
-      checkedRefs: {},
-      askedAt: null,
-      notAnswering: false,
-      deliveries: [],
-    }],
-    unownedAgents: [FIXTURE_FLEET_UNOWNED_PANE],
+    dispatcherPaneId: agent.paneId!,
+    agentId: agent.id,
+    name: agent.displayName,
+    status: "idle",
+    typedPresses: true,
+    view: agent.id === FIXTURE_BRIEF_AGENT && sample !== "empty"
+      ? { revision: 3, viewId: "fixture-dispatcher-3-0123456789abcdef", composedAt: "2026-11-27T20:40:00Z", messages, ...(sample === "page" ? { catalogVersion: 3 } : {}) }
+      : null,
+    checkedRefs: {},
+    askedAt: null,
+    notAnswering: false,
+    deliveries: [],
   };
 }
 
@@ -978,6 +979,33 @@ const docsAttentionAgents: AgentSession[] = [
       component: "pi_extension",
       attention: [{ messageId: "m-k3xzq2ab-0000000000000001", revision: 1, kind: "not_started", fromLabel: "dot-agent-deck (the prompt this session was started with)", subject: "first prompt" }],
     },
+    transcript: "",
+  },
+];
+
+/**
+ * PRD #2828: an idle Codex that does not trust the deck's hooks, with a message
+ * waiting (`messaging=codex-untrusted`), as the TUI's codex-untrusted-hooks
+ * capture shows it.
+ */
+const docsCodexUntrustedAgents: AgentSession[] = [
+  {
+    ...crowdedAgent({ id: "1", displayName: "builder", role: "Codex", cli: "codex", status: "idle", cwd: "/home/dev/demo-project", toolCount: 0, upForMinutes: 4, quietForMinutes: 3, tab: { kind: "dashboard" } }),
+    paneId: "docs-codex",
+    inbox: { queued: 1, fetched: 0, undeliverable: 0, wake: "doorbell", wakeHold: "needs_fetch" },
+    transcript: "",
+  },
+];
+
+/**
+ * Issue #2956: a Codex the deck types nothing into because the user bound one
+ * of the letters it types (`messaging=key-binding`), matching the TUI's
+ * key-binding-hold capture.
+ */
+const docsKeyBindingAgents: AgentSession[] = [
+  {
+    ...crowdedAgent({ id: "1", displayName: "builder", role: "builder", cli: "codex", status: "idle", cwd: "/home/dev/demo-project", toolCount: 0, upForMinutes: 4, quietForMinutes: 3, tab: { kind: "dashboard" } }),
+    inbox: { queued: 1, fetched: 0, undeliverable: 0, wake: "none", wakeStalled: true, wakeHold: "cannot_type", holdDetail: { cause: "key_binding" } },
     transcript: "",
   },
 ];
@@ -1030,273 +1058,6 @@ const DOCS_PENDING_QUESTION: PendingQuestionDto = {
   // badge reads `QUESTION 12m`.
   raisedAtMs: Date.now() - 12 * 60 * 1000,
 };
-/*
- * PRD #2374 — the `agent-cards` docs scene: the cards the daemon would send
- * for the `docs` state's four agents, as one orchestration and one standalone
- * agent. Issue #2418: as a daemon that builds the card tree sends them — the
- * orchestrator a root with its two roles under it and their roll-up, in the
- * tree's order, and the reviewer's pull request as the deck checked it.
- * Served by the fixture bridge only for `/?fixture=1&state=docs&cards=1`,
- * so no other fixture scene grows a needs-you bell or a row menu.
- */
-const DOCS_CARDS_INSTANCE = "docs-cards";
-const DOCS_CARDS_TEAM = { id: "orchestration:docs-checkout", kind: "orchestration", label: "checkout-retry" };
-
-function docsCardAction(id: string, overrides: Partial<AgentCardAction>): AgentCardAction {
-  return {
-    id, label: id, kind: "prompt", prompt: null, prompt_source: null, text_input: false, confirm: false, confirm_detail: null, icon: null,
-    placement: "card", custom: false, source: "catalog", enabled: true, disabled_reason: null, last_delivery: null, token: `docs-${id}`, ...overrides,
-  };
-}
-
-function docsDeckActions(): AgentCardAction[] {
-  return [
-    docsCardAction("reply", { label: "Reply", text_input: true, source: "deck", placement: "detail", icon: "message-square" }),
-    docsCardAction("open", { label: "Open", kind: "open", source: "deck", placement: "detail", icon: "terminal" }),
-    docsCardAction("close", { label: "Close", kind: "close", confirm: true, source: "deck", placement: "detail", icon: "x" }),
-  ];
-}
-
-function docsCard(agentId: string, name: string, overrides: Partial<AgentCardEntry>): AgentCardEntry {
-  return {
-    key: `docs-pane-${agentId}/${agentId}`, instance_id: DOCS_CARDS_INSTANCE, pane_id: `docs-pane-${agentId}`, agent_id: agentId, agent_type: "claude_code", name,
-    status: "working", needs_you: false, needs_you_reasons: [], group: { id: "standalone", kind: "standalone", label: null }, relations: {},
-    report: null, fields: [], questions: [], actions: docsDeckActions(), primary_action_id: "open",
-    facts: { source: "deck", pull_request: null }, revision: 1, updated_at: "2026-09-01T12:00:00Z", ...overrides,
-  };
-}
-
-const DOCS_REPORTED_AT = "2026-09-01T11:58:00Z";
-
-/**
- * Issue #2620 — the `card-press=typed` docs scene: Contract review's card
- * lists, under Sent from this card, the answer the user pressed while the
- * agent was working, typed into its input box once it is idle, so it waits
- * with its reason and a Cancel.
- */
-function docsCardPressScene(): boolean {
-  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("card-press") === "typed";
-}
-
-/** Issue #2620 — the press the `card-press=typed` scene's Contract review card lists. */
-const DOCS_TYPED_CARD_PRESS = {
-  action_id: "question/flag/yes", label: "Yes, behind a flag", text: "Answer to your question \"Ship the change behind a version flag?\": Yes, behind a flag",
-  token: "docs-question/flag/yes", outcome: "sent", message_id: "t-docs-card-1", state: "queued" as const, detail: null, at: "2026-09-01T11:59:00Z",
-  route: "typed", typed_state: "waiting", wait_reason: "agent_busy",
-};
-
-/** PRD #2374 — the daemon's card list for the `docs` state, as the `agent-cards` docs scene shows it. */
-export function docsAgentCards(): AgentCardsSnapshot {
-  const entries: AgentCardEntry[] = [
-    docsCard("1", "Plan / architecture", {
-      status: "idle", needs_you: true, needs_you_reasons: ["waiting"], group: DOCS_CARDS_TEAM,
-      rollup: { total: 2, worst: "working", counts: { working: 2 }, needs_you: 1 },
-      relations: { orchestration: { id: "docs-checkout", label: "checkout-retry", role: "planner", is_orchestrator: true } },
-      report: { source: "agent", status: "waiting", summary: "Retry design is written up and ready for the builder.", published_at: DOCS_REPORTED_AT, revision: 3 },
-      fields: [{ name: "next-step", label: "Next step", description: "What you will do next, or what you are waiting for.", type: "text", icon: "arrow-right", placement: "card", custom: false, source: "agent", value: "Waiting for your go-ahead" }],
-      actions: [docsCardAction("go-ahead", { label: "Go ahead", prompt: "Go ahead.", prompt_source: "catalog", icon: "play" }), ...docsDeckActions()],
-      primary_action_id: "go-ahead",
-    }),
-    docsCard("3", "Contract review", {
-      status: "working", needs_you: true, needs_you_reasons: ["question"], group: DOCS_CARDS_TEAM, parent: "docs-pane-1/1",
-      checked_refs: [{
-        field: "pull-request", kind: "pull_request", claim: "#18421", repo: "acme/checkout", number: 18421, url: "https://github.com/acme/checkout/pull/18421",
-        result: { status: "checked", state: "open", ci: { state: "passing", passing: 14, failing: 0, pending: 0, skipped: 1 }, review: "review_required", title: "Retry failed payments", checked_at: DOCS_REPORTED_AT, stale: false },
-      }],
-      relations: { orchestration: { id: "docs-checkout", label: "checkout-retry", role: "reviewer", is_orchestrator: false } },
-      report: { source: "agent", status: "waiting", summary: "One breaking change in the payment API response.", published_at: DOCS_REPORTED_AT, revision: 2 },
-      fields: [
-        { name: "progress", label: "Progress", description: "What you are doing now, in a few words.", type: "text", icon: "activity", placement: "card", custom: false, source: "agent", value: "Compared v2 and v3 responses" },
-        { name: "pull-request", label: "Pull request", description: "The pull request you opened or are working on.", type: "pull_request", icon: "git-pull-request", placement: "compact", custom: false, source: "agent", value: "#18421" },
-      ],
-      questions: [{ id: "flag", text: "Ship the change behind a version flag?", source: "agent", answered: null, options: [
-        { id: "yes", label: "Yes, behind a flag", action_id: "question/flag/yes" },
-        { id: "no", label: "No, ship it", action_id: "question/flag/no" },
-      ] }],
-      // As the daemon projects a question's options: offered by the agent
-      // (`source`), and the answer the deck composed quotes the agent's
-      // question and label, so its text is the agent's too (`prompt_source`).
-      actions: [
-        docsCardAction("question/flag/yes", { label: "Yes, behind a flag", prompt: "Answer to your question \"Ship the change behind a version flag?\": Yes, behind a flag", source: "agent", prompt_source: "agent" }),
-        docsCardAction("question/flag/no", { label: "No, ship it", prompt: "Answer to your question \"Ship the change behind a version flag?\": No, ship it", source: "agent", prompt_source: "agent" }),
-        ...docsDeckActions(),
-      ],
-      primary_action_id: "question/flag/yes",
-      ...(docsCardPressScene() ? { recent_deliveries: [DOCS_TYPED_CARD_PRESS] } : {}),
-    }),
-    docsCard("2", "Desktop implementation", {
-      agent_type: "codex", status: "working", group: DOCS_CARDS_TEAM, parent: "docs-pane-1/1",
-      checked_refs: [{
-        field: "issue", kind: "issue", claim: "#18436", repo: "acme/checkout", number: 18436, url: "https://github.com/acme/checkout/issues/18436",
-        result: { status: "checked", state: "open", title: "Let customers retry a failed payment", checked_at: DOCS_REPORTED_AT, stale: false, labels: [
-          { name: "enhancement", color: "a2eeef" }, { name: "payments", color: "0e8a16" }, { name: "needs design", color: "d876e3" }, { name: "frontend", color: "1d76db" },
-        ] },
-      }],
-      relations: { orchestration: { id: "docs-checkout", label: "checkout-retry", role: "builder", is_orchestrator: false } },
-      report: { source: "agent", status: "working", summary: "Adding the retry button to the checkout view.", published_at: DOCS_REPORTED_AT, revision: 5 },
-      fields: [
-        { name: "progress", label: "Progress", description: "What you are doing now, in a few words.", type: "text", icon: "activity", placement: "card", custom: false, source: "agent", value: "3 of 5 payment states" },
-        { name: "next-step", label: "Next step", description: "What you will do next, or what you are waiting for.", type: "text", icon: "arrow-right", placement: "card", custom: false, source: "agent", value: "Wire it to the payment client" },
-      ],
-    }),
-    docsCard("4", "User-path verification", {
-      agent_type: "opencode", status: "waiting_for_input", needs_you: true, needs_you_reasons: ["native_question"],
-    }),
-  ];
-  return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 12, entries, catalogErrors: [], tree: true };
-}
-
-/*
- * Issue #2399 — the `agent-cards-select`, `agent-card-panel`,
- * `agent-cards-batch` and `agent-cards-batch-results` docs scenes
- * (`/?fixture=1&state=docs&cards=batch`): the `agent-cards` scene's cards from
- * a daemon that does batch actions, with the deck's default Go ahead
- * (`go-ahead`, `default_actions` in `src/card_catalog.rs`) offered by the
- * orchestration's three cards and not by the standalone agent's, so a batch
- * to all four previews three included agents and one skipped. Every card
- * keeps the deck's Close, so the selection offers Go ahead and Close. Its
- * execution fails for one agent, as a daemon refuses a press on an agent that
- * stopped after the preview, so the results show a partial failure. PR #2491
- * review: the reviewer (Contract review), whose pull request is open, also
- * offers the deck's Merge it, so the cards show both kinds of icon. Served
- * only for `cards=batch`, so no other scene shows a checkbox.
- */
-const DOCS_BATCH_OFFERED = new Set(["1", "2", "3"]);
-const DOCS_BATCH_MERGE = "3";
-/** The agent whose press the scene's daemon refuses at Send, and the sentence it refuses with (the daemon's `action_disabled` wording, `invoke_once` in `src/agent_cards.rs`). */
-const DOCS_BATCH_EXECUTE_FAILURES: Readonly<Record<string, { code: string; message: string }>> = {
-  "2": { code: "action_disabled", message: "Go ahead is disabled: the agent is not running" },
-};
-
-/** Issue #2399 — the `cards=batch` scene's cards: `docsAgentCards()` from a daemon that does batches. */
-export function docsBatchAgentCards(): AgentCardsSnapshot {
-  const snapshot = docsAgentCards();
-  const merge = docsCardAction("merge", { label: "Merge it", prompt: "Merge it, following this project's own merge procedure, then update your card.", prompt_source: "catalog", icon: "git-merge" });
-  const entries = snapshot.entries.map((entry) => {
-    const goAhead = DOCS_BATCH_OFFERED.has(entry.agent_id) && !entry.actions.some((action) => action.id === "go-ahead")
-      ? [docsCardAction("go-ahead", { label: "Go ahead", prompt: "Go ahead.", prompt_source: "catalog", icon: "play" })]
-      : [];
-    const merging = entry.agent_id === DOCS_BATCH_MERGE ? [merge] : [];
-    return goAhead.length + merging.length > 0 ? { ...entry, actions: [...goAhead, ...merging, ...entry.actions] } : entry;
-  });
-  return { ...snapshot, entries, batch: true };
-}
-
-/**
- * PR #2491 (2026-11-25) — the `cards=fleet` scene
- * (`/?fixture=1&state=docs-fleet&cards=fleet`): the two daemons of the
- * `docs-fleet` state both show cards and do batches, so a selection can span
- * them. The local daemon's are the `cards=batch` scene's; the build box's
- * are its two agents, each offering Go ahead. Both advertise the Card
- * actions editor. `undefined` for any other deck.
- */
-export function fleetAgentCards(deckId: string): AgentCardsSnapshot | undefined {
-  if (deckId === FIXTURE_DAEMON_ID) return { ...docsBatchAgentCards(), catalogEdit: true };
-  if (deckId !== FIXTURE_REMOTE_DAEMON_ID) return undefined;
-  const instance = "docs-fleet-cards";
-  const goAhead = () => docsCardAction("go-ahead", { label: "Go ahead", prompt: "Go ahead.", prompt_source: "catalog", icon: "play" });
-  const card = (agentId: string, name: string, overrides: Partial<AgentCardEntry>): AgentCardEntry => docsCard(agentId, name, {
-    key: `remote-pane-${agentId}/${agentId}`, pane_id: `remote-pane-${agentId}`, instance_id: instance,
-    actions: [goAhead(), ...docsDeckActions()], primary_action_id: "go-ahead", ...overrides,
-  });
-  const entries = [
-    card("1", "API implementation", { agent_type: "codex", status: "working" }),
-    card("2", "API review", { status: "idle", needs_you: true, needs_you_reasons: ["waiting"] }),
-  ];
-  return { deckId: FIXTURE_REMOTE_DAEMON_ID, instanceId: instance, revision: 3, entries, catalogErrors: [], tree: true, batch: true, catalogEdit: true };
-}
-
-/** Issue #2399 — how the `cards=batch` scene's daemon refuses `agentId` at Send, if it does. */
-export function docsBatchExecuteFailure(agentId: string): { code: string; message: string } | undefined {
-  return DOCS_BATCH_EXECUTE_FAILURES[agentId];
-}
-
-/** Issue #2418 — one card of the `cards=tree` scene: its name, status and kind, and the cards it started. */
-interface TreeSceneCard {
-  name: string;
-  status: string;
-  needsYou?: boolean;
-  kind: "dispatcher" | "orchestrator" | "role" | "agent";
-  children?: TreeSceneCard[];
-}
-
-const TREE_SCENE: readonly TreeSceneCard[] = [
-  { name: "issue-queue", status: "idle", kind: "dispatcher", children: [
-    { name: "issue-2301", status: "working", kind: "agent" },
-    { name: "prd-2374", status: "idle", kind: "orchestrator", children: [
-      { name: "coder", status: "working", kind: "role" },
-      { name: "tester", status: "waiting_for_input", needsYou: true, kind: "role" },
-      { name: "reviewer", status: "thinking", kind: "role" },
-    ] },
-    { name: "issue-2310", status: "error", needsYou: true, kind: "agent" },
-  ] },
-  { name: "prd-queue", status: "waiting", kind: "dispatcher", children: ["prd-1", "prd-2", "prd-3", "prd-4", "prd-5", "prd-6", "prd-7"].map((name, at) => ({ name, status: at % 3 === 0 ? "working" : "idle", kind: "agent" as const })) },
-  { name: "scratch", status: "idle", kind: "agent" },
-  { name: "docs-site", status: "working", kind: "orchestrator", children: [
-    { name: "writer", status: "working", kind: "role" },
-    { name: "editor", status: "blocked", needsYou: true, kind: "role" },
-  ] },
-  { name: "spike", status: "compacting", kind: "agent" },
-  { name: "triage", status: "idle", kind: "dispatcher", children: [
-    { name: "issue-2320", status: "idle", kind: "agent" },
-    { name: "issue-2321", status: "working", kind: "agent" },
-  ] },
-  { name: "bench", status: "idle", kind: "agent" },
-  { name: "release", status: "idle", kind: "orchestrator", children: [
-    { name: "packager", status: "working", kind: "role" },
-    { name: "notes", status: "idle", kind: "role" },
-  ] },
-];
-
-/**
- * Issue #2418 review — the `cards=tree-nested` scene: a root whose only child
- * has nine cards under it, so that child's level is wider than the frame at
- * every width the browser tier uses, and
- * one plain root beside it.
- */
-const TREE_NESTED_SCENE: readonly TreeSceneCard[] = [
-  { name: "deep-queue", status: "idle", kind: "dispatcher", children: [
-    { name: "prd-2400", status: "working", kind: "orchestrator", children: ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].map((name) => ({ name, status: "working", kind: "role" as const })) },
-  ] },
-  { name: "scratch", status: "idle", kind: "agent" },
-];
-
-/** The card statuses from the most severe down, as the daemon orders a roll-up's worst. */
-const TREE_SCENE_SEVERITY = ["waiting_for_input", "blocked", "error", "waiting", "working", "thinking", "compacting", "idle", "stopped", "unknown"];
-
-/**
- * Issue #2418 — the `cards=tree` scene (`/?fixture=1&state=docs&cards=tree`):
- * eight root agents, some with a tree under them — a dispatcher with an
- * orchestration in it, one with seven units side by side, orchestrators with
- * roles — linked and summed up as a daemon that builds the tree sends them.
- * The browser tier lays it out at every width.
- */
-export function treeAgentCards(scene: "tree" | "tree-nested" = "tree"): AgentCardsSnapshot {
-  const entries: AgentCardEntry[] = [];
-  let next = 100;
-  const add = (card: TreeSceneCard, parent: string | undefined, dispatcher: { key: string; name: string } | undefined, orchestration: string | undefined): AgentCardEntry[] => {
-    next += 1;
-    const id = String(next);
-    const key = `docs-pane-${id}/${id}`;
-    const relations: AgentCardEntry["relations"] = {
-      ...(dispatcher && card.kind !== "role" ? { dispatcher } : {}),
-      ...(card.kind === "orchestrator" || card.kind === "role" ? { orchestration: { id: `o-${orchestration ?? card.name}`, label: orchestration ?? card.name, role: card.kind === "orchestrator" ? "lead" : card.name, is_orchestrator: card.kind === "orchestrator" } } : {}),
-    };
-    const entry = docsCard(id, card.name, { status: card.status, needs_you: card.needsYou === true, needs_you_reasons: card.needsYou ? ["waiting"] : [], relations, kind: card.kind, ...(parent ? { parent } : {}) });
-    entries.push(entry);
-    const below = (card.children ?? []).flatMap((child) => add(child, key, card.kind === "dispatcher" ? { key, name: card.name } : undefined, card.kind === "orchestrator" ? card.name : orchestration));
-    if (below.length) {
-      const counts: Record<string, number> = {};
-      for (const under of below) counts[under.status] = (counts[under.status] ?? 0) + 1;
-      const worst = TREE_SCENE_SEVERITY.find((status) => counts[status]) ?? "unknown";
-      entry.rollup = { total: below.length, worst, counts, needs_you: below.filter((under) => under.needs_you).length };
-    }
-    return [entry, ...below];
-  };
-  for (const root of scene === "tree-nested" ? TREE_NESTED_SCENE : TREE_SCENE) add(root, undefined, undefined, undefined);
-  return { deckId: FIXTURE_DAEMON_ID, instanceId: DOCS_CARDS_INSTANCE, revision: 1, entries, catalogErrors: [], tree: true, catalogEdit: true };
-}
-
 const docsQuestionAgents: AgentSession[] = docsAgents.map((agent) =>
   agent.id === "2"
     ? { ...agent, status: "needs_input", activeTool: "Bash", activeToolDetail: DOCS_QUESTION_COMMAND, transcript: DOCS_QUESTION_TRANSCRIPT, pendingQuestion: DOCS_PENDING_QUESTION }
@@ -1710,10 +1471,13 @@ function upgradeIncompatibleDeck(): DeckSnapshot {
  * agents running (Upgrade asks before stopping them), and the refused remote
  * deck above.
  */
+/** The forecast scene's agent that cannot be resumed. Every agent the deck supports can be, so the scene marks one by name. */
+export const FIXTURE_CANNOT_RESUME = "Flaky test hunt";
+
 /**
  * PRD #1790 — the remote deck's agents in the forecast scene (`forecast=1`):
- * a Claude Code, which comes back with its conversation, and a Devin, which
- * the deck can only start over.
+ * a Claude Code, which comes back with its conversation, and a Pi standing
+ * in for an agent the deck can only start over.
  */
 function forecastRemoteAgents(): AgentSession[] {
   const standalone = { tab: { kind: "dashboard" as const }, inOrchestration: false, isStartRole: false };
@@ -1727,7 +1491,7 @@ function forecastRemoteAgents(): AgentSession[] {
   }
   return [
     { ...remoteAgents[0], ...standalone, role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude") },
-    { ...remoteAgents[2], ...standalone, displayName: "Flaky test hunt", role: "Devin", cli: "devin", status: "idle", ...fixtureAgentIdentity("devin") },
+    { ...remoteAgents[2], ...standalone, displayName: FIXTURE_CANNOT_RESUME, role: "Pi", cli: "pi", status: "idle", ...fixtureAgentIdentity("pi") },
   ];
 }
 
@@ -1870,27 +1634,18 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
       : { status: "disconnected" as const, message: "No daemon is listening on the configured socket." };
 
   const messagingParam = state === "docs" && typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("messaging") : null;
-  const messaging = messagingParam === "1" || messagingParam === "attention";
-  /* PR #2491 decision 2026-11-25 — a card opens its agent's pane, so the tree
-     scenes list an agent for each of their cards, under the card's id. */
-  const treeScene = state === "docs" && typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("cards") : null;
-  const treeAgents = treeScene === "tree" || treeScene === "tree-nested"
-    ? treeAgentCards(treeScene).entries.map((entry) => crowdedAgent({ id: entry.agent_id, displayName: entry.name, role: "Claude code", cli: "claude", status: "idle", cwd: DOCS_CWD, toolCount: 0, upForMinutes: DOCS_UP_MINUTES.plan, quietForMinutes: DOCS_QUIET_MINUTES, lastUserPrompt: `Work as ${entry.name}.`, tab: { kind: "dashboard" } }))
-    : [];
+  const messaging = messagingParam === "1" || messagingParam === "attention" || messagingParam === "codex-untrusted";
   const onDemand = onDemandScene();
-  /* PR #2491 review J7: in the card scenes, whose Card tab screenshots show
-     an agent's pane, the agents carry the project as their worktree, and
-     Contract review its terminal, so the pane is not read as a failed one. */
-  const docsInScene = treeScene !== null
-    ? [...docsAgents, ...treeAgents].map((agent) => ({ ...agent, worktree: "storefront", ...(agent.displayName === "Contract review" ? { transcript: DOCS_REVIEW_TRANSCRIPT } : {}) }))
-    : state === "docs" && fleetViewScene()
-      ? fleetViewAgents()
-      : state === "docs" && sceneParam("launcher", "bypassed")
-        ? launcherBypassedDocsAgents()
+  const docsInScene = state === "docs" && briefScene()
+      ? docsAgents.map((agent) => ({ ...agent, paneId: `docs-pane-${agent.id}`, ...(agent.id === FIXTURE_BRIEF_AGENT ? { transcript: BRIEF_AGENT_TRANSCRIPT } : {}) }))
+      : state === "docs" && (sceneParam("launcher", "bypassed") || sceneParam("launcher", "missing"))
+        ? launcherWarningDocsAgents()
       : state === "docs" && onDemand
         ? onDemandAgents(onDemand)
       : state === "docs" && sceneParam("interrupted", "auto-docs")
         ? autoRestoredDocsAgents()
+      : state === "docs" && sceneParam("interrupted", "auto-waiting")
+        ? restoreWaitingDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-team")
         ? autoRestoredTeamAgents()
       : state === "docs" && sceneParam("interrupted", "auto-idle")
@@ -1899,7 +1654,7 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
         : state === "docs" && sceneParam("interrupted", "auto-held")
           ? []
           : docsAgents;
-  const fleet = messagingParam === "attention" ? docsAttentionAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
+  const fleet = messagingParam === "attention" ? docsAttentionAgents : messagingParam === "codex-untrusted" ? docsCodexUntrustedAgents : messagingParam === "key-binding" ? docsKeyBindingAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
   // The docs scenario carries only what its screenshots show, so nothing from
   // the demo run (its worktree, stages, handoffs, evidence) leaks into one.
   const docs = state === "docs" || state === "docs-question" || state === "docs-restart";
@@ -2052,86 +1807,3 @@ export function fixtureSelfUpgradeApi(search: string = window.location.search): 
   };
 }
 
-/**
- * PRD #2374 decision 2026-11-24 — the preview's card actions editor for the
- * `cards=tree` scene: a catalog holding the deck's two defaults (Go ahead and
- * Merge it, as the deck ships them) that applies each edit as a daemon would —
- * an add, an update (an override for a default), a removal of the user's own,
- * hiding and restoring a default — refusing what the daemon refuses with its
- * words. It lives for the page's session; nothing is written anywhere.
- */
-export function createFixtureCardCatalog(userConfig = "~/.config/dot-agent-deck/config.toml") {
-  type Action = EditableCardAction;
-  const deck = (name: string, label: string, prompt: string, icon: string, description: string): Action => ({
-    name, label, description, prompt, icon, placement: "card", confirm: false, always: false, source: "default", default: true, overridden: false, hidden: false,
-  });
-  const defaults: Action[] = [
-    deck("go-ahead", "Go ahead", "Go ahead.", "play", "Offer when you are waiting for the user's approval to continue."),
-    deck("merge", "Merge it", "Merge it, following this project's own merge procedure, then update your card.", "git-merge", "Offer when your work is ready to merge."),
-  ];
-  const overrides = new Map<string, Action>();
-  const hidden = new Set<string>();
-  const own: Action[] = [];
-  const isDefault = (name: string) => defaults.some((action) => action.name === name);
-  const read = (): EditableCardCatalog => ({
-    actions: [
-      ...defaults.map((action) => {
-        if (hidden.has(action.name)) return { ...action, hidden: true };
-        const override = overrides.get(action.name);
-        return override ? { ...override, default: true, overridden: true, hidden: false } : { ...action };
-      }),
-      ...own.map((action) => ({ ...action })),
-    ],
-    errors: [],
-    user_config: userConfig,
-  });
-  const entry = (input: CardActionInput): Action => {
-    const where = `catalog.actions ${JSON.stringify(input.name)}`;
-    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(input.name)) throw new Error(`${where}: bad name; use 1 to 40 lowercase letters, digits and '-', starting with a letter or digit`);
-    if (["open", "reply", "close", "close-keep-worktree"].includes(input.name) || input.name.startsWith("question")) throw new Error(`${where}: ${JSON.stringify(input.name)} is a reserved name`);
-    if (!input.description.trim()) throw new Error(`${where}: "description" is empty`);
-    if (!input.prompt.trim()) throw new Error(`${where}: "prompt" is empty`);
-    if (input.icon !== undefined && !/^[a-z0-9-]{1,32}$/.test(input.icon)) throw new Error(`${where}: bad icon ${JSON.stringify(input.icon)}; use 1 to 32 lowercase letters, digits and '-'`);
-    return {
-      name: input.name, label: input.label?.trim() ? input.label : input.name.replace(/-/g, " ").replace(/^./, (first) => first.toUpperCase()),
-      description: input.description, prompt: input.prompt, icon: input.icon ?? null, placement: input.placement ?? "card",
-      confirm: input.confirm, always: input.always, source: "user", default: false, overridden: false, hidden: false,
-    };
-  };
-  const edit = (change: CardCatalogEdit): EditableCardCatalog => {
-    const at = (name: string) => own.findIndex((action) => action.name === name);
-    switch (change.kind) {
-      case "add": {
-        const added = entry(change.action);
-        if (isDefault(added.name)) throw new Error(`${JSON.stringify(added.name)} is a deck default; edit it instead of adding it`);
-        if (at(added.name) >= 0) throw new Error(`an action named ${JSON.stringify(added.name)} already exists; edit it instead`);
-        own.push(added);
-        break;
-      }
-      case "update": {
-        const updated = entry(change.action);
-        if (isDefault(updated.name)) { hidden.delete(updated.name); overrides.set(updated.name, updated); break; }
-        const index = at(updated.name);
-        if (index < 0) throw new Error(`no action named ${JSON.stringify(updated.name)} in your catalog to edit`);
-        own[index] = updated;
-        break;
-      }
-      case "remove": {
-        if (isDefault(change.name)) throw new Error(`${JSON.stringify(change.name)} is a deck default; hide it instead of removing it`);
-        const index = at(change.name);
-        if (index < 0) throw new Error(`no action named ${JSON.stringify(change.name)} in your catalog to remove`);
-        own.splice(index, 1);
-        break;
-      }
-      case "hide":
-      case "restore": {
-        if (!isDefault(change.name)) throw new Error(`${JSON.stringify(change.name)} is not a deck default; only a deck default can be ${change.kind === "hide" ? "hidden" : "restored"}`);
-        overrides.delete(change.name);
-        if (change.kind === "hide") hidden.add(change.name); else hidden.delete(change.name);
-        break;
-      }
-    }
-    return read();
-  };
-  return { read, edit };
-}

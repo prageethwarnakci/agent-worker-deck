@@ -1,4 +1,5 @@
-//! PRD #2737: what the deck reads in the HTML of a fleet view's `HtmlPage`
+//! PRD #2737: what the deck reads in the HTML of a fleet view's page (`HtmlPage`,
+//! `ScriptPage`)
 //! — the elements a section update replaces, by `id`, and the deck targets
 //! the page's `data-fleet-open` and `data-fleet-ref` attributes name.
 //!
@@ -88,6 +89,11 @@ fn is_name_byte(b: u8) -> bool {
 /// Every tag of `html`, in order, skipping comments, doctypes and raw text.
 /// One pass over `html`: each byte is read a bounded number of times.
 fn tags(html: &str) -> Vec<Tag> {
+    tags_reading(html, RAW_TEXT)
+}
+
+/// [`tags`], with the elements whose content is raw text.
+fn tags_reading(html: &str, raw_text: &[&str]) -> Vec<Tag> {
     let bytes = html.as_bytes();
     // Lowercased once: an ASCII case change keeps every byte offset.
     let lower = html.to_ascii_lowercase();
@@ -134,7 +140,7 @@ fn tags(html: &str) -> Vec<Tag> {
         }
         let opens_foreign = FOREIGN.contains(&name.as_str());
         let self_closing = slash && (foreign > 0 || opens_foreign || VOID.contains(&name.as_str()));
-        let raw = foreign == 0 && !self_closing && RAW_TEXT.contains(&name.as_str());
+        let raw = foreign == 0 && !self_closing && raw_text.contains(&name.as_str());
         if opens_foreign && !self_closing {
             foreign += 1;
         }
@@ -591,15 +597,17 @@ pub fn target_key(value: &str) -> String {
 /// target may hold or to ASCII whitespace: `&colon;`, `&period;`,
 /// `&lowbar;`, `&UnderBar;`, `&Tab;`, `&NewLine;` and `&fjlig;` (`fj`), the
 /// whole list in the HTML table (checked against Python's
-/// `html.entities.html5`). Every other named reference decodes to a
-/// character no target holds, so leaving it as written (its `&` refuses the
+/// `html.entities.html5`), and those [`command_prompts`] looks for: `&sol;`,
+/// `&excl;`, `&num;` and the ones that are white space, `&nbsp` also without
+/// its `;` where a browser reads it so in an attribute. No other named reference decodes to a
+/// character a target holds, so leaving it as written (its `&` refuses the
 /// value just the same) gives every value the same verdict and every target
 /// the same key as a full decoder would. A numeric reference to no character
 /// (zero, a surrogate, past U+10FFFF) is U+FFFD, as in a browser; one in
 /// U+0080 to U+009F is kept, where a browser maps most of them to other
 /// characters, none of which a target holds either.
 pub fn decode_char_refs(value: &str) -> std::borrow::Cow<'_, str> {
-    const NAMED: [(&str, &str); 7] = [
+    const NAMED: [(&str, &str); 24] = [
         ("colon;", ":"),
         ("period;", "."),
         ("lowbar;", "_"),
@@ -607,6 +615,25 @@ pub fn decode_char_refs(value: &str) -> std::borrow::Cow<'_, str> {
         ("Tab;", "\t"),
         ("NewLine;", "\n"),
         ("fjlig;", "fj"),
+        // What [`command_prompts`] looks for, and every reference that is
+        // white space, which may precede it. No target holds one either.
+        ("sol;", "/"),
+        ("excl;", "!"),
+        ("num;", "#"),
+        ("nbsp;", "\u{a0}"),
+        ("NonBreakingSpace;", "\u{a0}"),
+        ("ensp;", "\u{2002}"),
+        ("emsp;", "\u{2003}"),
+        ("emsp13;", "\u{2004}"),
+        ("emsp14;", "\u{2005}"),
+        ("numsp;", "\u{2007}"),
+        ("puncsp;", "\u{2008}"),
+        ("thinsp;", "\u{2009}"),
+        ("ThinSpace;", "\u{2009}"),
+        ("hairsp;", "\u{200a}"),
+        ("VeryThinSpace;", "\u{200a}"),
+        ("MediumSpace;", "\u{205f}"),
+        ("ThickSpace;", "\u{205f}\u{200a}"),
     ];
     if !value.contains('&') {
         return std::borrow::Cow::Borrowed(value);
@@ -643,6 +670,12 @@ pub fn decode_char_refs(value: &str) -> std::borrow::Cow<'_, str> {
         } else if let Some((name, text)) = NAMED.iter().find(|(name, _)| after.starts_with(name)) {
             out.push_str(text);
             rest = &after[name.len()..];
+            continue;
+        } else if let Some(tail) = after.strip_prefix("nbsp")
+            && !tail.starts_with(|c: char| c == '=' || c.is_ascii_alphanumeric())
+        {
+            out.push('\u{a0}');
+            rest = tail;
             continue;
         }
         out.push('&');
@@ -681,6 +714,71 @@ pub fn page_targets(html: &str) -> Vec<(String, PageTarget)> {
     out
 }
 
+/// PRD #3038: whether `html` has scripts of its own: a `<script>` element, an
+/// event attribute (`onclick`) or a `javascript:` address, inside a
+/// `<template>` too. The same question as the desktop's `agentPageHasScripts`
+/// (`desktop/src/lib/agentPage.ts`), which asks the browser's parser; the
+/// cases both must answer alike are in
+/// `tests/fixtures/fleet_view/page_script_cases.json`.
+///
+/// This scanner can differ from that parser on malformed HTML. Mostly it says
+/// yes where the browser finds none (a tag left open at the end, one after
+/// `<plaintext>`), and the agent is told to use `ScriptPage`, which draws such
+/// a page as an `HtmlPage` is drawn. It says no where a comment ends in a way
+/// only a browser accepts (`<!-->`, `--!>`) and a script follows. Neither lets
+/// a script run: this only decides what is refused, and the desktop draws
+/// every `HtmlPage` in the frame that takes scripts out.
+pub fn has_scripts(html: &str) -> bool {
+    // The desktop's parser has scripts off, where `<noscript>` holds elements.
+    const RAW: &[&str] = &[
+        "script", "style", "textarea", "title", "xmp", "iframe", "noembed",
+    ];
+    tags_reading(html, RAW).iter().any(|tag| {
+        let TagKind::Start { name, attrs, .. } = &tag.kind else {
+            return false;
+        };
+        name == "script"
+            || attrs.iter().any(|(name, value)| {
+                name.starts_with("on")
+                    || matches!(
+                        name.as_str(),
+                        "href" | "xlink:href" | "action" | "formaction"
+                    ) && is_script_address(value)
+            })
+    })
+}
+
+/// Whether an attribute's raw `value` is a `javascript:` address as a browser
+/// reads one: without spaces and control characters ahead of it, or tabs and
+/// line breaks in it.
+fn is_script_address(value: &str) -> bool {
+    let address = decode_char_refs(value).replace(['\t', '\n', '\r'], "");
+    address
+        .trim_start_matches(|c: char| c <= ' ')
+        .get(..11)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("javascript:"))
+}
+
+/// The attributes of each start tag of `html` that the page can show, in
+/// order: not one inside a `<template>`, which the desktop takes out of the
+/// page, nor one after `<plaintext>`, which makes the rest of a page text.
+fn shown_tags(html: &str) -> Vec<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut templates = 0usize;
+    for tag in tags(html) {
+        match tag.kind {
+            TagKind::Start { name, .. } if name == "plaintext" => break,
+            TagKind::Start {
+                name, self_closing, ..
+            } if name == "template" => templates += usize::from(!self_closing),
+            TagKind::Start { attrs, .. } if templates == 0 => out.push(attrs),
+            TagKind::End { name } if name == "template" => templates = templates.saturating_sub(1),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The values of `attribute` on the prompt buttons of `html` with more than
 /// `max` characters, each once, in the order they first appear, as `(its first
 /// 40 characters, its length)`. A value's length is the one it has with the
@@ -690,10 +788,7 @@ pub fn page_targets(html: &str) -> Vec<(String, PageTarget)> {
 pub fn long_button_names(html: &str, attribute: &str, max: usize) -> Vec<(String, usize)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for tag in tags(html) {
-        let TagKind::Start { attrs, .. } = &tag.kind else {
-            continue;
-        };
+    for attrs in shown_tags(html) {
         // The first of two attributes with one name is the one a page reads.
         let first = |wanted: &str| attrs.iter().find(|(name, _)| name == wanted);
         let (Some(_), Some((_, value))) = (first(PROMPT_ATTRIBUTE), first(attribute)) else {
@@ -708,9 +803,76 @@ pub fn long_button_names(html: &str, attribute: &str, max: usize) -> Vec<(String
     out
 }
 
+/// A page's button whose prompt starts with a command character
+/// ([`command_prompts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandPrompt {
+    /// The button's `id`, when it has one that is not blank.
+    pub id: Option<String>,
+    /// The start of its prompt, at most 40 characters.
+    pub start: String,
+    /// The character the prompt starts with.
+    pub leader: char,
+}
+
+/// Issue #3007: the buttons of `html` whose prompt starts with a character
+/// that runs a command in an agent's input box, in page order. The prompt is
+/// read as a browser reads the attribute, and judged by the rule a press is
+/// ([`crate::typed_delivery::leading_command`]).
+pub fn command_prompts(html: &str) -> Vec<CommandPrompt> {
+    let mut out = Vec::new();
+    for attrs in shown_tags(html) {
+        // The first of two attributes with one name is the one a page reads.
+        let first = |wanted: &str| {
+            attrs
+                .iter()
+                .find(|(name, _)| name == wanted)
+                .map(|(_, value)| decode_char_refs(value))
+        };
+        let Some(prompt) = first(PROMPT_ATTRIBUTE) else {
+            continue;
+        };
+        if let Some(leader) = crate::typed_delivery::leading_command(&prompt) {
+            out.push(CommandPrompt {
+                id: first("id")
+                    .filter(|id| !id.trim().is_empty())
+                    .map(|id| id.into_owned()),
+                start: prompt.trim_start().chars().take(40).collect(),
+                leader,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #3038: the cases `page_script_cases.json` does not have: what the
+    /// scanner reads as the browser does past them, and the two ways it errs.
+    #[test]
+    fn scripts_are_found_as_the_desktop_finds_them() {
+        for scripted in [
+            "<noscript><script>run()</script></noscript>",
+            "<a href=javascript:run()>Go</a>",
+            "<a href='\u{1} javascript&colon;run()'>Go</a>",
+            "<a/onclick=run()>Go</a>",
+        ] {
+            assert!(has_scripts(scripted), "{scripted}");
+        }
+        for inert in [
+            "<textarea><script>run()</script></textarea>",
+            "<a href=\"java script:run()\">Go</a>",
+            "<a title=\"javascript:run()\" href=\"#on\">Go</a>",
+            "<a href=\"é\">Go</a>",
+        ] {
+            assert!(!has_scripts(inert), "{inert}");
+        }
+        // Read otherwise than a browser reads them, without harm.
+        assert!(has_scripts("<plaintext><script>"));
+        assert!(!has_scripts("<!--><script>run()</script>"));
+    }
 
     const PAGE: &str = "<!doctype html><html><head><style>p{} /* <section id=\"a\"> */</style></head><body><!-- <section id=\"b\"></section> --><section id=\"a\"><h2>A</h2><section id=\"inner\"><p>x</p></section><p>after</p></section><section id='b' class=x><img src=\"data:,\"><p>b</p></section></body></html>";
 
@@ -944,6 +1106,10 @@ mod tests {
             ("&Colon;", "&Colon;"),
             ("&amp;colon;", "&amp;colon;"),
             ("a & b &", "a & b &"),
+            ("&sol;&excl;&num;", "/!#"),
+            ("&ensp;&nbsp;&ThickSpace;", "\u{2002}\u{a0}\u{205f}\u{200a}"),
+            ("&nbsp/x &nbsp", "\u{a0}/x \u{a0}"),
+            ("&nbsp=x &nbspx", "&nbsp=x &nbspx"),
         ] {
             assert_eq!(decode_char_refs(raw), decoded, "{raw}");
         }

@@ -49,6 +49,8 @@ pub mod claude;
 pub mod locate;
 pub mod run_usage;
 pub mod usage_file;
+#[cfg(windows)]
+mod windows_files;
 
 use super::AttrKey;
 use super::ci::CiState;
@@ -467,17 +469,15 @@ pub enum UsageSource {
     NoChannel,
 }
 
-/// The [`UsageSource`] for a run of `agent`. Devin's own telemetry is
-/// documented to carry token counts, but the deck receives none of it and
-/// found no local record of Devin's usage, so a Devin run has no channel;
-/// nor has an arbitrary command. Antigravity has none wired yet (PRD #211).
+/// The [`UsageSource`] for a run of `agent`. An arbitrary command has no
+/// channel, and Antigravity has none wired yet (PRD #211).
 pub fn usage_source(agent: &crate::event::AgentType) -> UsageSource {
     use crate::event::AgentType;
     match agent {
         AgentType::ClaudeCode => UsageSource::ClaudeTranscript,
         AgentType::Codex => UsageSource::CodexRollout,
         AgentType::Pi | AgentType::OpenCode => UsageSource::UsageFile,
-        AgentType::Devin | AgentType::Antigravity | AgentType::None => UsageSource::NoChannel,
+        AgentType::Antigravity | AgentType::None => UsageSource::NoChannel,
     }
 }
 
@@ -776,8 +776,8 @@ pub fn combine_sessions(parts: Vec<AgentUsage>) -> AgentUsage {
 }
 
 /// The usage of a run whose agent the deck has no usage channel for — an
-/// arbitrary command, or Devin, whose own telemetry the deck does not
-/// receive: every value [`Unavailable::NoChannel`], never zero.
+/// arbitrary command, or Antigravity, whose usage the deck does not
+/// read: every value [`Unavailable::NoChannel`], never zero.
 pub fn no_usage_channel() -> AgentUsage {
     AgentUsage {
         models: usage_unavailable(Unavailable::NoChannel),
@@ -1532,14 +1532,14 @@ impl<S: LineSummary> JsonlReader<S> {
                 "not a regular file",
             ));
         }
-        if !owned_by_this_user(&meta) {
+        if !owned_by_this_user(&file, &meta) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "owned by another user",
             ));
         }
         self.born = meta.created().ok();
-        let identity = file_identity(&meta);
+        let identity = file_identity(&file, &meta);
         let end = meta.len();
         if (self.identity.is_some() && identity != self.identity) || end < self.offset {
             self.restart();
@@ -1647,15 +1647,15 @@ fn open_regular(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn open_regular(path: &Path) -> io::Result<File> {
-    File::open(path)
+    windows_files::open_itself(path, 0)
 }
 
 /// Whether the opened file belongs to the user this process runs as: a
 /// reader never takes another user's file as an agent's record.
 #[cfg(unix)]
-fn owned_by_this_user(meta: &std::fs::Metadata) -> bool {
+fn owned_by_this_user(_file: &File, meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     meta.uid() == effective_uid()
 }
@@ -1667,20 +1667,21 @@ pub(crate) fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-#[cfg(not(unix))]
-fn owned_by_this_user(_meta: &std::fs::Metadata) -> bool {
-    true
+#[cfg(windows)]
+fn owned_by_this_user(file: &File, _meta: &std::fs::Metadata) -> bool {
+    windows_files::owned_by_this_user(file)
 }
 
+/// What tells the opened file from another that took its name.
 #[cfg(unix)]
-fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+pub(crate) fn file_identity(_file: &File, meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     Some((meta.dev(), meta.ino()))
 }
 
-#[cfg(not(unix))]
-fn file_identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
-    None
+#[cfg(windows)]
+pub(crate) fn file_identity(file: &File, _meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    crate::platform::held_dir::file_identity(file)
 }
 
 /// Whether a line could be a record its reader uses: the cheap pre-filter
@@ -3192,6 +3193,26 @@ pub fn work_item_attributes(item: &WorkItemRecord) -> Vec<AccountingAttribute> {
     out
 }
 
+/// Make the directory `link` lead to `target`: a symlink, or on Windows a
+/// junction, which needs no privilege.
+#[cfg(test)]
+pub(crate) fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            // `mklink` takes a `/` in a path for a switch, so `\` only.
+            .arg(link.components().collect::<std::path::PathBuf>())
+            .arg(target.components().collect::<std::path::PathBuf>())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4592,14 +4613,11 @@ mod tests {
         );
         std::fs::rename(&other, &path).unwrap();
         reader.poll().unwrap();
-        #[cfg(unix)]
-        {
-            assert_eq!(reader.stats().restarts, 2);
-            assert_eq!(
-                reader.summary().tokens_by_model.get(&None),
-                Some(&tokens(60, 6))
-            );
-        }
+        assert_eq!(reader.stats().restarts, 2);
+        assert_eq!(
+            reader.summary().tokens_by_model.get(&None),
+            Some(&tokens(60, 6))
+        );
     }
 
     #[test]
@@ -4726,6 +4744,36 @@ mod tests {
         assert_eq!(got, Err(io::ErrorKind::InvalidInput));
     }
 
+    /// PRD #2828: a record another user owns is not read as this user's
+    /// agent's, on Windows as on Unix.
+    #[cfg(windows)]
+    #[test]
+    fn another_users_file_is_refused() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("rollout-other.jsonl");
+        let mut file = File::create(&path).unwrap();
+        write_lines(&mut file, &[&token_count(7, 0, 1, 1.0, 5)]);
+        drop(file);
+        let mut reader = CodexUsageReader::new(&path);
+        reader.poll().unwrap();
+        // The built-in Guests group. Giving a file away takes an
+        // administrator, which CI's runner is.
+        let given = std::process::Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/setowner", "*S-1-5-32-546"])
+            .output()
+            .unwrap();
+        if !given.status.success() {
+            assert!(std::env::var_os("CI").is_none(), "{given:?}");
+            eprintln!("SKIP: this account cannot give a file to another: {given:?}");
+            return;
+        }
+        let mut reader = CodexUsageReader::new(&path);
+        let err = reader.poll().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        assert!(reader.summary().tokens_by_model.is_empty());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_symlink_is_refused() {
@@ -4745,7 +4793,6 @@ mod tests {
     /// The policy today: only the final component is refused as a symlink,
     /// and a symlinked parent directory is followed. Confining the reader to
     /// a trusted root is #1858's decision; this test changes with it.
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_parent_directory_is_followed() {
         let dir = crate::test_temp::tempdir().unwrap();
@@ -4754,7 +4801,7 @@ mod tests {
         let mut file = File::create(real.join("rollout.jsonl")).unwrap();
         write_lines(&mut file, &[&token_count(7, 0, 1, 1.0, 5)]);
         let linked = dir.path().join("linked");
-        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        link_dir(&real, &linked);
         let mut reader = CodexUsageReader::new(linked.join("rollout.jsonl"));
         reader.poll().unwrap();
         assert_eq!(
@@ -5601,7 +5648,10 @@ mod tests {
         assert_eq!(usage_source(&AgentType::Codex), UsageSource::CodexRollout);
         assert_eq!(usage_source(&AgentType::Pi), UsageSource::UsageFile);
         assert_eq!(usage_source(&AgentType::OpenCode), UsageSource::UsageFile);
-        assert_eq!(usage_source(&AgentType::Devin), UsageSource::NoChannel);
+        assert_eq!(
+            usage_source(&AgentType::Antigravity),
+            UsageSource::NoChannel
+        );
         assert_eq!(usage_source(&AgentType::None), UsageSource::NoChannel);
         let record = RunRecord {
             termination: command_termination(Some(EndReason::Exited), Some(0)),

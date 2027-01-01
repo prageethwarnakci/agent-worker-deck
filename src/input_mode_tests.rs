@@ -21,6 +21,70 @@ fn clock_of(reads: Vec<Option<u64>>) -> impl FnMut() -> Option<u64> {
     move || reads.next().flatten()
 }
 
+fn sampled(seq: u64, at: u64, edits_lines: bool) -> ModeSample {
+    ModeSample {
+        seq,
+        icanon: edits_lines,
+        echo: edits_lines,
+        sampled_mono_ns: at,
+        sample_done_mono_ns: at,
+    }
+}
+
+/// PRD #2828: a step that finds the newest report too old waits for the next
+/// one, and takes only what was sampled since it began to.
+#[test]
+fn a_step_waits_for_a_late_report_and_takes_only_a_newer_one() {
+    let t0 = 10_000 * MS;
+    let stale = t0 + MODE_MAX_AGE_NS + MS;
+    let wait = MODE_LATE_WAIT.as_nanos() as u64;
+    let store_with = |samples: &[(ModeSample, u64)]| {
+        let mut store = InputModeStore::default();
+        for (sample, now) in samples {
+            store.accept(WRAPPER, *sample, *now).unwrap();
+        }
+        store
+    };
+    let old = store_with(&[(sampled(1, t0, false), t0)]);
+
+    // A report that counts is taken at once, as without a wait.
+    assert_eq!(old.for_step(&mut None, t0 + MODE_MAX_AGE_NS), Some(Ok(())));
+
+    // None comes: refused at the bound, a little over one interval later.
+    let mut late = None;
+    assert_eq!(old.for_step(&mut late, stale), None);
+    assert_eq!(old.for_step(&mut late, stale + wait - MS), None);
+    let refused = Some(Err(ModeClause::Stale));
+    assert_eq!(old.for_step(&mut late, stale + wait), refused);
+    assert_eq!(late, None, "the next step waits anew");
+    assert!(MODE_LATE_WAIT > MODE_REASSERT && MODE_LATE_WAIT < 2 * MODE_REASSERT);
+
+    // 200 ms late.
+    let at = stale + 200 * MS;
+    let next = store_with(&[(sampled(1, t0, false), t0), (sampled(2, at, false), at)]);
+    let mut late = Some(stale);
+    assert_eq!(next.for_step(&mut late, at), Some(Ok(())));
+
+    // 200 ms late, and from before the step: the one after it is waited for.
+    let before = store_with(&[
+        (sampled(1, t0, false), t0),
+        (sampled(2, stale - MS, false), at),
+    ]);
+    let mut late = Some(stale);
+    assert_eq!(before.for_step(&mut late, at), None);
+    assert_eq!(before.for_step(&mut late, stale + wait), refused);
+
+    // 200 ms late with the mode changed, whenever it was sampled.
+    for sampled_at in [stale - MS, at] {
+        let edits = store_with(&[
+            (sampled(1, t0, false), t0),
+            (sampled(2, sampled_at, true), at),
+        ]);
+        let mut late = Some(stale);
+        assert_eq!(edits.for_step(&mut late, at), Some(Err(ModeClause::Cooked)));
+    }
+}
+
 /// Scenario: The producer's clock reads t0, the inner PTY reports both bits clear, and the clock has moved on by more than the age bound when it is read again, as for a wrapper starved in the middle of its read. The producer discards the sample as a wide sample instead of reporting it, and the same observation offered to the daemon's store anyway is refused.
 #[spec("inbox/doorbell/054")]
 #[test]
@@ -445,7 +509,9 @@ const FAKE_DAEMON: &str = "DAD_TEST_FAKE_INPUT_MODE_DAEMON";
 const FAKE_DAEMON_TEST: &str = "input_mode::tests::fake_daemon_process";
 
 /// A fake daemon for 052: where it listens, where it logs every line it
-/// reads, and how it answers (`supported`, `no_field`, `silent`, `old`).
+/// reads, and how it answers (`supported`, `no_field`, `silent`, `old`, or
+/// `slow_first`: as `supported`, its first probe's answer coming after the
+/// send's deadline).
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct FakeDaemon {
     sock: PathBuf,
@@ -463,9 +529,13 @@ fn fake_daemon_process() {
     };
     let spec: FakeDaemon = serde_json::from_str(&spec).expect("the fake daemon's spec");
     let listener = std::os::unix::net::UnixListener::bind(&spec.sock).expect("bind");
+    let slow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        spec.answer == "slow_first",
+    ));
     for conn in listener.incoming() {
         let Ok(conn) = conn else { continue };
         let spec = spec.clone();
+        let slow = std::sync::Arc::clone(&slow);
         std::thread::spawn(move || {
             let mut writer = conn.try_clone().expect("clone");
             for line in std::io::BufReader::new(conn).lines() {
@@ -480,8 +550,13 @@ fn fake_daemon_process() {
                     .ok()
                     .and_then(|v| v["message_type"].as_str().map(str::to_string));
                 let answer = match (spec.answer.as_str(), kind.as_deref()) {
-                    ("supported", Some("hook_capabilities")) => Some(SUPPORTED.to_string()),
-                    ("supported", Some("input_mode")) => {
+                    ("supported" | "slow_first", Some("hook_capabilities")) => {
+                        if slow.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            std::thread::sleep(MODE_SEND_TIMEOUT * 2);
+                        }
+                        Some(SUPPORTED.to_string())
+                    }
+                    ("supported" | "slow_first", Some("input_mode")) => {
                         serde_json::to_string(&crate::event::SignalAck::accepted()).ok()
                     }
                     ("no_field", Some("hook_capabilities")) => {
@@ -1047,4 +1122,56 @@ fn doorbell_052_a_dripping_daemon_does_not_hold_the_sender() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Scenario: A daemon stays silent on probe after probe with the connection open. Each silence is remembered, with nothing written on a connection before its wait is over; the first connection after it asks again, and the wait doubles from the first one to the longest. When the daemon then answers that it stores reports, that connection carries one, and later ones carry theirs with no probe.
+#[spec("inbox/doorbell/052")]
+#[test]
+fn doorbell_052_a_silent_daemon_is_asked_again_after_a_growing_wait() {
+    let mut cache = VerdictCache::default();
+    let mut waits = Vec::new();
+    for asked in 1..=6 {
+        let mut silent = Scripted::new(vec![]);
+        let (outcome, _) = exchange(&mut silent, id(1, 1), &mut cache, PROBE, REPORT, soon());
+        assert_eq!(outcome, Exchange::Withheld { probed: true }, "ask {asked}");
+        assert_eq!(silent.lines(), vec![PROBE], "ask {asked}");
+        let mut early = Scripted::answering(SUPPORTED);
+        let (outcome, _) = exchange(&mut early, id(1, 1), &mut cache, PROBE, REPORT, soon());
+        assert_eq!(outcome, Exchange::Withheld { probed: false });
+        assert!(early.written.is_empty(), "ask {asked}: not yet due");
+        let silence = cache.entries.last_mut().and_then(|entry| entry.2.as_mut());
+        let silence = silence.expect("the silence is remembered");
+        waits.push(silence.wait.as_secs());
+        // Its wait is over.
+        silence.again_at = Instant::now();
+    }
+    assert_eq!(waits, [5, 10, 20, 40, 60, 60]);
+    let mut answered = Scripted::answering(SUPPORTED);
+    let (outcome, _) = exchange(&mut answered, id(1, 1), &mut cache, PROBE, REPORT, soon());
+    assert!(matches!(outcome, Exchange::Sent { probed: true, .. }));
+    assert_eq!(answered.lines(), vec![PROBE, REPORT]);
+    let mut later = Scripted::new(vec![]);
+    let (outcome, _) = exchange(&mut later, id(1, 1), &mut cache, PROBE, REPORT, soon());
+    assert!(matches!(outcome, Exchange::Sent { probed: false, .. }));
+}
+
+/// Scenario: A wrapper's real sender posts fresh samples to a daemon that stores them but answers the first probe only after the send has given up, as a live daemon on a machine starved for disk does. The daemon is asked again, answers, and gets the reports, instead of being left without the pane's input mode for as long as it runs.
+#[spec("inbox/doorbell/052")]
+#[test]
+fn doorbell_052_a_daemon_too_slow_once_still_gets_the_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("hook.sock");
+    let daemon = FakeDaemonProcess::start(dir.path(), &sock, "slow", "slow_first");
+    let sender = ModeSender::spawn(target(&sock), IdentityLookups::PLATFORM);
+    let mut seq = 0;
+    let deadline = Instant::now() + SILENCE_RETRY_FIRST * 4;
+    while daemon.lines().1 == 0 && Instant::now() < deadline {
+        feed(&sender, &mut seq, Duration::from_millis(200));
+    }
+    let (probes, reports) = daemon.stop();
+    sender.close();
+    assert!(
+        probes >= 2 && reports >= 1,
+        "asked again and reported to: {probes} probes, {reports} reports"
+    );
 }

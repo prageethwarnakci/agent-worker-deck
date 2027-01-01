@@ -28,6 +28,53 @@
 # shows every entry.
 
 [[release]]
+version = "0.52.6"
+
+[[release.entry]]
+kind = "removed"
+text = "Support for the Devin agent is removed. A devin command still runs in a pane, but its card shows no status."
+page = "getting-started"
+instead = "Claude Code, OpenCode, Pi, Codex or Antigravity."
+
+[[release.entry]]
+kind = "removed"
+text = "The desktop Dashboard's Fleet view is removed, with its message box and the replies above it."
+page = "brief"
+instead = "Open an agent and choose Brief for its page; write to the agent in its terminal."
+
+[[release.entry]]
+kind = "removed"
+text = "The desktop app's agent cards are removed: the Dashboard's Cards view and the Card tab."
+page = "desktop/dashboard"
+instead = "The Dashboard's table, and the agent's Brief."
+
+[[release.entry]]
+kind = "removed"
+text = "The desktop app's own pull request page is removed, with Settings → GitHub."
+page = "desktop/dashboard"
+instead = "Pull request links open in your default browser."
+
+[[release.entry]]
+kind = "new"
+text = "In the desktop app, every agent has a Brief tab beside its terminal: a page the agent composes about its work, with buttons to answer it."
+page = "brief"
+
+[[release.entry]]
+kind = "new"
+text = "A Brief in the desktop app can have forms, filters, diagrams and charts. An answer from one is sent only after you confirm its text."
+page = "brief"
+
+[[release.entry]]
+kind = "changed"
+text = "Approving a new version of an orchestration keeps earlier versions approved. An approval lapses 7 days after no running team uses it."
+page = "project-trust"
+
+[[release.entry]]
+kind = "changed"
+text = "A restored Claude Code or Codex that asks you something first now waits for your answer instead of being stopped after 30 seconds."
+page = "interrupted-work-restore"
+
+[[release]]
 version = "0.52.5"
 
 [[release.entry]]
@@ -68,4 +115,4 @@ page = "telemetry-reference"
 [[release.entry]]
 kind = "changed"
 text = "The experimental Fleet view in the desktop app updates its page in place and asks for a fresh view when you open it."
-page = "fleet-view"
+page = "brief"

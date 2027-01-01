@@ -180,6 +180,10 @@ mod fork_declined_items;
 /// Issue #1850: the OpenTelemetry spans `affected-checks --run` sends, off
 /// unless the standard `OTEL_*` variables turn them on.
 mod gate_telemetry;
+/// Issue #3074: what a gate command waited for (a build slot, or a machine
+/// short of memory, disk or CPU), which `affected-checks --run` prints and
+/// records on the command's span.
+mod gate_waits;
 /// Issues #1774 and #1808: no gh-aw workflow source quotes the API proxy's
 /// credit-exceeded error, frontmatter included, because gh-aw's conclusion job
 /// reads it back from the agent's output as a credit failure. Tests only — the
@@ -258,8 +262,8 @@ mod prd_skills;
 /// parsing `/proc`, and every property that makes that safe — the never-kill
 /// list, the two-part MCP identification, the stat-field arithmetic past a comm
 /// containing spaces, and the pid-reuse check before escalating — is a RUNTIME
-/// one that no compile step sees. Same argument `docs/develop/e2e-lanes.md` ("`--workspace`
-/// on all three aliases, and the fast-tier exceptions") records for
+/// one that no compile step sees. Same argument `docs/develop/fast-tier-tests.md`
+/// ("What belongs here") records for
 /// `clean_tmp.rs`. Tests only; driven against a synthetic `PROC_ROOT` with
 /// signals recorded rather than sent, so no test ever signals a real process.
 ///
@@ -2744,14 +2748,13 @@ mod tests {
         assert!(covers("tests/daemon_protocol.rs", false));
         assert!(covers("src/dispatch.rs", false));
 
-        // The six converted in the same commit that widened this rule, and a
+        // Those converted in the same commit that widened this rule, and a
         // name that does not exist yet — the whole point of a directory rule is
         // that a new file under `tests/` inherits it without being listed.
         assert!(covers("tests/rehydration.rs", false));
         assert!(covers("tests/pane_close.rs", false));
         assert!(covers("tests/codex_hooks_safety.rs", false));
         assert!(covers("tests/features.rs", false));
-        assert!(covers("tests/devin_hook_ingestion.rs", false));
         assert!(covers("tests/codex_hook_ingestion.rs", false));
         assert!(covers("tests/some_future_suite.rs", false));
 
@@ -3815,16 +3818,16 @@ let y = 2;"###;
         let text = "\
 ## Desktop agent cards (webview)
 
-##### desktop/agent-cards/031 — One thing.
+##### desktop/example/031 — One thing.
 - **Test:** vitest.
 
-##### desktop/agent-cards/031 — Another thing.
+##### desktop/example/031 — Another thing.
 - **Test:** vitest.
 ";
         assert!(parse_catalog_ids(text).is_empty());
         let failures = duplicate_heading_failures(&catalog_headings(text));
         assert_eq!(failures.len(), 1, "{failures:#?}");
-        assert!(failures[0].contains("`desktop/agent-cards/031` heads 2 entries"));
+        assert!(failures[0].contains("`desktop/example/031` heads 2 entries"));
     }
 
     /// A mention of an id that is not an entry heading — a deeper or shallower

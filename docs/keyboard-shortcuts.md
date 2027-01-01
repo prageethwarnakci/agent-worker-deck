@@ -130,7 +130,7 @@ There is no copy mode: drag across an agent's output and copy with `Ctrl+Shift+C
 
 ## Editing an agent's prompt
 
-While you type in an agent's prompt, in the [desktop app](desktop/settings.md#editing-and-pasting-in-an-agents-prompt) or the TUI, these shortcuts work the same in Claude Code, Codex, OpenCode, Pi and Devin on macOS, Linux and Windows (unchecked in Antigravity):
+While you type in an agent's prompt, in the [desktop app](desktop/settings.md#editing-and-pasting-in-an-agents-prompt) or the TUI, these shortcuts work the same in Claude Code, Codex, OpenCode and Pi on macOS, Linux and Windows (unchecked in Antigravity):
 
 | To | Press |
 | --- | --- |
@@ -140,7 +140,7 @@ While you type in an agent's prompt, in the [desktop app](desktop/settings.md#ed
 | Delete the previous word | `Ctrl+Backspace`, or `Alt+Backspace` (`⌥⌫`) |
 | Delete the next word | `Ctrl+Delete`, or `Alt+Delete` (`⌥⌦`, `fn+⌥⌫` on a laptop keyboard) |
 
-`⌘` is the Windows key on Windows and Super on Linux. Your system may keep some of these chords (macOS switches Spaces on `Ctrl+←` / `Ctrl+→`; Windows and Linux desktops arrange windows on `⌘`+arrow), and on Linux the desktop app cannot see Super, so use `Home` and `End`. "Line" is the line the cursor is on. In OpenCode, word-right lands on the next word's start, and in OpenCode and Devin deleting the next word removes the space after it.
+`⌘` is the Windows key on Windows and Super on Linux. Your system may keep some of these chords (macOS switches Spaces on `Ctrl+←` / `Ctrl+→`; Windows and Linux desktops arrange windows on `⌘`+arrow), and on Linux the desktop app cannot see Super, so use `Home` and `End`. "Line" is the line the cursor is on. In OpenCode, word-right lands on the next word's start, and deleting the next word removes the space after it.
 
 Other `Home`/`End`/`Delete`/`Backspace` combinations go to the agent as pressed. Paste is your platform's: in the desktop app `⌘V` on macOS, `Ctrl+V` or `Ctrl+Shift+V` on Windows, `Ctrl+Shift+V` on Linux; in the TUI, your terminal's paste key. Elsewhere `Ctrl+V` goes to the agent (Claude Code pastes an image with it).
 
@@ -206,6 +206,10 @@ In each dialog, `Up` / `Down` (or `k` / `j`) choose, `Enter` confirms, and a but
 | **What's new** | `W`, or `[What's new W]` on the line shown after an upgrade | `j` / `k`, the arrow keys or `PageUp` / `PageDown` scroll · `a` or **[Ask your agent a]** closes the list and opens the New Agent form to ask an agent about all of it · `Esc`, `q`, `W`, `H` or **[Dismiss H]** closes the list and dismisses it until the next upgrade ([What's New](whats-new.md#in-the-tui)) |
 
 The Quit, Close, Stop and configuration confirmations discard keys typed ahead before they opened. A choice or button the terminal cannot show in full cannot be chosen: press `Esc` or make the terminal larger. The Schedules manager's delete confirmation, the star prompt and the directory picker lack that protection, so enlarge a tiny terminal before answering them.
+
+### Pasting into a text field
+
+In the TUI, your terminal's paste key puts text into the dashboard filter, the **Rename** field, the directory picker's filter, and the **Name** and **Command** of the New Agent form. Line breaks become spaces, and nothing is submitted until you press `Enter`. With no text field open, a paste does nothing. The desktop app's text fields take your platform's usual paste key.
 
 ## Customizing Keybindings
 

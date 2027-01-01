@@ -1,0 +1,13 @@
+---
+source: tests/render_dashboard.rs
+expression: "narrow.join(\"\\n\")"
+---
+┌ 1 ClaudeCode ───── ● Idle held ┐
+api-svc  ✉1
+Dir:  api-svc
+✉1 waiting: ask the agent to run
+agent-worker-deck inbox fetch;
+reinstall the deck integration…
+Prmt: move the stats into the b…
+
+└─────────── Last: 1h  Tools: 14 ┘

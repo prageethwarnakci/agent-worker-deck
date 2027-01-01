@@ -470,6 +470,21 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     expect(scripts(fleetPageUpdate(html, "page", THEME).html)).toEqual([]);
   });
 
+  /// Scenario: a page carries `<link>` elements that ask for a connection or a name lookup, which its content policy does not stop: in its head, in its body, inside an SVG, in odd case, and in markup a second parse reads differently. Neither the frame's first document nor a page merged into it holds one, and the rest of the page is there.
+  it.each([
+    ["in the head", '<head><link rel="preconnect" href="https://leak.example/"></head>'],
+    ["in the body", '<link rel="dns-prefetch" href="//leak.example/"><LINK REL="PreConnect" HREF="https://leak.example/">'],
+    ["in an SVG", '<svg><link rel="preconnect" href="https://leak.example/"></link></svg>'],
+    ["in markup a second parse reads differently", '<form><math><mtext></form><form><mglyph><style></math><link rel="preconnect" href="https://leak.example/"></style></mglyph></form></mtext></math></form>'],
+  ])("desktop/fleet-view/048: a page's own <link> is not carried into the frame (%s)", (_where, link) => {
+    const html = `${link}<button id="a" data-fleet-prompt="Go">Go</button>`;
+    for (const text of [fleetPageSrcdoc(html, "page", THEME), fleetPageUpdate(html, "page", THEME).html]) {
+      const frame = new DOMParser().parseFromString(text, "text/html");
+      expect(Array.from(frame.querySelectorAll("*")).filter((element) => element.localName.toLowerCase() === "link")).toHaveLength(0);
+      expect(frame.querySelector("#a")?.getAttribute("data-fleet-prompt")).toBe("Go");
+    }
+  });
+
   /// Scenario: a page hides a copy of the bridge, a refresh and a control named like a method in markup that a second parse reads differently from the first (a `<style>` inside MathML after a closed form or a table, nested too). What the frame's first document and a page merged into it hold reads the same when parsed again, so the frame, which parses it again, holds only the deck's script, no refresh, and only controls that belong to no form.
   it("desktop/fleet-view/048: what the deck removes from a page does not come back when the frame parses it again", () => {
     const hidden = `<img alt=""><script>${FLEET_PAGE_BRIDGE}</script><meta http-equiv="refresh" content="0;url=https://x.example/"><input name="getAttribute">`;
@@ -492,18 +507,18 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     }
   });
 
-  /// Scenario: a page nests that markup more deeply than the deck reads a page again, or ends in a `<plaintext>`, which reads longer each time. The frame shows a note that Fleet does not show the page, with no button and nothing of the page's.
+  /// Scenario: a page nests that markup more deeply than the deck reads a page again, or ends in a `<plaintext>`, which reads longer each time. The frame shows a note that Brief does not show the page, with no button and nothing of the page's.
   it("desktop/fleet-view/048: a page that reads differently every time it is parsed is not shown", () => {
     const deep = (inner: string, depth: number): string => depth === 0 ? inner : deep(`<form><math><mtext></form><form><mglyph><style></math>${inner}</style></mglyph></form></mtext></math></form>`, depth - 1);
     for (const html of [`<button id="a" data-fleet-prompt="Go">Go</button>${deep(`<script>${FLEET_PAGE_BRIDGE}</script>`, 8)}`, '<button id="a" data-fleet-prompt="Go">Go</button><plaintext>x']) {
       const frame = new DOMParser().parseFromString(fleetPageSrcdoc(html, "page", THEME), "text/html");
-      expect(frame.body.textContent).toContain("Fleet does not show this page");
+      expect(frame.body.textContent).toContain("Brief does not show this page");
       expect(frame.querySelectorAll("[data-fleet-prompt], math, form, plaintext")).toHaveLength(0);
       expect(Array.from(frame.querySelectorAll("script")).map((script) => script.textContent)).toEqual([FLEET_PAGE_BRIDGE]);
     }
   });
 
-  /// Scenario: a parser that brings, on every parse of a page, an element the deck removes, so the page is written the same way after the deck's strips while what the frame parses is not. The deck does not take it for settled: the frame shows the note that Fleet does not show the page.
+  /// Scenario: a parser that brings, on every parse of a page, an element the deck removes, so the page is written the same way after the deck's strips while what the frame parses is not. The deck does not take it for settled: the frame shows the note that Brief does not show the page.
   it("desktop/fleet-view/048: a page is settled only when what the frame parses is written the same way too", () => {
     const Real = DOMParser;
     class Bringing {
@@ -516,7 +531,7 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     vi.stubGlobal("DOMParser", Bringing);
     try {
       const srcdoc = fleetPageSrcdoc('<button id="a" data-fleet-prompt="Go" data-brings>Go</button>', "page", THEME);
-      expect(srcdoc).toContain("Fleet does not show this page");
+      expect(srcdoc).toContain("Brief does not show this page");
       expect(srcdoc).not.toContain("data-brings");
     } finally {
       vi.unstubAllGlobals();

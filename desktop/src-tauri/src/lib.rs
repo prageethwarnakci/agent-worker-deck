@@ -1,3 +1,4 @@
+mod agent_page;
 mod agent_permission;
 mod agent_view;
 // PRD #211: the Antigravity experimental notice, the TUI's in the desktop's dialog.
@@ -16,17 +17,16 @@ mod endpoint_test;
 #[cfg(test)]
 mod endpoint_field_parity;
 mod endpoint_tunnels;
-// Tests only: the lock and restoring guard every test that writes the
-// process-global experimental flag shares. No item outside `#[cfg(test)]`.
-#[cfg(test)]
-mod features_lock;
 mod generation;
 mod interrupted_work;
 // The local deck's address, read in one place so the tests have one seam to move
 // it with instead of the process-wide environment variable (issue #1078).
+mod github_page;
 mod local_deck;
-/// PRD #1401: the in-app pull request browser.
-mod pr_browser;
+mod old_github_sign_in;
+mod question_notification;
+#[cfg(test)]
+mod webview_boundary_tests;
 // Tests only: the counted sweep that keeps `dto::DeckScope` from decaying into
 // a convention (issue #1116). No item outside `#[cfg(test)]`, so it adds
 // nothing to a normal build.
@@ -45,6 +45,7 @@ mod selection_saves;
 // (the app and the CLI beside it) on the root crate's shared core.
 mod self_upgrade;
 mod settings;
+mod single_instance;
 mod star_prompt;
 mod terminal;
 mod trust_review;
@@ -182,16 +183,13 @@ async fn prepare_orchestration_launch<D: OrchestrationDaemon + Sync>(
 /// `DaemonCapabilities::prepare_orchestration_spelling`'s uniform withhold
 /// sentence.
 ///
-/// The daemon strikes both spellings of the prepare verb (`prepare-orchestration`
+/// A daemon strikes both spellings of the prepare verb (`prepare-orchestration`
 /// and its legacy `prepare-workflow`, issue #1045) from `DAEMON_CAPABILITIES`
-/// where the
-/// publish cannot deliver the owner-only guarantee it documents — the mode
-/// bits, the `O_NOFOLLOW | O_DIRECTORY` open and the group/other-write refusal
-/// are all Unix, and the constant is `#[cfg(not(unix))]`-narrowed to the two
-/// read-only verbs. It also refuses the verb outright there, with
-/// `unsupported-platform`; but a client that gates on the capability never
-/// reaches that refusal, so without this the *only* thing the user would see is
-/// a sentence about capability advertisement.
+/// where the publish cannot deliver the owner-only guarantee it documents. A
+/// Windows daemon from before PRD #2828 does. It also refuses the verb outright
+/// there, with `unsupported-platform`; but a client that gates on the capability
+/// never reaches that refusal, so without this the *only* thing the user would
+/// see is a sentence about capability advertisement.
 ///
 /// The inference is narrow on purpose, and each clause is load-bearing:
 ///
@@ -224,9 +222,8 @@ fn ensure_daemon_can_prepare(
     Err(format!(
         "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon offers the project verbs but cannot \
          prepare an orchestration, which is what a daemon does when its platform cannot give the \
-         published orchestrator context an owner-only guarantee. Nothing was started. Activate this \
-         orchestration from the TUI on that daemon's own host, or point the app at a daemon on a Unix \
-         host."
+         published orchestrator context an owner-only guarantee. Nothing was started. Update the \
+         deck on that machine and restart its daemon, or point the app at another deck."
     ))
 }
 
@@ -970,7 +967,12 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
                     failure.indeterminate,
                 )
                 .await;
-                (safe_message(failure.message), uncertain)
+                // PRD #2828: the deck's sentence alone, as the TUI shows it
+                // (CLAUDE.md rule 22). The dialog strips a label only at the
+                // front of a message, and this one goes into the middle.
+                let message = dot_agent_deck::daemon_client::start_refusal_words(&failure.message)
+                    .unwrap_or(&failure.message);
+                (safe_message(message), uncertain)
             }
         };
         let rollback = rollback_orchestration_agents(daemon, &started).await;
@@ -1154,10 +1156,10 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
     // reason the selection is — a start that lands before the task is first
     // polled must still be an edge the loop observes.
     let mut refetch = state.refetch_signal(&key);
-    // PRD #2374: whether the webview consumes cards, subscribed here for the
+    // PRD #3014: whether a Brief was opened, subscribed here for the
     // selection's reason — a request that lands before the task is first
     // polled is still an edge the loop observes.
-    let mut cards = state.agent_cards_signal();
+    let mut briefs = state.brief_doorbells_signal();
     let handle = tauri::async_runtime::spawn(async move {
         // PRD #741 M4(b): the incremental agent list. It belongs to this task
         // and to nothing else — it is only ever correct while this task's
@@ -1180,16 +1182,16 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // `ListAgents` after it. Only the RESP that CONFIRMS the
             // subscription is bounded — the event frames that follow are
             // long-lived by design and are read by `spawn_event_reader`.
-            // PRD #2374 (review B1): opted into the agent-card doorbells, which
-            // a daemon forwards only to a subscriber that asked — and only
-            // once the webview asked for cards (`agent_cards_consume`), so a
-            // daemon serving a webview that shows none runs no card watcher
-            // for it. Marked seen here: a request that lands from now on is an
-            // edge `watch_one_subscription` re-subscribes on.
-            let with_cards = *cards.borrow_and_update();
+            // PRD #2374 (review B1): opted into the Brief doorbells, which a
+            // daemon forwards only to a subscriber that asked — and only once
+            // a Brief was opened (`get_brief`), so a daemon serving an app
+            // that shows none runs no watcher for it. Marked seen here: a
+            // request that lands from now on is an edge
+            // `watch_one_subscription` re-subscribes on.
+            let with_briefs = *briefs.borrow_and_update();
             let subscribe = async {
-                if with_cards {
-                    daemon.client.subscribe_events_with_agent_cards().await
+                if with_briefs {
+                    daemon.client.subscribe_events_with_fleet_views().await
                 } else {
                     daemon.client.subscribe_events().await
                 }
@@ -1220,6 +1222,11 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // starts from here rather than firing once on a stale edge.
             selection.mark_unchanged();
             let (events, reader) = spawn_event_reader(subscription);
+            // PRD #3014: a Brief may have changed while no doorbell was heard,
+            // so whatever Briefs of this deck the webview holds are read again.
+            if with_briefs {
+                emit_brief_changes(&app, &endpoint, None);
+            }
             // PRD #1886: while this deck's events are watched, the app can
             // show its "Let agents stop the deck?" question, so the deck is
             // told someone may answer it. Ended with the subscription below,
@@ -1233,8 +1240,8 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
                 events,
                 &mut selection,
                 &mut refetch,
-                &mut cards,
-                with_cards,
+                &mut briefs,
+                with_briefs,
             )
             .await;
             // The subscription is left whatever ended it: its reader goes now,
@@ -1242,10 +1249,10 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // the next event on a deck that may send none (PR #2378 review).
             drop(reader);
             drop(permission_watch);
-            // PRD #2374: the webview asked for cards while this subscription
-            // ran without their doorbells. The link is healthy, so it is kept
-            // and the watcher re-subscribes at once, with them.
-            if ended == SubscriptionEnd::CardsRequested {
+            // PRD #3014: a Brief was opened while this subscription ran without
+            // the doorbells. The link is healthy, so it is kept and the watcher
+            // re-subscribes at once, with them.
+            if ended == SubscriptionEnd::BriefDoorbellsWanted {
                 continue;
             }
             // PRD #741 M4(a): the event stream ended. That is this watcher's
@@ -1375,9 +1382,9 @@ enum SubscriptionEnd {
     /// The user chose a different deck, so this subscription is against the
     /// wrong one.
     SelectionChanged,
-    /// PRD #2374: the webview asked for agent cards and this subscription
-    /// has no card doorbells. Nothing is wrong with the link.
-    CardsRequested,
+    /// PRD #3014: a Brief was opened and this subscription has no doorbells
+    /// for it. Nothing is wrong with the link.
+    BriefDoorbellsWanted,
 }
 
 /// The refresh loop for one subscription: fold what arrives, re-emit at the
@@ -1390,9 +1397,9 @@ enum SubscriptionEnd {
 /// the only deck this call ever names — the fold it fills, the events it stamps
 /// and the snapshot it emits are all that deck's.
 ///
-/// PRD #2374: `cards` and `with_cards` are the webview's card request and
-/// whether this subscription was made with the card doorbells; kept as two
-/// plain arguments beside the other signals rather than a struct of one use.
+/// PRD #3014: `briefs` and `with_briefs` are whether a Brief was opened and
+/// whether this subscription was made with the doorbells; kept as two plain
+/// arguments beside the other signals rather than a struct of one use.
 #[allow(clippy::too_many_arguments)]
 async fn watch_one_subscription(
     app: &AppHandle,
@@ -1402,8 +1409,8 @@ async fn watch_one_subscription(
     mut events: tokio::sync::mpsc::Receiver<BroadcastMsg>,
     selection: &mut tokio::sync::watch::Receiver<u64>,
     refetch: &mut tokio::sync::watch::Receiver<u64>,
-    cards: &mut tokio::sync::watch::Receiver<bool>,
-    with_cards: bool,
+    briefs: &mut tokio::sync::watch::Receiver<bool>,
+    with_briefs: bool,
 ) -> SubscriptionEnd {
     let mut reconcile = tokio::time::interval(RECONCILE_INTERVAL);
     reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1420,10 +1427,10 @@ async fn watch_one_subscription(
     // is aborting this task — so a closed channel cannot complete the arm on
     // every pass and spin the loop.
     let mut refetch_open = true;
-    // PRD #2374: watched only while this subscription has no card doorbells;
+    // PRD #3014: watched only while this subscription has no Brief doorbells;
     // cleared, like `refetch_open`, once the sender is gone so a closed
     // channel cannot spin the loop.
-    let mut cards_open = !with_cards;
+    let mut briefs_signal_open = !with_briefs;
 
     let mut last_refresh: Option<tokio::time::Instant> = None;
     loop {
@@ -1446,12 +1453,12 @@ async fn watch_one_subscription(
                 Ok(()) => view.mark_reconcile_due(),
                 Err(_) => refetch_open = false,
             },
-            // PRD #2374: the webview asked for cards; this subscription has
-            // no doorbells for them, so it is replaced by one that does.
-            changed = cards.changed(), if cards_open => match changed {
-                Ok(()) if *cards.borrow_and_update() => return SubscriptionEnd::CardsRequested,
+            // PRD #3014: a Brief was opened; this subscription has no doorbells
+            // for it, so it is replaced by one that does.
+            changed = briefs.changed(), if briefs_signal_open => match changed {
+                Ok(()) if *briefs.borrow_and_update() => return SubscriptionEnd::BriefDoorbellsWanted,
                 Ok(()) => {}
-                Err(_) => cards_open = false,
+                Err(_) => briefs_signal_open = false,
             },
             // PRD #741 M9: returns BEFORE the refresh below, deliberately, and
             // the shape is kept — but PRD #742 M3 changed what it buys, so the
@@ -1525,208 +1532,76 @@ async fn watch_one_subscription(
         }
         let snapshot = snapshot_with(endpoint, links, Some(view)).await;
         emit_snapshot(app, &snapshot);
-        // PRD #2374: the cards ride the same coalesced refresh — re-read on a
-        // new subscription, on a card's doorbell and on the reconciliation
-        // tick. A deck whose daemon has no cards emits nothing, and nothing is
-        // read until the webview asked for cards.
-        if view.take_cards_due() && with_cards {
-            emit_agent_cards(app, endpoint, links).await;
-        }
-        // PRD #2557: a fleet-view doorbell (a view stored, a request sent or
-        // gone unanswered, a delivery that changed) re-reads the deck's fleet
-        // views, as a card's doorbell re-reads its cards. The doorbells ride
-        // the card subscription, so nothing is read before the webview asked
-        // for cards; a daemon without fleet views emits nothing. A membership
-        // change or the reconciliation tick re-reads them only while Fleet is
-        // on screen (`fleet_view_open`).
-        let fleet_open = app.state::<DesktopState>().fleet_open();
-        if view.take_fleet_views_due(fleet_open) && with_cards {
-            emit_fleet_views(app, endpoint, links).await;
+        // PRD #3014: a doorbell (a page stored, a request sent or gone
+        // unanswered, a delivery that moved) names an agent's pane. The deck is
+        // read again only for a Brief the webview holds, by the webview.
+        let changed = view.take_brief_changes();
+        if with_briefs && !changed.is_empty() {
+            emit_brief_changes(app, endpoint, Some(changed));
         }
         last_refresh = Some(tokio::time::Instant::now());
     }
 }
 
-/// PRD #2374: the `desktop://agent-cards` payload — one deck's cards as its
-/// daemon computed them. `entries` are passed through as the daemon sent
-/// them: the desktop computes nothing about status, needs-you, actions or
-/// order (CLAUDE.md rule 18).
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct DesktopAgentCards {
-    deck_id: String,
-    instance_id: String,
-    revision: u64,
-    entries: Vec<dot_agent_deck::agent_cards::AgentCardEntry>,
-    catalog_errors: Vec<String>,
-    /// Issue #2418: the daemon advertised the card tree, so each entry's
-    /// `parent`, `rollup` and `checked_refs` are its own (the shared client
-    /// drops them otherwise). `false` for an older daemon, whose cards the
-    /// webview draws as roots with no roll-up.
-    tree: bool,
-    /// Issue #2399: the daemon advertised batch card actions, so the webview
-    /// may offer them (`agent_card_invoke_batch`). `false` for an older
-    /// daemon, which the shared client never sends a batch.
-    batch: bool,
-    /// Issue #2399 (PR #2491 scope extension): the daemon advertised the
-    /// card-action editor's request, so the webview may edit its card
-    /// actions (`agent_card_catalog_edit`). `false` for an older daemon,
-    /// whose actions the editor shows read-only.
-    catalog_edit: bool,
-}
-
-impl DesktopAgentCards {
-    fn new(endpoint: &Endpoint, answer: dot_agent_deck::daemon_client::AgentCardsAnswer) -> Self {
-        let list = answer.list;
-        Self {
+/// PRD #3014: tell the webview whose Brief on `endpoint` changed
+/// (`desktop://brief`): the agents in `panes`, or with `None` any of them.
+fn emit_brief_changes(app: &AppHandle, endpoint: &Endpoint, panes: Option<Vec<String>>) {
+    let _ = app.emit(
+        "desktop://brief",
+        crate::dto::BriefChangedDto {
             deck_id: crate::dto::deck_wire_id(endpoint),
-            instance_id: list.instance_id,
-            revision: list.revision,
-            entries: list.entries,
-            catalog_errors: list.catalog_errors,
-            tree: answer.tree,
-            batch: answer.batch,
-            catalog_edit: answer.catalog_edit,
-        }
-    }
+            panes,
+        },
+    );
 }
 
-/// PRD #2374: read `endpoint`'s cards and emit them; nothing for a deck whose
-/// daemon does not advertise cards, or that did not answer.
-async fn emit_agent_cards(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLinks) {
-    let Ok(daemon) = links.trusted(endpoint).await else {
-        return;
-    };
-    if daemon.require_compatible().is_err() {
-        return;
-    }
-    if let Ok(GatedQuery::Answered(answer)) =
-        crate::daemon_bridge::bounded_reply("ListAgentCards", daemon.client.list_agent_cards_tree())
-            .await
-    {
-        let _ = app.emit(
-            "desktop://agent-cards",
-            DesktopAgentCards::new(endpoint, answer),
-        );
-    }
-}
-
-/// PRD #2374: the webview consumes agent cards. It calls this once, when the
-/// surface that renders them mounts (the dashboard's Table | Cards switch);
-/// from then on every deck watcher subscribes with the card doorbells and
-/// pushes `desktop://agent-cards`, and [`agent_cards_list`] reads. Before it,
-/// the bridge asks no daemon for cards.
+/// PRD #3014: the Brief of agent `agent_id` in `pane_id` on deck `deck_id`:
+/// its latest page, the deck's facts for it and the presses made on it, with
+/// the daemon process that answered. Read-only: the daemon sends nothing to
+/// any agent for it. Refused when the daemon does not advertise `brief`, and
+/// when that agent no longer runs in that pane.
+///
+/// `incarnation` is the daemon process that listed the agent (F1 of PRD
+/// #3014's review): a process that replaced it, whose agents have the same
+/// pane and agent ids, is sent nothing, and an absent one is refused.
+///
+/// The first read also subscribes the deck watchers to the Brief doorbells
+/// ([`DesktopState::want_brief_doorbells`]).
 #[tauri::command]
-async fn agent_cards_consume(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    state.consume_agent_cards();
-    Ok(())
-}
-
-/// PRD #2374: the cards of deck `deck_id`, or `None` when its daemon does not
-/// advertise them, or the webview has not asked for cards — the webview then
-/// shows that deck's table only.
-#[tauri::command]
-async fn agent_cards_list(
+async fn get_brief(
     webview: Webview,
     state: State<'_, DesktopState>,
     deck_id: String,
-) -> Result<Option<DesktopAgentCards>, String> {
+    pane_id: String,
+    agent_id: String,
+    incarnation: Option<String>,
+) -> Result<crate::dto::BriefDto, String> {
     ensure_main_webview(&webview)?;
-    agent_cards_list_on(&state, &deck_id).await
+    state.want_brief_doorbells();
+    get_brief_action(&state, &deck_id, &pane_id, &agent_id, &incarnation.into()).await
 }
 
-/// [`agent_cards_list`] minus the webview. `None`, asking no daemon, until
-/// the webview asked for cards ([`agent_cards_consume`]).
-async fn agent_cards_list_on(
+/// [`get_brief`], once its caller is admitted.
+async fn get_brief_action(
     state: &DesktopState,
     deck_id: &str,
-) -> Result<Option<DesktopAgentCards>, String> {
-    if !state.agent_cards_consumed() {
-        return Ok(None);
-    }
+    pane_id: &str,
+    agent_id: &str,
+    incarnation: &Incarnation,
+) -> Result<crate::dto::BriefDto, String> {
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    match crate::daemon_bridge::bounded_reply(
-        "ListAgentCards",
-        daemon.client.list_agent_cards_tree(),
-    )
-    .await?
+    let client = daemon.client.bound_to(incarnation.clone());
+    match crate::daemon_bridge::bounded_reply("GetBrief", client.get_brief(pane_id, agent_id))
+        .await?
     {
-        GatedQuery::Answered(answer) => Ok(Some(DesktopAgentCards::new(scope.endpoint(), answer))),
-        GatedQuery::Unsupported => Ok(None),
-    }
-}
-
-/// PRD #2557: the dashboard opened (`open`) or closed Fleet. While it is
-/// closed the deck watchers re-read fleet views only on a fleet-view
-/// doorbell; asks no daemon anything itself.
-#[tauri::command]
-async fn fleet_view_open(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    open: bool,
-) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    state.set_fleet_open(open);
-    Ok(())
-}
-
-/// PRD #2557: deck `deck_id`'s fleet views — every live dispatcher's latest
-/// view and the agents that belong to no dispatcher — or `None` when its
-/// daemon does not advertise `fleet-view`. Read-only: the daemon sends
-/// nothing to any agent for it.
-#[tauri::command]
-async fn fleet_views_list(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-) -> Result<Option<crate::dto::FleetViewsDto>, String> {
-    ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    match crate::daemon_bridge::bounded_reply(
-        "ListFleetViews",
-        daemon.client.list_fleet_views_identified(),
-    )
-    .await?
-    {
-        GatedQuery::Answered((list, incarnation)) => Ok(Some(crate::dto::FleetViewsDto::new(
-            scope.endpoint(),
-            list,
-            incarnation,
-            advertises_typed_presses(&daemon.client).await,
-        ))),
-        GatedQuery::Unsupported => Ok(None),
-    }
-}
-
-/// PRD #2557: read `endpoint`'s fleet views and emit them
-/// (`desktop://fleet-views`); nothing for a deck whose daemon does not
-/// advertise `fleet-view`, or that did not answer.
-async fn emit_fleet_views(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLinks) {
-    let Ok(daemon) = links.trusted(endpoint).await else {
-        return;
-    };
-    if daemon.require_compatible().is_err() {
-        return;
-    }
-    if let Ok(GatedQuery::Answered((list, incarnation))) = crate::daemon_bridge::bounded_reply(
-        "ListFleetViews",
-        daemon.client.list_fleet_views_identified(),
-    )
-    .await
-    {
-        let typed_presses = advertises_typed_presses(&daemon.client).await;
-        let _ = app.emit(
-            "desktop://fleet-views",
-            crate::dto::FleetViewsDto::new(endpoint, list, incarnation, typed_presses),
-        );
+        GatedQuery::Answered((row, incarnation)) => {
+            crate::dto::BriefDto::admit(row, incarnation, advertises_typed_presses(&client).await)
+                .filter(|brief| brief.is_of(pane_id, agent_id))
+                .ok_or_else(|| "the deck answered with another agent's Brief".to_string())
+        }
+        GatedQuery::Unsupported => Err(BRIEF_UNSUPPORTED.to_string()),
     }
 }
 
@@ -1741,32 +1616,56 @@ async fn advertises_typed_presses(client: &DaemonClient) -> bool {
     })
 }
 
-/// PRD #2557: ask the dispatcher in `dispatcher_pane_id` on deck `deck_id`
-/// for a fresh fleet view: `force` for the user's Refresh; without it the
-/// daemon asks only when there is no view or the view is older than its
-/// limit, and never while a request is unanswered. Refused when the daemon
-/// does not advertise `fleet-view`.
+/// PRD #3014: ask agent `agent_id` in `pane_id` on deck `deck_id` for a fresh
+/// page: `force` for the user's Refresh; without it the daemon asks only when
+/// there is no page or the page is older than its limit, and never while a
+/// request is unanswered. Refused when the daemon does not advertise `brief`,
+/// and when that agent no longer runs in that pane. `incarnation` as in
+/// [`get_brief`].
 ///
 /// Issue #2616: the request names the catalog version this app draws (the
 /// deck validator's latest, which [`crate::dto`] re-validates every view
-/// with); the client sends it only to a daemon advertising
-/// `fleet-view-catalog-versions`.
+/// with).
 #[tauri::command]
-async fn fleet_view_request(
+async fn request_brief(
     webview: Webview,
     state: State<'_, DesktopState>,
     deck_id: String,
-    dispatcher_pane_id: String,
+    pane_id: String,
+    agent_id: String,
     force: bool,
+    incarnation: Option<String>,
 ) -> Result<crate::dto::FleetViewRequestDto, String> {
     ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    request_brief_action(
+        &state,
+        &deck_id,
+        &pane_id,
+        &agent_id,
+        force,
+        &incarnation.into(),
+    )
+    .await
+}
+
+/// [`request_brief`], once its caller is admitted.
+async fn request_brief_action(
+    state: &DesktopState,
+    deck_id: &str,
+    pane_id: &str,
+    agent_id: &str,
+    force: bool,
+    incarnation: &Incarnation,
+) -> Result<crate::dto::FleetViewRequestDto, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
+    let client = daemon.client.bound_to(incarnation.clone());
     match crate::daemon_bridge::bounded_reply(
-        "RequestFleetView",
-        daemon.client.request_fleet_view(
-            &dispatcher_pane_id,
+        "RequestBrief",
+        client.request_brief(
+            pane_id,
+            agent_id,
             force,
             Some(dot_agent_deck::fleet_view::CATALOG_VERSION_LATEST),
         ),
@@ -1774,20 +1673,20 @@ async fn fleet_view_request(
     .await?
     {
         GatedQuery::Answered(answer) => Ok(answer.into()),
-        GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+        GatedQuery::Unsupported => Err(BRIEF_UNSUPPORTED.to_string()),
     }
 }
 
-/// PRD #2557: what a fleet-view verb answers when the deck's daemon predates
-/// fleet views.
-const FLEET_VIEW_UNSUPPORTED: &str =
-    "this deck's daemon does not support fleet views; upgrade it to use Fleet";
+/// PRD #3014: what a Brief verb, or a press on a page, answers when the
+/// deck's daemon does not have it.
+const BRIEF_UNSUPPORTED: &str = "this deck does not support Brief; update the deck to use it";
 
 /// PRD #2557: send exactly `text` to the dispatcher in `dispatcher_pane_id`
 /// on deck `deck_id`, as the user's press of control `source_component_id`
 /// in the view `view_id` (revision `revision`), with what the user chose or
 /// typed at each of its placeholders' paths (`values`: a text, or a list of
-/// a multiple picker's options). Answers the inbox message's id; a repeat of
+/// a multiple picker's options), and the decision it answers, if any
+/// (PRD #3038). Answers the inbox message's id; a repeat of
 /// `request_id` sends nothing again. A refusal is the daemon's reason.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -1802,6 +1701,7 @@ async fn fleet_view_control(
     text: String,
     values: std::collections::BTreeMap<String, dot_agent_deck::fleet_view_store::ControlValue>,
     request_id: String,
+    decision: Option<String>,
 ) -> Result<String, String> {
     ensure_main_webview(&webview)?;
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
@@ -1829,12 +1729,11 @@ async fn fleet_view_control(
         text,
         values,
         request_id,
+        decision,
     };
     let client = &daemon.client;
-    fleet_control_answer(typed_or_inbox(client.typed_press(&typed), || {
-        client.fleet_control(&request)
-    }))
-    .await
+    let typed = client.typed_press_deciding(&typed, request.decision.as_deref());
+    fleet_control_answer(typed_or_inbox(typed, || client.fleet_control(&request))).await
 }
 
 /// Issue #2620: a Fleet press or message sent with the typed verb, as the
@@ -2042,93 +1941,6 @@ fn typed_cancel_answer(
     }
 }
 
-/// Issue #2616: send what the user wrote in the "Message the dispatcher"
-/// field under the view of the dispatcher in `dispatcher_pane_id` on deck
-/// `deck_id` to that dispatcher, marked as the user's message from Fleet. Answers the
-/// inbox message's id; a repeat of `request_id` sends nothing again. Errors
-/// read as [`fleet_view_control`]'s, so an unanswered send starts with
-/// [`FLEET_CONTROL_UNANSWERED`]; a daemon that does not advertise
-/// `fleet-view-message` answers [`FLEET_VIEW_MESSAGE_UNSUPPORTED`].
-///
-/// Audit round 2's N1: `incarnation` is the daemon process whose listing
-/// drew the field ([`crate::dto::FleetViewsDto::incarnation`]). The message is
-/// sent bound to it, so a successor process that numbered another dispatcher
-/// with the same pane and agent id is sent nothing; one the listing did not
-/// name is refused the same way. It is never learned again at send time.
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn send_fleet_view_message(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    dispatcher_pane_id: String,
-    expected_agent_id: String,
-    text: String,
-    request_id: String,
-    incarnation: Option<String>,
-) -> Result<String, String> {
-    ensure_main_webview(&webview)?;
-    let request = dot_agent_deck::fleet_view_store::FleetMessageRequest {
-        dispatcher_pane_id,
-        expected_agent_id,
-        text,
-        request_id,
-    };
-    fleet_message_on(&state, &deck_id, &request, &Incarnation::from(incarnation)).await
-}
-
-/// [`send_fleet_view_message`] minus the webview: the message sent on a
-/// client bound to `incarnation`.
-async fn fleet_message_on(
-    state: &DesktopState,
-    deck_id: &str,
-    request: &dot_agent_deck::fleet_view_store::FleetMessageRequest,
-    incarnation: &Incarnation,
-) -> Result<String, String> {
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    let client = daemon.client.bound_to(incarnation.clone());
-    // Issue #2620: typed into the dispatcher's input box (or handed to its
-    // integration) when the daemon offers it, bound to the same process.
-    let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
-        request_id: request.request_id.clone(),
-        press: dot_agent_deck::typed_delivery::PressSource::FleetMessage {
-            dispatcher_pane_id: request.dispatcher_pane_id.clone(),
-            expected_agent_id: request.expected_agent_id.clone(),
-            text: request.text.clone(),
-        },
-    };
-    fleet_message_answer(typed_or_inbox(client.typed_press(&typed), || {
-        client.send_fleet_view_message(request)
-    }))
-    .await
-}
-
-/// Issue #2616: what a message send answers when the deck's daemon predates
-/// messages from Fleet.
-const FLEET_VIEW_MESSAGE_UNSUPPORTED: &str =
-    "this deck's daemon does not take messages from Fleet; upgrade it to message the dispatcher";
-
-/// Issue #2616: a message send's answer: [`fleet_control_answer`]'s, with
-/// its own word for a daemon that does not take messages.
-async fn fleet_message_answer(
-    reply: impl std::future::Future<
-        Output = Result<
-            GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>,
-            ClientError,
-        >,
-    >,
-) -> Result<String, String> {
-    fleet_control_answer(reply).await.map_err(|error| {
-        if error == FLEET_VIEW_UNSUPPORTED {
-            FLEET_VIEW_MESSAGE_UNSUPPORTED.to_string()
-        } else {
-            error
-        }
-    })
-}
-
 /// PRD #2557: a control press's answer, bounded at the deck reply timeout
 /// the other daemon calls use, so a daemon that took the connection and
 /// stalls settles the press rather than leaving it pending forever (round 10
@@ -2157,7 +1969,7 @@ async fn fleet_control_answer(
         Ok(GatedQuery::Answered(result)) => {
             Ok(crate::dto::fleet_reply_message_id(result.message_id))
         }
-        Ok(GatedQuery::Unsupported) => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+        Ok(GatedQuery::Unsupported) => Err(BRIEF_UNSUPPORTED.to_string()),
         Err(ClientError::Unanswered(detail)) => {
             // Issue #2620: a typed press keeps its mark at the front, where
             // the webview reads it.
@@ -2378,663 +2190,6 @@ async fn dismiss_restart_notice(
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     crate::interrupted_work::dismiss_restart_notice(&daemon.client, &instance_id).await
-}
-
-/// PRD #2374: invoke action `action_id` of the card of agent `agent_id` in
-/// `pane_id` on deck `deck_id`. `instance_id` is the daemon process that
-/// listed the card and `action_token` the version of the action the user was
-/// shown; the shared client binds the call to that process, so a successor
-/// that numbered an unrelated agent the same is sent nothing, and the daemon
-/// refuses an action that changed since (`stale_action`). The answer is the
-/// daemon's result as is — a refusal is `outcome: "refused"` with its code —
-/// or `daemon_replaced` / `unsupported`. `request_id` names the press, so a
-/// repeat sends nothing again. The wait is bounded (issue #2490,
-/// [`agent_card_invoke_on`]).
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn agent_card_invoke(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    pane_id: String,
-    agent_id: String,
-    action_id: String,
-    action_token: String,
-    confirm: bool,
-    text: Option<String>,
-    request_id: String,
-    instance_id: String,
-) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
-    ensure_main_webview(&webview)?;
-    let target = dot_agent_deck::agent_cards::CardActionTarget {
-        instance_id,
-        pane_id,
-        agent_id,
-        action_id,
-        action_token,
-    };
-    agent_card_invoke_on(
-        &state,
-        &deck_id,
-        &target,
-        &request_id,
-        confirm,
-        text.as_deref(),
-    )
-    .await
-}
-
-/// How long the desktop waits for a daemon's answer to one card press (issue
-/// #2490): what a one-entry executed batch is allowed
-/// ([`card_batch_reply_timeout`]), since the daemon does the same work for a
-/// press as for one batch entry — a prompt is an in-memory post, a close waits
-/// for its agent to stop.
-pub(crate) fn card_action_reply_timeout() -> Duration {
-    card_batch_reply_timeout(dot_agent_deck::agent_cards::CardBatchMode::Execute, 1)
-}
-
-/// A single press's answer whose fate the bridge cannot confirm (issue
-/// #2490): outcome [`CARD_BATCH_UNKNOWN`] with `code`, as an executed batch
-/// entry's would be. Neither `refused` ("not sent") nor `sent`.
-fn card_action_unknown(
-    request_id: &str,
-    code: &str,
-    message: &str,
-) -> dot_agent_deck::agent_cards::CardActionResult {
-    dot_agent_deck::agent_cards::CardActionResult {
-        request_id: request_id.to_string(),
-        outcome: CARD_BATCH_UNKNOWN.to_string(),
-        message_id: None,
-        kept_worktree: None,
-        code: Some(code.to_string()),
-        message: Some(safe_message(message)),
-        entry_revision: None,
-    }
-}
-
-/// [`agent_card_invoke`] minus the webview (issue #2490).
-///
-/// The whole command — acquiring the trusted link, then the exchange — runs
-/// against one deadline, [`card_action_reply_timeout`] from when it starts,
-/// as a batch does ([`agent_card_invoke_batch_on`]):
-///
-/// - a failure known to come before the request was written (the deck could
-///   not be reached or trusted in time, its `Hello` failed or was declined)
-///   is an error, which the webview shows as not sent; a daemon that replaced
-///   the one that listed the card is `refused` with `daemon_replaced`, nothing
-///   sent.
-/// - a failure after it was written (the connection broke, the reply was cut
-///   off or unreadable) is outcome [`CARD_BATCH_UNKNOWN`] with
-///   [`CODE_CARD_BATCH_CONNECTION_LOST`]: the daemon may have acted on it.
-/// - the bound running out once the link is held is outcome
-///   [`CARD_BATCH_UNKNOWN`] with [`CODE_CARD_BATCH_NO_ANSWER`]: the bound does
-///   not say whether the request was written, and the deck may still deliver
-///   it, so it claims neither.
-///
-/// Nothing is sent again: the user decides, from the card, whether to.
-pub(crate) async fn agent_card_invoke_on(
-    state: &DesktopState,
-    deck_id: &str,
-    target: &dot_agent_deck::agent_cards::CardActionTarget,
-    request_id: &str,
-    confirm: bool,
-    text: Option<&str>,
-) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
-    let deadline = card_action_reply_timeout();
-    let until = tokio::time::Instant::now() + deadline;
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await
-    {
-        Ok(Ok(daemon)) => daemon,
-        Ok(Err(error)) => return Err(safe_message(error)),
-        Err(_) => {
-            return Err(format!(
-                "the deck could not be reached within {}s; nothing was sent",
-                deadline.as_secs()
-            ));
-        }
-    };
-    daemon.require_compatible()?;
-    let client = &daemon.client;
-    // Issue #2620: an action that sends text is typed into the agent's input
-    // box (or handed to its integration) when the daemon offers it; an older
-    // daemon, and an action that sends no text (a close, an open), take the
-    // card verb as before.
-    let reply = async {
-        let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
-            request_id: request_id.to_string(),
-            press: dot_agent_deck::typed_delivery::PressSource::CardAction {
-                pane_id: target.pane_id.clone(),
-                agent_id: target.agent_id.clone(),
-                action_id: target.action_id.clone(),
-                action_token: target.action_token.clone(),
-                instance_id: target.instance_id.clone(),
-                confirm,
-                text: text.map(str::to_string),
-            },
-        };
-        match client.typed_press(&typed).await? {
-            GatedQuery::Answered(result)
-                if !dot_agent_deck::typed_delivery::sends_no_text(&result) =>
-            {
-                Ok(GatedQuery::Answered(
-                    dot_agent_deck::typed_delivery::typed_card_result(&result),
-                ))
-            }
-            _ => {
-                client
-                    .invoke_card_action(target, request_id, confirm, text)
-                    .await
-            }
-        }
-    };
-    let answer = match tokio::time::timeout_at(until, reply).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
-            return Ok(dot_agent_deck::agent_cards::CardActionResult::refused(
-                request_id,
-                dot_agent_deck::agent_cards::CODE_DAEMON_REPLACED,
-                "the deck's daemon was restarted after this card was read; nothing was sent",
-            ));
-        }
-        Ok(Err(ClientError::Unanswered(detail))) => {
-            return Ok(card_action_unknown(
-                request_id,
-                CODE_CARD_BATCH_CONNECTION_LOST,
-                &card_batch_connection_lost_message(&detail),
-            ));
-        }
-        Ok(Err(error)) => return Err(safe_message(error.to_string())),
-        Err(_) => {
-            return Ok(card_action_unknown(
-                request_id,
-                CODE_CARD_BATCH_NO_ANSWER,
-                &card_batch_no_answer_message(deadline),
-            ));
-        }
-    };
-    Ok(match answer {
-        GatedQuery::Answered(result) => result,
-        GatedQuery::Unsupported => dot_agent_deck::agent_cards::CardActionResult::refused(
-            request_id,
-            "unsupported",
-            "this deck's daemon does not support agent cards; upgrade it to act on cards",
-        ),
-    })
-}
-
-/// Issue #2399: preview or execute action `action_id` on many cards of deck
-/// `deck_id` in one request (`mode` `preview` or `execute`). `instance_id` is
-/// the daemon process that listed the cards; the shared client binds the call
-/// to it and withholds it from a daemon that does not advertise batches. An
-/// execution's `entries` carry the token and instance their preview
-/// answered, and the daemon checks each as a single press. The answer is the
-/// daemon's, one outcome per entry; a replaced or older daemon answers every
-/// entry `failed` with `daemon_replaced` / `unsupported`, nothing sent. The
-/// wait is bounded ([`card_batch_reply_timeout`]).
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn agent_card_invoke_batch(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    instance_id: String,
-    action_id: String,
-    mode: dot_agent_deck::agent_cards::CardBatchMode,
-    request_id: String,
-    entries: Vec<dot_agent_deck::agent_cards::CardBatchEntry>,
-) -> Result<dot_agent_deck::agent_cards::CardBatchResult, String> {
-    ensure_main_webview(&webview)?;
-    agent_card_invoke_batch_on(
-        &state,
-        &deck_id,
-        &instance_id,
-        &action_id,
-        mode,
-        &request_id,
-        entries,
-    )
-    .await
-}
-
-/// Issue #2399 (PR #2491 scope extension): the card-action editor. With no
-/// `edit`, read deck `deck_id`'s editable card actions; with one, ask its
-/// daemon to apply it to the daemon's own user config and answer the actions
-/// afterwards. The webview names no file: the daemon writes only its own user
-/// config. `instance_id` is the daemon process whose card actions the user was
-/// shown; a daemon that replaced it is sent nothing, and a request naming none
-/// is refused unsent (an `Option` so that refusal is said in words rather than
-/// as a missing argument). A refused edit is the
-/// daemon's reason; a daemon without the editor's capability is sent nothing.
-/// The wait is bounded
-/// ([`crate::daemon_bridge::DECK_REPLY_TIMEOUT`]).
-#[tauri::command]
-async fn agent_card_catalog_edit(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    instance_id: Option<String>,
-    edit: Option<dot_agent_deck::card_catalog::CatalogActionEdit>,
-) -> Result<dot_agent_deck::card_catalog::EditableCardCatalog, String> {
-    ensure_main_webview(&webview)?;
-    agent_card_catalog_edit_on(&state, &deck_id, instance_id.as_deref(), edit).await
-}
-
-/// What the editor says for a deck whose daemon cannot edit card actions.
-pub(crate) const CARD_CATALOG_EDIT_UNSUPPORTED: &str = "this deck's daemon is from a release whose card actions cannot be edited from the app; upgrade it, or edit its user config file";
-
-/// PR #2491 review (Qodo 4): why a read or an edit bound to the daemon process
-/// whose card actions the user was shown reached no daemon: another process
-/// answers at the deck now. An edit adds that nothing was saved.
-pub(crate) const CARD_CATALOG_DAEMON_REPLACED: &str =
-    "the deck's daemon was restarted since its cards were read";
-
-/// PR #2491 audit (A1): why a read or an edit that names no daemon process
-/// reached no daemon. Without the process whose card actions the user was
-/// shown, a replacement could not be told from it, so nothing is sent. An
-/// edit adds that nothing was saved.
-pub(crate) const CARD_CATALOG_DAEMON_UNNAMED: &str =
-    "the app did not say which of the deck's daemon processes its card actions were read from";
-
-/// The words in an edit's failure that say it may have been saved: its answer
-/// was lost after it was sent. The webview's bridge looks for them
-/// (`CARD_CATALOG_EDIT_MAY_HAVE_SAVED` in `desktop/src/lib/bridge.ts`) to tell
-/// such a failure from a refusal (issue #2399 review 8).
-pub(crate) const CARD_CATALOG_EDIT_MAY_HAVE_SAVED: &str = "it may have been saved";
-
-/// [`agent_card_catalog_edit`] minus the webview. Reaching and trusting the
-/// deck and the exchange run against one deadline,
-/// [`crate::daemon_bridge::DECK_REPLY_TIMEOUT`] from when it starts, so a deck
-/// that never answers holds the editor no longer than any round trip. A
-/// refusal is the daemon's reason as it gave it, and nothing was written. An
-/// edit that failed, or ran out of time, once it was being written says it
-/// may have been saved ([`CARD_CATALOG_EDIT_MAY_HAVE_SAVED`]); the editor then
-/// reads the catalog once more instead of repeating the edit. One that failed
-/// or ran out of time before that, connecting or on the `Hello`, says nothing
-/// was saved. The request is bound to the daemon process `instance_id` names
-/// (PR #2491 review, Qodo 4), as a batch is: a daemon that replaced it is sent
-/// nothing, and the answer is [`CARD_CATALOG_DAEMON_REPLACED`]. A request that
-/// names no process (`None`, or an empty id) is refused before the deck is
-/// reached (PR #2491 audit, A1), answering [`CARD_CATALOG_DAEMON_UNNAMED`]:
-/// without an identity there is nothing to tell a replacement by, so missing
-/// identity never selects an unbound request.
-pub(crate) async fn agent_card_catalog_edit_on(
-    state: &DesktopState,
-    deck_id: &str,
-    instance_id: Option<&str>,
-    edit: Option<dot_agent_deck::card_catalog::CatalogActionEdit>,
-) -> Result<dot_agent_deck::card_catalog::EditableCardCatalog, String> {
-    let deadline = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
-    let until = tokio::time::Instant::now() + deadline;
-    let edits = edit.is_some();
-    let Some(instance) = instance_id.filter(|id| !id.is_empty()) else {
-        let unsent = if edits { "; nothing was saved" } else { "" };
-        return Err(format!("{CARD_CATALOG_DAEMON_UNNAMED}{unsent}"));
-    };
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await
-    {
-        Ok(Ok(daemon)) => daemon,
-        Ok(Err(error)) => return Err(safe_message(error)),
-        Err(_) => {
-            return Err(format!(
-                "the deck could not be reached within {}s; nothing was saved",
-                deadline.as_secs()
-            ));
-        }
-    };
-    daemon.require_compatible()?;
-    let (unsent, unknown) = if edits {
-        (
-            "; nothing was saved".to_string(),
-            format!("; {CARD_CATALOG_EDIT_MAY_HAVE_SAVED}, so check the list before saving again"),
-        )
-    } else {
-        (String::new(), String::new())
-    };
-    // PR #2491 review (Qodo 4): bound, like a batch, to the daemon process
-    // whose card actions the user was shown, so the `Hello` that would carry
-    // the request refuses a daemon that replaced it and nothing is sent.
-    let client = daemon
-        .client
-        .bound_to(Incarnation::from(Some(instance.to_string())));
-    // PR #2491 review (Qodo 10): the connection and its `Hello` first, with
-    // nothing of the edit written, so a failure or the bound running out here
-    // says plainly that nothing was saved; only once the edit is being
-    // written may it have been saved whatever became of the answer.
-    let connection =
-        match tokio::time::timeout_at(until, client.card_catalog_edit_connection()).await {
-            Ok(Ok(Some(connection))) => connection,
-            Ok(Ok(None)) => return Err(CARD_CATALOG_EDIT_UNSUPPORTED.to_string()),
-            Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
-                return Err(format!("{CARD_CATALOG_DAEMON_REPLACED}{unsent}"));
-            }
-            Ok(Err(ClientError::Server(reason))) => return Err(safe_message(reason)),
-            Ok(Err(error)) => return Err(safe_message(format!("{error}{unsent}"))),
-            Err(_) => {
-                return Err(format!(
-                    "the deck did not answer within {}s{unsent}",
-                    deadline.as_secs()
-                ));
-            }
-        };
-    match tokio::time::timeout_at(until, connection.send(edit)).await {
-        Ok(Ok(catalog)) => Ok(catalog),
-        Ok(Err(ClientError::Server(reason))) => Err(safe_message(reason)),
-        Ok(Err(ClientError::Unanswered(detail))) => Err(safe_message(format!(
-            "the deck's answer was lost or could not be read ({detail}){unknown}"
-        ))),
-        Ok(Err(error)) => Err(safe_message(format!("{error}{unknown}"))),
-        Err(_) => Err(format!(
-            "the deck did not answer within {}s{unknown}",
-            deadline.as_secs()
-        )),
-    }
-}
-
-/// Issue #2399 re-review: the outcome of an executed entry — and, since issue
-/// #2490, of a single press ([`agent_card_invoke_on`]) — whose fate the
-/// bridge cannot confirm — the same word as the daemon's
-/// [`dot_agent_deck::agent_cards::BATCH_UNKNOWN`], which a daemon answers for
-/// an entry of a batch it started and cannot account for (codes `interrupted`
-/// and `answer_not_kept`). From this bridge it carries
-/// [`CODE_CARD_BATCH_NO_ANSWER`] when [`card_batch_reply_timeout`] ran out, and
-/// [`CODE_CARD_BATCH_CONNECTION_LOST`] when the connection broke after the
-/// request was written. The entry may have been delivered, may still be, or
-/// may not be: a timeout can be spent before the request was written, so it is
-/// not proof the request was sent either. It is neither `failed` ("not sent")
-/// nor `delivered`.
-pub(crate) const CARD_BATCH_UNKNOWN: &str = dot_agent_deck::agent_cards::BATCH_UNKNOWN;
-/// The code an entry carries beside [`CARD_BATCH_UNKNOWN`] when the bound ran
-/// out with no answer, whether or not the request had been written by then.
-pub(crate) const CODE_CARD_BATCH_NO_ANSWER: &str = "no_answer";
-
-/// The extra time an executed batch is allowed for each entry it names.
-///
-/// A daemon runs an execution's entries one after another and answers once,
-/// after the last, so the wait grows with the batch. A prompt entry is an
-/// in-memory post; a close waits for its agent to stop, which the daemon gives
-/// a termination grace of seconds before it removes the agent's pane. Ten
-/// seconds an entry is headroom over that, not a tuned value: the bound is
-/// there so a daemon that took the request and went quiet does not hold the
-/// dialog forever, not to hurry a daemon that is working.
-pub(crate) const CARD_BATCH_ENTRY_ALLOWANCE: Duration = Duration::from_secs(10);
-
-/// The longest one executed batch command takes, however many entries it
-/// names (PR #2491 review): reaching and trusting the deck, then sending the
-/// request and waiting for its answer, all within one deadline taken when the
-/// command starts.
-///
-/// While it waits, the batch dialog holds the app (`useInertBackground`) and
-/// refuses Cancel and `Escape`, so the wait is a freeze of
-/// the whole window; at [`CARD_BATCH_ENTRY_ALLOWANCE`] an entry alone, a
-/// 256-entry batch would hold it for over 40 minutes. Three minutes is the
-/// most of that freeze we accept. A working daemon's prompt entries are
-/// in-memory posts that take milliseconds each. A close entry's own wait for
-/// its agent to stop is bounded by the deck's termination grace (3 s,
-/// `AGENT_TERMINATE_GRACE`), but the rest of a close (releasing the pane, a
-/// kept worktree) is not bounded by it, so a batch of many closes on a loaded
-/// host can run past the ceiling. Past it, every entry reads No answer, as
-/// any unanswered batch does: the daemon keeps going, and each card's own
-/// delivery history shows what it did.
-pub(crate) const CARD_BATCH_EXECUTE_CEILING: Duration = Duration::from_secs(180);
-
-/// How long the desktop waits for a daemon's answer to one batch request.
-///
-/// A preview reads the cards and sends nothing, so it is any round trip
-/// ([`crate::daemon_bridge::DECK_REPLY_TIMEOUT`]). An execution is that plus
-/// [`CARD_BATCH_ENTRY_ALLOWANCE`] for each entry it names (a repeated entry
-/// counts, which only lengthens the wait), capped at
-/// [`CARD_BATCH_EXECUTE_CEILING`].
-pub(crate) fn card_batch_reply_timeout(
-    mode: dot_agent_deck::agent_cards::CardBatchMode,
-    entries: usize,
-) -> Duration {
-    match mode {
-        dot_agent_deck::agent_cards::CardBatchMode::Preview => {
-            crate::daemon_bridge::DECK_REPLY_TIMEOUT
-        }
-        dot_agent_deck::agent_cards::CardBatchMode::Execute => {
-            let entries = u32::try_from(entries).unwrap_or(u32::MAX);
-            crate::daemon_bridge::DECK_REPLY_TIMEOUT
-                .saturating_add(CARD_BATCH_ENTRY_ALLOWANCE.saturating_mul(entries))
-                .min(CARD_BATCH_EXECUTE_CEILING)
-        }
-    }
-}
-
-/// What an executed entry the daemon did not answer in `waited` says.
-pub(crate) fn card_batch_no_answer_message(waited: Duration) -> String {
-    format!(
-        "the deck did not answer within {}s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again",
-        waited.as_secs()
-    )
-}
-
-/// The code an executed entry carries beside [`CARD_BATCH_UNKNOWN`] when no
-/// readable answer came back after the request was sent: the daemon closed
-/// the connection, the reply was cut off, or it arrived and could not be read.
-pub(crate) const CODE_CARD_BATCH_CONNECTION_LOST: &str = "connection_lost";
-/// The code an executed entry carries beside `failed` when the request never
-/// left the desktop: the deck could not be reached, its `Hello` failed, or the
-/// desktop refused it before sending.
-pub(crate) const CODE_CARD_BATCH_NOT_SENT: &str = "not_sent";
-/// The code an entry carries when the daemon refused: the `Hello` the request
-/// would have followed, or the whole request. The daemon refuses a whole
-/// request only before it runs any entry; once an execution starts it answers
-/// per entry. An executed entry carries it beside `failed`, a previewed one
-/// beside `skipped`.
-pub(crate) const CODE_CARD_BATCH_DECK_REFUSED: &str = "deck_refused";
-
-/// What an executed entry says when the deck's answer was lost or could not be
-/// read after the request was sent: the connection broke, the reply was cut
-/// off, or it arrived and could not be decoded (`detail` is the client's own
-/// words).
-pub(crate) fn card_batch_connection_lost_message(detail: &str) -> String {
-    format!(
-        "the deck's answer was lost or could not be read after the request was sent ({detail}), so it is not known whether this agent got it. Check the agent before sending again"
-    )
-}
-
-/// [`agent_card_invoke_batch`] minus the webview.
-///
-/// The whole command — acquiring the trusted link (waiting for the deck's
-/// establishment gate, and a handshake when the held link is stale), then the
-/// batch exchange — runs against one deadline, [`card_batch_reply_timeout`]
-/// from when it starts (PR #2491 review). A preview sends nothing, so a deck
-/// that cannot be reached, cannot be trusted or does not answer is an error,
-/// and a deck that answered and declined the preview answers every entry
-/// `skipped` with the reason, so the user reads why rather than that nobody
-/// answered: a handshake classified incompatible, a `Hello` on another
-/// attach protocol or one the desktop does not admit, a replaced daemon, an
-/// older daemon without batches, or the request refused whole. An execution
-/// answers every entry, and which outcome depends on what the bridge can
-/// place:
-///
-/// - a failure known to come before the request was written (the deck could
-///   not be reached or trusted, its `Hello` failed or was declined, it is a
-///   successor of the daemon that listed the cards), and the daemon refusing
-///   the whole request, make every entry `failed`: no entry ran. The daemon
-///   refuses a whole request only before it runs any entry; an execution it
-///   started answers per entry, an entry it cannot account for being
-///   `unknown` with its own code, and that answer is passed on as it is. The
-///   deadline running out while the link is still being acquired is one of
-///   these: the request is written only after the link is held.
-/// - a failure after it was written (the connection broke, the reply was cut
-///   off or unreadable) makes every entry [`CARD_BATCH_UNKNOWN`] with
-///   [`CODE_CARD_BATCH_CONNECTION_LOST`]: the daemon may have delivered it, or
-///   be delivering it still, so "not sent" would be a claim nobody can make.
-///   The client says which by answering [`ClientError::Unanswered`] for every
-///   failure after the first byte of the request.
-/// - the bound running out makes every entry [`CARD_BATCH_UNKNOWN`] with
-///   [`CODE_CARD_BATCH_NO_ANSWER`] once the link is held. The bound does not
-///   say whether the request was written before it ran out (a hung connect or
-///   `Hello` of the exchange spends it too), so the outcome is unconfirmed
-///   rather than sent.
-///
-/// Nothing is sent again: the user decides, from the cards, whether to.
-async fn agent_card_invoke_batch_on(
-    state: &DesktopState,
-    deck_id: &str,
-    instance_id: &str,
-    action_id: &str,
-    mode: dot_agent_deck::agent_cards::CardBatchMode,
-    request_id: &str,
-    entries: Vec<dot_agent_deck::agent_cards::CardBatchEntry>,
-) -> Result<dot_agent_deck::agent_cards::CardBatchResult, String> {
-    use dot_agent_deck::agent_cards::CardBatchMode;
-    let every =
-        |outcome: &str, code: &str, message: &str| dot_agent_deck::agent_cards::CardBatchResult {
-            request_id: request_id.to_string(),
-            entries: entries
-                .iter()
-                .map(|entry| dot_agent_deck::agent_cards::CardBatchOutcome {
-                    pane_id: entry.pane_id.clone(),
-                    agent_id: entry.agent_id.clone(),
-                    outcome: outcome.into(),
-                    code: Some(code.into()),
-                    message: Some(safe_message(message)),
-                    ..Default::default()
-                })
-                .collect(),
-        };
-    // One deadline for the whole command, the link's acquisition included.
-    let deadline = card_batch_reply_timeout(mode, entries.len());
-    let until = tokio::time::Instant::now() + deadline;
-    let failed = dot_agent_deck::agent_cards::BATCH_FAILED;
-    // The request was not written: a preview fails, an execution's entries
-    // are each `failed` with `code`.
-    let not_sent = |code: &str, error: &str| match mode {
-        CardBatchMode::Preview => Err(safe_message(error)),
-        CardBatchMode::Execute => Ok(every(failed, code, &format!("{error}; nothing was sent"))),
-    };
-    // The deck refused, and ran no entry: an execution's entries are each
-    // `failed` (`unsent` says what was not done), a preview's each `skipped`,
-    // with the deck's reason.
-    let refused = |code: &str, reason: &str, unsent: &str| match mode {
-        CardBatchMode::Preview => Ok(every(
-            dot_agent_deck::agent_cards::BATCH_SKIPPED,
-            code,
-            &format!("{reason}; nothing is sent to this agent"),
-        )),
-        CardBatchMode::Execute => Ok(every(failed, code, &format!("{reason}; {unsent}"))),
-    };
-    // The deck answered and declined to take the request on this link: a
-    // preview's entries are each `skipped` with the reason, an execution's
-    // each `failed`, not sent.
-    let declined = |error: &str| match mode {
-        CardBatchMode::Preview => Ok(every(
-            dot_agent_deck::agent_cards::BATCH_SKIPPED,
-            CODE_CARD_BATCH_DECK_REFUSED,
-            &format!("{error}; nothing is sent to this agent"),
-        )),
-        CardBatchMode::Execute => not_sent(CODE_CARD_BATCH_NOT_SENT, error),
-    };
-    let daemon = match crate::dto::DeckScope::resolve(Some(deck_id)) {
-        Ok(scope) => {
-            match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await {
-                Ok(Ok(daemon)) => daemon,
-                Ok(Err(error)) => return not_sent(CODE_CARD_BATCH_NOT_SENT, &error),
-                Err(_) => {
-                    return not_sent(
-                        CODE_CARD_BATCH_NOT_SENT,
-                        &format!(
-                            "the deck could not be reached within {}s",
-                            deadline.as_secs()
-                        ),
-                    );
-                }
-            }
-        }
-        Err(error) => return not_sent(CODE_CARD_BATCH_NOT_SENT, &error),
-    };
-    // The handshake was answered and classified incompatible.
-    if let Err(error) = daemon.require_compatible() {
-        return declined(&error);
-    }
-    let client = &daemon.client;
-    // Issue #2620: an executed batch of an action that sends text is typed
-    // into each agent's input box (or handed to its integration) when the
-    // daemon offers it; a preview, an older daemon, and an action that sends
-    // no text (a close) take the card verb as before.
-    let reply = async {
-        if mode == CardBatchMode::Execute {
-            let typed = client
-                .typed_card_action_batch(instance_id, mode, action_id, request_id, entries.clone())
-                .await?;
-            if let GatedQuery::Answered(result) = typed
-                && !dot_agent_deck::typed_delivery::typed_batch_sends_no_text(&result)
-            {
-                return Ok(GatedQuery::Answered(result));
-            }
-        }
-        client
-            .invoke_card_action_batch(instance_id, mode, action_id, request_id, entries.clone())
-            .await
-    };
-    let answer = match tokio::time::timeout_at(until, reply).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
-            return refused(
-                dot_agent_deck::agent_cards::CODE_DAEMON_REPLACED,
-                "the deck's daemon was restarted after these cards were read",
-                "nothing was sent",
-            );
-        }
-        Ok(Err(ClientError::Unanswered(detail))) => {
-            return match mode {
-                CardBatchMode::Preview => Err(safe_message(format!(
-                    "the deck's answer to the preview was lost or could not be read ({detail})"
-                ))),
-                CardBatchMode::Execute => Ok(every(
-                    CARD_BATCH_UNKNOWN,
-                    CODE_CARD_BATCH_CONNECTION_LOST,
-                    &card_batch_connection_lost_message(&detail),
-                )),
-            };
-        }
-        // The `Hello` on the request's own connection was answered on another
-        // attach protocol, or one this desktop does not admit: nothing was
-        // sent.
-        Ok(Err(error @ (ClientError::ProtocolMismatch { .. } | ClientError::NotAdmitted(_)))) => {
-            return declined(&error.to_string());
-        }
-        // The daemon refused the `Hello` or the request: either way it ran no
-        // entry, though the request itself may have reached it. The daemon
-        // refuses a batch whole only before it runs any entry; once it runs
-        // one, its answer is per entry and arrives as `Answered` below.
-        Ok(Err(error @ ClientError::Server(_))) => {
-            return refused(
-                CODE_CARD_BATCH_DECK_REFUSED,
-                &format!("the deck refused the request: {error}"),
-                "nothing was delivered",
-            );
-        }
-        // Every failure after the request's first byte is `Unanswered`, so
-        // what is left failed before it: connecting, or the `Hello`.
-        Ok(Err(error)) => return not_sent(CODE_CARD_BATCH_NOT_SENT, &error.to_string()),
-        Err(_) => {
-            return match mode {
-                CardBatchMode::Preview => Err(safe_message(format!(
-                    "the daemon took the connection but did not answer the preview within {}s",
-                    deadline.as_secs()
-                ))),
-                CardBatchMode::Execute => Ok(every(
-                    CARD_BATCH_UNKNOWN,
-                    CODE_CARD_BATCH_NO_ANSWER,
-                    &card_batch_no_answer_message(deadline),
-                )),
-            };
-        }
-    };
-    match answer {
-        GatedQuery::Answered(result) => Ok(result),
-        GatedQuery::Unsupported => refused(
-            "unsupported",
-            "this deck's daemon does not support batch card actions; upgrade it to act on several cards at once",
-            "nothing was sent",
-        ),
-    }
 }
 
 /// Has the selection moved since this receiver last observed it?
@@ -3497,6 +2652,18 @@ async fn desktop_open_web_page(webview: Webview, url: String) -> Result<Option<S
     .map_err(|error| format!("Could not open the page: {error}"))
 }
 
+/// Issue #3015: open a pull request, issue or commit page on github.com in the
+/// user's browser: a pull request badge, or a page a Fleet view names. Any
+/// other address is refused ([`github_page::open`]). Answers the sentence to
+/// show when nothing opened, and nothing when the browser was started.
+#[tauri::command]
+async fn desktop_open_github_page(webview: Webview, url: String) -> Result<Option<String>, String> {
+    ensure_main_webview(&webview)?;
+    tokio::task::spawn_blocking(move || github_page::open(&url))
+        .await
+        .map_err(|error| format!("Could not open the page: {error}"))
+}
+
 /// [`desktop_new_agent_options`] minus the webview. Resolves its deck exactly
 /// as [`list_directories_on`] does.
 async fn new_agent_options_on(
@@ -3835,18 +3002,10 @@ async fn desktop_terminal_detach(
     terminal::detach(&state, &session_id).await
 }
 
-/// Which of the app's experimental surfaces to show (issue #1198) — the
-/// desktop process's own flag, through one `features::show_desktop_*` wrapper
-/// per surface. The webview asks once at startup; the flag itself is resolved
-/// once, by [`init_features`], so restarting the app is how it changes.
-#[tauri::command]
-async fn desktop_features(webview: Webview) -> Result<dto::DesktopFeatures, String> {
-    ensure_main_webview(&webview)?;
-    Ok(dto::DesktopFeatures::current())
-}
-
 /// Resolve the desktop process's experimental flag (issue #1198). Until this
-/// runs every `show_desktop_*` wrapper reads the default, OFF.
+/// runs every `features::show_*` wrapper reads the default, OFF. No desktop
+/// surface is behind the flag since Brief left it (PRD #3014); this stays so
+/// that the next one needs only its wrapper.
 ///
 /// From this process's environment ONLY — `DOT_AGENT_DECK_EXPERIMENTAL`, and
 /// the file `DOT_AGENT_DECK_FEATURES_CONFIG` names outright — through
@@ -4414,6 +3573,9 @@ pub(crate) async fn stop_daemon_action(
                     .collect();
                 return Err(stop_refusal_error(&error, &names));
             }
+            Err(error @ StopError::Unchecked(_)) => {
+                return Err(stop_refusal_error(&error, &HashMap::new()));
+            }
             outcome => wire_stop_message(outcome)?,
         },
         (None, Some(local)) => match run_daemon_stop(local, force).await {
@@ -4475,9 +3637,18 @@ pub(crate) fn wire_stop_message(
 /// it, and the CLI's `--force` as the way to stop anyway (CLAUDE.md rule 22).
 /// The agents are named from the daemon's `names`, and what would become of
 /// each is the daemon's own forecast in its refusal: the desktop reads no
-/// state directory of its own (linkage-check rule 12). Every other error is the
-/// daemon's or the transport's own sentence.
+/// state directory of its own (linkage-check rule 12). A stop that was not sent
+/// because the daemon did not answer is shown the same way, with how to end such
+/// a daemon (PRD #2828). Every other error is the daemon's or the transport's
+/// own sentence.
 fn stop_refusal_error(error: &StopError, names: &HashMap<String, String>) -> DesktopActionError {
+    if matches!(error, StopError::Unchecked(_)) {
+        let view = dot_agent_deck::daemon_stop::StopRefusalView::unchecked();
+        return DesktopActionError::StopRefused(crate::dto::DesktopStopRefusal {
+            message: error.to_string(),
+            ..(&view).into()
+        });
+    }
     match dot_agent_deck::daemon_stop::StopRefusalView::from_error(error, None, names) {
         Some(view) => DesktopActionError::StopRefused((&view).into()),
         None => safe_message(error.to_string()).into(),
@@ -5544,6 +4715,7 @@ async fn desktop_set_zoom(webview: Webview, level: f64) -> Result<f64, String> {
     ensure_main_webview(&webview)?;
     let snapped = settings::ZoomLevel::snap(level);
     apply_zoom(&webview, snapped);
+    agent_page::zoomed(webview.app_handle(), snapped.as_f64());
     Ok(snapped.as_f64())
 }
 
@@ -6150,89 +5322,22 @@ fn window_focus(event: &tauri::WindowEvent) -> Option<bool> {
     }
 }
 
-/// PRD #1401 — open the in-app pull request browser on `url` over `bounds`
-/// (the agent screen's frame, in the window's logical pixels), or move the open
-/// one there. Only a github.com pull request URL is accepted. Answers the
-/// open's generation, which the closed event carries.
-#[tauri::command]
-async fn desktop_pr_browser_open(
-    webview: Webview,
-    url: String,
-    bounds: pr_browser::Bounds,
-) -> Result<u64, String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::open(webview.app_handle(), &url, bounds).await
-}
-
-/// PRD #1401 — the frame moved: put the open browser over it again.
-#[tauri::command]
-async fn desktop_pr_browser_bounds(
-    webview: Webview,
-    bounds: pr_browser::Bounds,
-) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::set_bounds(webview.app_handle(), bounds)
-}
-
-/// PRD #1401 — hide the open browser while one of the app's dialogs is over
-/// it, and show it again after.
-#[tauri::command]
-async fn desktop_pr_browser_visible(webview: Webview, visible: bool) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::set_visible(webview.app_handle(), visible)
-}
-
-/// PRD #1401 — the toolbar's Back.
-#[tauri::command]
-async fn desktop_pr_browser_back(webview: Webview) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::back(webview.app_handle())
-}
-
-/// PRD #1401 — Open in browser: the page on screen in the system browser,
-/// then close the in-app one.
-#[tauri::command]
-async fn desktop_pr_browser_open_external(webview: Webview) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::open_external(webview.app_handle()).await
-}
-
-/// PRD #1401 — close the browser: the toolbar's Close and `Escape` in the
-/// app.
-#[tauri::command]
-async fn desktop_pr_browser_close(webview: Webview) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::close(webview.app_handle())
-}
-
-/// PRD #1401 — Settings → Sign out of GitHub: clear the browser's profile.
-#[tauri::command]
-async fn desktop_pr_browser_sign_out(webview: Webview) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    pr_browser::sign_out(webview.app_handle()).await
-}
-
-/// Whether a window event means the dashboard's document is gone for good,
-/// for state that document owns ([`main_document_ended`]).
+/// Whether a window event means the app's document is gone for good
+/// ([`main_document_ended`]).
 ///
-/// `Destroyed` only: a close the app vetoes leaves the document, and the Fleet
-/// it shows, on screen, so a vetoed `CloseRequested` must not tell the backend
-/// that Fleet closed.
+/// `Destroyed` only: a close the app vetoes leaves the document, and the page
+/// it shows, on screen.
 fn window_ends_document(event: &tauri::WindowEvent) -> bool {
     matches!(event, tauri::WindowEvent::Destroyed)
 }
 
-/// PRD #2557 (round-3 verification, 2026-11-28): the dashboard's document is
-/// gone — the window destroyed, a reload or navigation started, or (on
-/// Apple's platforms) its web content process terminated — so what only that
-/// document said goes with it. Today that is Fleet being open
-/// ([`DesktopState::set_fleet_open`]): the React cleanup that would say
-/// `false` does not run when the document is replaced or its process dies,
-/// and without this the deck watchers kept re-reading fleet listings on every
-/// membership change and reconciliation tick with no Fleet on screen. A
-/// replacement document that shows Fleet says so again when it mounts.
-fn main_document_ended(state: &DesktopState) {
-    state.set_fleet_open(false);
+/// PRD #3038: the app's document is gone: its window destroyed, a reload or
+/// navigation started, or (on Apple's platforms) its web content process
+/// terminated. The views of agents' pages go with it. They are drawn over the
+/// window and would stay there, over a document that never opened them, as the
+/// React cleanup that closes them does not run then.
+fn main_document_ended() {
+    agent_page::document_ended();
 }
 
 /// The app's compiled context. One expansion of `generate_context!` only: on
@@ -6249,7 +5354,13 @@ pub fn run() {
     // reads a snapshot — `appearance::init()` is the first — so the first
     // snapshot already shows them and `load_snapshot` stays read-only.
     settings::migrate_legacy_decks();
-    let app = tauri::Builder::default()
+    let mut app = tauri::Builder::default();
+    // Issue #3101: a second start hands over to the running app and exits.
+    // First of the plugins, so it does so before the others set anything up.
+    if let Some(single_instance) = single_instance::init() {
+        app = app.plugin(single_instance);
+    }
+    let app = app
         .manage(DesktopState::default())
         // The order settings saves are written and put into force in.
         .manage(SettingsSaves::default())
@@ -6295,6 +5406,8 @@ pub fn run() {
         // default level makes this a no-op rather than a special case.
         .setup(|app| {
             init_features();
+            old_github_sign_in::delete_in_background(app.handle());
+            question_notification::listen(app.handle());
             let stored = settings::load_snapshot().settings;
             // PRD #741 M7: the stored deck selection goes into force before the
             // first snapshot, so the app connects to the deck the user chose
@@ -6309,6 +5422,7 @@ pub fn run() {
             deck_list_watch::spawn(app.handle().clone(), deck_list_watch::rows_of(&stored));
             if let Some(window) = app.get_webview_window("main") {
                 apply_zoom(window.as_ref(), stored.zoom.level);
+                agent_page::prepare(&window, stored.zoom.level.as_f64());
                 // PRD #1105 M11: seed the focus state, in case the window came up
                 // focused before a `Focused` event could be delivered. Nothing is
                 // attached yet, so there is nothing to claim — this only decides
@@ -6330,42 +5444,23 @@ pub fn run() {
             if let Some(focused) = window_focus(event) {
                 let _ = terminal::window_focus_changed(&window.state::<DesktopState>(), focused);
             }
-            // PRD #2557: the document that said Fleet was open is gone.
-            if window.label() == "main"
-                && window_ends_document(event)
-                && let Some(state) = window.try_state::<DesktopState>()
-            {
-                main_document_ended(&state);
+            if window.label() == "main" && window_ends_document(event) {
+                main_document_ended();
             }
         })
         .on_page_load(|webview, payload| {
-            // PRD #2557: a reload or navigation replaces the document that
-            // said Fleet was open; the one about to mount says so again if it
-            // shows Fleet.
+            // A reload or navigation replaces the document that opened the pages.
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Started
-                && let Some(state) = webview.try_state::<DesktopState>()
             {
-                main_document_ended(&state);
-            }
-            // PRD #1401: the document that owned the pull request browser's
-            // toolbar is gone, so the browser goes with it rather than staying
-            // drawn over a page that no longer knows it is there.
-            if webview.label() == "main"
-                && payload.event() == tauri::webview::PageLoadEvent::Started
-                && let Err(error) = pr_browser::close(webview.app_handle())
-            {
-                eprintln!("dot-agent-deck-desktop: {error}");
+                main_document_ended();
             }
         });
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let app = app.on_web_content_process_terminate(|webview| {
-        // PRD #2557: the process holding the document that said Fleet was
-        // open is gone. On Linux the reload that follows a crash resets it.
-        if webview.label() == "main"
-            && let Some(state) = webview.try_state::<DesktopState>()
-        {
-            main_document_ended(&state);
+        // Linux and Windows say so to `agent_page::prepare`'s `watch_app`.
+        if webview.label() == "main" {
+            main_document_ended();
         }
     });
     let app = app
@@ -6377,6 +5472,12 @@ pub fn run() {
             trust_review::desktop_approve_project_trust,
             trust_review::desktop_deny_trust_request,
             agent_permission::desktop_answer_agent_permission,
+            agent_page::desktop_agent_page_open,
+            agent_page::desktop_agent_page_set_bounds,
+            agent_page::desktop_agent_page_set_visible,
+            agent_page::desktop_agent_page_focus,
+            agent_page::desktop_agent_page_tell,
+            agent_page::desktop_agent_page_close,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,
             whats_new::desktop_whats_new_launch,
@@ -6389,19 +5490,13 @@ pub fn run() {
             antigravity_notice::desktop_antigravity_notice_choose,
             desktop_open_install_docs,
             desktop_open_web_page,
+            desktop_open_github_page,
             desktop_list_directories,
             desktop_generate_config,
             desktop_agent_opened,
-            agent_cards_consume,
-            agent_cards_list,
-            agent_card_invoke,
-            agent_card_invoke_batch,
-            agent_card_catalog_edit,
-            fleet_views_list,
-            fleet_view_open,
-            fleet_view_request,
+            get_brief,
+            request_brief,
             fleet_view_control,
-            send_fleet_view_message,
             cancel_typed_press,
             typed_press_status,
             interrupted_work_list,
@@ -6420,7 +5515,6 @@ pub fn run() {
             desktop_terminal_write,
             desktop_terminal_resize,
             desktop_terminal_detach,
-            desktop_features,
             desktop_get_settings,
             desktop_set_settings,
             desktop_rename_deck,
@@ -6437,13 +5531,6 @@ pub fn run() {
             self_upgrade::desktop_self_upgrade_check,
             self_upgrade::desktop_self_upgrade_run,
             self_upgrade::desktop_self_upgrade_relaunch,
-            desktop_pr_browser_open,
-            desktop_pr_browser_bounds,
-            desktop_pr_browser_visible,
-            desktop_pr_browser_back,
-            desktop_pr_browser_open_external,
-            desktop_pr_browser_close,
-            desktop_pr_browser_sign_out,
         ])
         .build({
             let mut context = app_context();
@@ -6456,10 +5543,13 @@ pub fn run() {
             event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
+            single_instance::release(app_handle);
             let state = app_handle.state::<DesktopState>();
             // PRD #1487 M5: a restart question still open is answered Keep
             // current daemon — nothing is stopped by the app going away.
             app_handle.state::<upgrade::UpgradeState>().abandon_all();
+            // PRD #3038: a page's process can outlive the view it was in.
+            agent_page::document_ended();
             tauri::async_runtime::block_on(release_on_exit(&state));
         }
     });
@@ -6535,71 +5625,26 @@ mod tests {
         }
     }
 
-    /// PRD #2374 (PR #2378 review): the bridge serves cards on the webview's
-    /// request and never on the experimental flag. Before `agent_cards_consume`
-    /// `agent_cards_list` answers `None` without resolving the deck or asking
-    /// a daemon — with the flag ON — and the watchers' card signal reads
-    /// false, so none subscribes with card doorbells or pushes cards. After it
-    /// the signal moves (the edge a doorbell-less subscription re-subscribes
-    /// on), a second request moves nothing, and the same call goes on to the
-    /// deck — with the flag OFF (an unknown deck here, so it fails there).
-    ///
-    /// A plain `#[test]` driving its own runtime, so the features lock (a std
-    /// mutex) is held for the whole test without being held across an await.
+    /// PRD #3014: no deck watcher subscribes to the Brief doorbells until a
+    /// Brief is opened. The request moves the signal once, the edge a
+    /// doorbell-less subscription re-subscribes on; a second request moves
+    /// nothing.
     #[test]
-    fn card_reads_follow_the_webview_request_not_the_flag() {
-        use dot_agent_deck::features::{self, Features};
-        let _lock = crate::features_lock::lock_features();
-        let _restore = crate::features_lock::RestoreFeatures::current();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+    fn brief_doorbells_are_subscribed_once_the_first_brief_opens() {
         let state = DesktopState::default();
-        let mut signal = state.agent_cards_signal();
-
-        features::set_for_test(Features::test_with(true));
+        let mut signal = state.brief_doorbells_signal();
         assert!(!*signal.borrow_and_update());
-        assert!(!state.agent_cards_consumed());
-        assert!(matches!(
-            runtime.block_on(agent_cards_list_on(&state, "no-such-deck")),
-            Ok(None)
-        ));
-
-        state.consume_agent_cards();
+        state.want_brief_doorbells();
         assert!(signal.has_changed().unwrap());
         assert!(*signal.borrow_and_update());
-        state.consume_agent_cards();
+        state.want_brief_doorbells();
         assert!(!signal.has_changed().unwrap());
-
-        features::set_for_test(Features::test_with(false));
-        assert!(state.agent_cards_consumed());
-        assert!(
-            runtime
-                .block_on(agent_cards_list_on(&state, "no-such-deck"))
-                .is_err()
-        );
     }
 
-    /// PRD #2557 (round-3 verification, 2026-11-28): the reset the
-    /// document-loss hooks call (page load started, window destroyed, web
-    /// content process terminated) leaves Fleet closed, so a reload whose new
-    /// document never mounts Fleet leaves no membership or tick re-reads
-    /// behind; and only `Destroyed` among window events counts, so a focus
-    /// change never closes it.
+    /// PRD #3038: only `Destroyed` among window events ends the app's document,
+    /// so neither a focus change nor a close the app vetoes ends agents' pages.
     #[test]
-    fn a_lost_dashboard_document_closes_fleet() {
-        let state = DesktopState::default();
-        state.set_fleet_open(true);
-        assert!(state.fleet_open());
-        main_document_ended(&state);
-        assert!(!state.fleet_open());
-        // Idempotent: the first load, and a second hook for the same loss, are no-ops.
-        main_document_ended(&state);
-        assert!(!state.fleet_open());
-        // A replacement document that shows Fleet says so again.
-        state.set_fleet_open(true);
-        assert!(state.fleet_open());
+    fn only_a_destroyed_window_ends_the_document() {
         assert!(window_ends_document(&tauri::WindowEvent::Destroyed));
         assert!(!window_ends_document(&tauri::WindowEvent::Focused(true)));
         assert!(!window_ends_document(&tauri::WindowEvent::Focused(false)));
@@ -7976,7 +7021,8 @@ command = "configured-planner"
             })
         }
 
-        // The platform-narrowed set: exactly what a non-Unix daemon advertises.
+        // The platform-narrowed set: the project verbs a Windows daemon offered
+        // before PRD #2828.
         let error = ensure_daemon_can_prepare(Some(&advertising(&[
             CAP_LIST_PROJECTS,
             CAP_RESOLVE_PROJECT,
@@ -8353,6 +7399,34 @@ command = "configured-planner"
                 })
             )),
             "an empty Name sends no title, so the tab falls back to the orchestration's name"
+        );
+    }
+
+    /// Scenario: the deck refuses a team's second role with a request's name
+    /// and a code in front of its sentence. The error the dialog shows names the
+    /// role and has the sentence alone, as the TUI does (PRD #2828).
+    #[tokio::test]
+    async fn a_refused_role_is_told_in_the_decks_sentence() {
+        let daemon = FakeOrchestrationDaemon::new([], Ok(()));
+        daemon.start_results.lock().unwrap().extend([
+            Ok("agent-0".to_string()),
+            refused("daemon returned error: start-prepared-agent: busy: No room for it."),
+        ]);
+        let failure = launch_configured_orchestration(
+            &daemon,
+            "loop",
+            Some("run"),
+            &prepared_orchestration(),
+            32,
+            120,
+            "orchestration-refused",
+        )
+        .await
+        .expect_err("a refused role fails the launch");
+        assert_eq!(
+            failure.message,
+            "failed to start orchestration role builder: No room for it.; roles already started: \
+             planner; stopped 1 already-started role(s)"
         );
     }
 
@@ -9220,7 +8294,7 @@ command = "configured-planner"
             )
         })
         .await;
-        assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_UNSUPPORTED);
+        assert_eq!(unsupported.unwrap_err(), BRIEF_UNSUPPORTED);
         let refused = fleet_control_answer(async {
             Err::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, _>(
                 ClientError::Server("fleet-control: deck_busy: the deck was too busy".to_string()),
@@ -9232,33 +8306,6 @@ command = "configured-planner"
             !refused.starts_with(FLEET_CONTROL_UNANSWERED),
             "a refusal the deck answered is not uncertain: {refused}"
         );
-    }
-
-    /// Issue #2616: a message send answers the message id, names a daemon
-    /// without messages from Fleet in its own words, and is unanswered as a press
-    /// is when its reply was lost.
-    #[tokio::test]
-    async fn fleet_message_answers_like_a_control_with_its_own_unsupported() {
-        type Reply =
-            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>;
-        let answered = fleet_message_answer(async {
-            Ok(GatedQuery::Answered(
-                dot_agent_deck::fleet_view_store::FleetControlResult {
-                    message_id: "m-1".to_string(),
-                },
-            )) as Reply
-        })
-        .await;
-        assert_eq!(answered.as_deref(), Ok("m-1"));
-        let unsupported =
-            fleet_message_answer(async { Ok(GatedQuery::Unsupported) as Reply }).await;
-        assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_MESSAGE_UNSUPPORTED);
-        let lost = fleet_message_answer(async {
-            Err(ClientError::Unanswered("reply cut off".into())) as Reply
-        })
-        .await
-        .unwrap_err();
-        assert!(lost.starts_with(FLEET_CONTROL_UNANSWERED), "{lost}");
     }
 
     /// PRD #2557, round 13 of the 2026-11-28 review: a press whose reply was
@@ -9406,8 +8453,6 @@ command = "configured-planner"
         let plain = format!("daemon returned error: {WHY}");
         let control = fleet_control_answer(refused(Some(CODE_STALE_VIEW))).await;
         assert_eq!(control.unwrap_err(), coded);
-        let message = fleet_message_answer(refused(Some(CODE_STALE_VIEW))).await;
-        assert_eq!(message.unwrap_err(), coded);
         let long = "a".repeat(65);
         for code in [
             None,
@@ -9455,17 +8500,12 @@ command = "configured-planner"
             (OUTCOME_UNKNOWN, None, None),
             ("", None, None),
         ] {
-            let control = fleet_control_answer(answered(outcome, message, code))
+            let error = fleet_control_answer(answered(outcome, message, code))
                 .await
                 .unwrap_err();
-            let sent = fleet_message_answer(answered(outcome, message, code))
-                .await
-                .unwrap_err();
-            for error in [control, sent] {
-                assert!(error.starts_with(&unanswered), "{outcome:?}: {error}");
-                assert!(!error.contains("nothing was sent"), "{outcome:?}: {error}");
-                assert!(!error.contains("refused"), "{outcome:?}: {error}");
-            }
+            assert!(error.starts_with(&unanswered), "{outcome:?}: {error}");
+            assert!(!error.contains("nothing was sent"), "{outcome:?}: {error}");
+            assert!(!error.contains("refused"), "{outcome:?}: {error}");
         }
     }
 

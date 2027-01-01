@@ -213,7 +213,6 @@ pub fn agent_display_name(agent: &AgentType) -> &'static str {
         AgentType::ClaudeCode => "Claude Code",
         AgentType::OpenCode => "OpenCode",
         AgentType::Codex => "Codex",
-        AgentType::Devin => "Devin",
         AgentType::Antigravity => "Antigravity",
         AgentType::Pi => "Pi",
         _ => "an agent",
@@ -226,7 +225,6 @@ fn agent_cli_name(agent: &AgentType) -> Option<&'static str> {
         AgentType::ClaudeCode => Some("claude-code"),
         AgentType::OpenCode => Some("opencode"),
         AgentType::Codex => Some("codex"),
-        AgentType::Devin => Some("devin"),
         AgentType::Antigravity => Some("antigravity"),
         _ => None,
     }
@@ -1949,7 +1947,7 @@ fn remedy_for_shell(
             .filter_map(agent_cli_name)
             .map(|agent| format!("{} hooks install --agent {agent}", shell.program(own)))
             .collect();
-        let command = commands.join(shell.separator());
+        let command = shell.chain(&commands);
         if !command.is_empty() && command.len() <= MAX_NOTICE_COMMAND_BYTES {
             return run(command);
         }
@@ -1973,9 +1971,11 @@ pub fn shell_program(path: &str) -> String {
     Shell::CURRENT.program(path)
 }
 
-/// [`shell_program`] for PowerShell, whatever this platform is.
+/// `path` as the program of a command for a terminal the text around it says
+/// is PowerShell: through the call operator `&`, without which a quoted
+/// program does not run.
 pub(crate) fn powershell_program(path: &str) -> String {
-    Shell::PowerShell.program(path)
+    format!("& {}", crate::platform::paths::powershell_literal(path))
 }
 
 /// The shell a notice's command is written for: the one a user pastes it into
@@ -1985,17 +1985,16 @@ enum Shell {
     /// `sh` and its relatives: a path in single quotes when it needs any, and
     /// commands chained with `&&`.
     Posix,
-    /// Windows PowerShell: a quoted program runs only through the call
-    /// operator `&`, a single quote (typographic ones included) inside single
-    /// quotes is doubled, and
-    /// commands are separated with `;`, since Windows PowerShell 5.1 (the one
-    /// Windows ships) has no `&&`.
-    PowerShell,
+    /// `cmd.exe` or PowerShell: the deck cannot tell which, so a command is
+    /// one both run, wherever there is one (PRD #2828). A path without one
+    /// ([`crate::platform::paths::pasted_windows_program`]) is written for
+    /// PowerShell.
+    Windows,
 }
 
 impl Shell {
     const CURRENT: Shell = if cfg!(windows) {
-        Shell::PowerShell
+        Shell::Windows
     } else {
         Shell::Posix
     };
@@ -2004,26 +2003,23 @@ impl Shell {
     fn program(self, path: &str) -> String {
         match self {
             Shell::Posix => posix_word(path),
-            Shell::PowerShell => {
-                // PowerShell reads the typographic single quotes as `'` too.
-                let mut quoted = String::from("& '");
-                for c in path.chars() {
-                    quoted.push(c);
-                    if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
-                        quoted.push(c);
-                    }
-                }
-                quoted.push('\'');
-                quoted
-            }
+            Shell::Windows => crate::platform::paths::pasted_windows_program(path)
+                .unwrap_or_else(|| powershell_program(path)),
         }
     }
 
-    /// What joins two commands.
-    fn separator(self) -> &'static str {
+    /// `commands` as one line that runs them all. The two Windows shells share
+    /// no separator (`cmd.exe` has no `;`, Windows PowerShell 5.1 no `&&`), so
+    /// there `cmd.exe` runs the line, which works only while no path in it is
+    /// quoted. With a quoted path the line is PowerShell's.
+    fn chain(self, commands: &[String]) -> String {
         match self {
-            Shell::Posix => " && ",
-            Shell::PowerShell => "; ",
+            Shell::Posix => commands.join(" && "),
+            Shell::Windows if commands.len() < 2 => commands.concat(),
+            Shell::Windows if commands.iter().any(|c| c.contains(['\'', '"'])) => {
+                commands.join("; ")
+            }
+            Shell::Windows => format!("cmd /c \"{}\"", commands.join(" & ")),
         }
     }
 }
@@ -2197,8 +2193,8 @@ mod tests {
         let expected = "/home/u/.local/bin/dot-agent-deck hooks install --agent claude-code && \
                         /home/u/.local/bin/dot-agent-deck hooks install --agent codex";
         #[cfg(windows)]
-        let expected = "& 'C:\\home\\u\\.local\\bin\\dot-agent-deck' hooks install --agent claude-code; \
-                        & 'C:\\home\\u\\.local\\bin\\dot-agent-deck' hooks install --agent codex";
+        let expected = "cmd /c \"C:\\home\\u\\.local\\bin\\dot-agent-deck hooks install --agent claude-code & \
+                        C:\\home\\u\\.local\\bin\\dot-agent-deck hooks install --agent codex\"";
         assert_eq!(
             remedy_for(&own, false, &[AgentType::ClaudeCode, AgentType::Codex]),
             Remedy {
@@ -2236,7 +2232,7 @@ mod tests {
             "'/Applications/Agent Deck.app/x/dot-agent-deck' hooks install --agent codex";
         #[cfg(windows)]
         let expected =
-            "& 'C:\\Applications\\Agent Deck.app\\x\\dot-agent-deck' hooks install --agent codex";
+            r#"C:\"Applications\Agent Deck.app\x\dot-agent-deck" hooks install --agent codex"#;
         assert_eq!(
             remedy_for(&spaced, false, &[AgentType::Codex])
                 .command
@@ -2248,32 +2244,32 @@ mod tests {
     /// Scenario (Greptile on #1656): the command a notice offers is written
     /// for the platform's default shell. In a POSIX shell a path that needs
     /// quoting is single-quoted with `'\''` for a quote, and two commands are
-    /// chained with `&&`; in Windows PowerShell the path is single-quoted with
-    /// every quote doubled (typographic ones too), run through the call
-    /// operator `&`, and two commands are separated with `;`.
+    /// chained with `&&`. On Windows a path is written so that `cmd.exe` and
+    /// PowerShell both run it, and two commands run through `cmd /c` (PRD
+    /// #2828); a path PowerShell would expand is single-quoted for PowerShell
+    /// with every quote doubled (typographic ones too) and run through the
+    /// call operator `&`.
     #[test]
     fn the_command_is_quoted_for_the_platform_shell() {
         assert_eq!(Shell::Posix.program("/a/b"), "/a/b");
         assert_eq!(Shell::Posix.program("/a b/x"), "'/a b/x'");
         assert_eq!(Shell::Posix.program("/a'b"), r"'/a'\''b'");
-        assert_eq!(Shell::Posix.separator(), " && ");
         assert_eq!(
-            Shell::PowerShell.program(r"C:\Program Files\Agent Deck\dot-agent-deck.exe"),
-            r"& 'C:\Program Files\Agent Deck\dot-agent-deck.exe'"
+            Shell::Windows.program(r"C:\Program Files\Agent Deck\dot-agent-deck.exe"),
+            r#"C:\"Program Files\Agent Deck\dot-agent-deck.exe""#
         );
         assert_eq!(
-            Shell::PowerShell.program(r"C:\Users\o'brien\dot-agent-deck.exe"),
-            r"& 'C:\Users\o''brien\dot-agent-deck.exe'"
+            Shell::Windows.program(r"C:\Users\$o'brien\dot-agent-deck.exe"),
+            r"& 'C:\Users\$o''brien\dot-agent-deck.exe'"
         );
         assert_eq!(
-            Shell::PowerShell.program("C:\\a\u{2019}b\\x.exe"),
-            "& 'C:\\a\u{2019}\u{2019}b\\x.exe'"
+            Shell::Windows.program("C:\\a\u{2019}$b\\x.exe"),
+            "& 'C:\\a\u{2019}\u{2019}$b\\x.exe'"
         );
-        assert_eq!(Shell::PowerShell.separator(), "; ");
         assert_eq!(
             Shell::CURRENT,
             if cfg!(windows) {
-                Shell::PowerShell
+                Shell::Windows
             } else {
                 Shell::Posix
             }
@@ -2287,18 +2283,24 @@ mod tests {
         let agents = [AgentType::ClaudeCode, AgentType::Codex];
         let own = abs("/x/dot-agent-deck");
         assert_eq!(
-            remedy_for_shell(&deck, false, &agents, Shell::PowerShell).command,
+            remedy_for_shell(&deck, false, &agents, Shell::Posix).command,
             Some(format!(
-                "& '{own}' hooks install --agent claude-code; & '{own}' hooks install --agent codex"
+                "{0} hooks install --agent claude-code && {0} hooks install --agent codex",
+                Shell::Posix.program(&own)
             ))
         );
+        let both =
+            |program: &str| Shell::Windows.chain(&[format!("{program} a"), format!("{program} b")]);
+        assert_eq!(both(r"C:\x.exe"), r#"cmd /c "C:\x.exe a & C:\x.exe b""#);
+        assert_eq!(both(r#"C:\"x y.exe""#), r#"C:\"x y.exe" a; C:\"x y.exe" b"#);
     }
 
     /// Scenario (Greptile on #1656): on Windows, the command a notice offers
-    /// for this deck's own install pastes into PowerShell as is.
+    /// for this deck's own install pastes into PowerShell as is, and into
+    /// `cmd.exe` (PRD #2828).
     #[cfg(windows)]
     #[test]
-    fn a_windows_command_runs_in_powershell() {
+    fn a_windows_command_runs_in_both_shells() {
         let deck = DeckIdentity {
             exe: None,
             version: "0.47.0".into(),
@@ -2309,7 +2311,7 @@ mod tests {
                 .command
                 .as_deref(),
             Some(
-                r"& 'C:\Users\o''brien\AppData\Local\dot-agent-deck.exe' hooks install --agent codex"
+                r#"C:\"Users\o'brien\AppData\Local\dot-agent-deck.exe" hooks install --agent codex"#
             )
         );
     }
@@ -2524,7 +2526,7 @@ mod tests {
             AgentType::ClaudeCode,
             AgentType::OpenCode,
             AgentType::Codex,
-            AgentType::Devin,
+            AgentType::Antigravity,
             AgentType::None,
         ]
         .into_iter()
@@ -2692,7 +2694,7 @@ mod tests {
                 pin(AgentType::ClaudeCode, &old),
                 pin(AgentType::Codex, &old),
                 pin(AgentType::OpenCode, &silent),
-                pin(AgentType::Devin, &same),
+                pin(AgentType::Antigravity, &same),
             ],
             None,
         );
@@ -2747,15 +2749,15 @@ mod tests {
             deck_build: Some("0.45.1-gabc1234-dirty".into()),
             deck_exe: Some("/somewhere/dot-agent-deck".into()),
         };
-        assert!(state.observe(&AgentType::Devin, &older));
-        let devin = state
+        assert!(state.observe(&AgentType::Antigravity, &older));
+        let antigravity = state
             .notices()
             .into_iter()
-            .find(|n| n.agents == vec!["Devin"])
-            .expect("Devin notice");
-        assert_eq!(devin.binary, "/somewhere/dot-agent-deck");
-        assert_eq!(devin.version.as_deref(), Some("0.45.1"));
-        assert_eq!(devin.reason, HookBinaryReason::Older);
+            .find(|n| n.agents == vec!["Antigravity"])
+            .expect("Antigravity notice");
+        assert_eq!(antigravity.binary, "/somewhere/dot-agent-deck");
+        assert_eq!(antigravity.version.as_deref(), Some("0.45.1"));
+        assert_eq!(antigravity.reason, HookBinaryReason::Older);
 
         // A stamp-less line for an agent with no pin, or one pinned to the
         // daemon, changes nothing.

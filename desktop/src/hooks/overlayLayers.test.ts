@@ -4,9 +4,8 @@ import { describe, expect, it } from "vitest";
 import { OVERLAY_LAYER } from "./useInertBackground";
 
 /**
- * PR #1680 review — `OVERLAY_LAYER` is the order the fence and the pull request
- * browser's "covered" read the app's overlays in, and it is
- * only true while it matches the order the stylesheet paints them in. jsdom
+ * PR #1680 review — `OVERLAY_LAYER` is the order the fence reads the app's
+ * overlays in, and it is only true while it matches the order the stylesheet paints them in. jsdom
  * loads no stylesheet, so this reads the numbers back from `styles.css` itself.
  */
 describe("the overlay layers", () => {
@@ -27,16 +26,38 @@ describe("the overlay layers", () => {
   it.each([
     [".sheet-backdrop", OVERLAY_LAYER.sheet],
     [".agent-pane-overlay", OVERLAY_LAYER.pane],
-    [".pr-browser-overlay", OVERLAY_LAYER.pullRequest],
     [".dialog-backdrop", OVERLAY_LAYER.dialog],
   ])("paints %s at its layer", (selector, layer) => {
     expect(zIndex(selector)).toBe(layer);
   });
 
-  /** Scenario: Settings is drawn beneath the pane, the pane beneath the browser, and the browser beneath every dialog. */
-  it("orders the sheet, the pane, the browser and the dialogs", () => {
+  /** Scenario: Settings is drawn beneath the pane, and the pane beneath every dialog. */
+  it("orders the sheet, the pane and the dialogs", () => {
     expect(OVERLAY_LAYER.pane).toBeGreaterThan(OVERLAY_LAYER.sheet);
-    expect(OVERLAY_LAYER.pullRequest).toBeGreaterThan(OVERLAY_LAYER.pane);
-    expect(OVERLAY_LAYER.dialog).toBeGreaterThan(OVERLAY_LAYER.pullRequest);
+    expect(OVERLAY_LAYER.dialog).toBeGreaterThan(OVERLAY_LAYER.pane);
+  });
+
+  /// Scenario: the app stylesheet draws dialogs, the waiting-for-approval marker and notices over an agent pane. Keep an explicit inventory of those layers so a newly added surface above the pane needs a decision about hiding or shrinking a native page.
+  it("inventories the app surfaces painted above a native page's pane", () => {
+    const above = new Map<string, number>();
+    for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const declaration = /(?:^|;)\s*z-index:\s*([^;]+)/.exec(match[2]);
+      if (!declaration) continue;
+      const layer = Number(declaration[1].trim());
+      expect(Number.isFinite(layer), "a non-numeric z-index needs an explicit overlay inventory entry").toBe(true);
+      for (const selector of match[1].split(",").map((part) => part.trim())) {
+        if (layer > OVERLAY_LAYER.pane) above.set(selector, layer);
+        else above.delete(selector);
+      }
+    }
+    expect(Object.fromEntries(above), "dialogs hide the native page; approval and notice peers reserve the height they cover").toEqual({
+      ".dialog-backdrop": OVERLAY_LAYER.dialog,
+      ".toast-stack": 120,
+      ".trust-waiting-marker": 110,
+    });
+    for (const component of ["AgentPermissionDialog", "SelfUpgradeDialog", "NewAgentDialog", "InterruptedWork", "UpgradeAllDialog", "UpgradeDialog", "ProjectTrustDialog", "AddDeck", "StarPromptDialog", "StartupNoticeDialog", "ConfirmDialog", "AntigravityNoticeDialog", "WhatsNewDialog"]) {
+      const source = readFileSync(resolve(`src/components/${component}.tsx`), "utf8");
+      expect(source, `${component} must register above the pane so native pages hide`).toMatch(/useInertBackground<[^>]+>\(true, OVERLAY_LAYER\.dialog\)/);
+    }
   });
 });
