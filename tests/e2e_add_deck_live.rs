@@ -247,8 +247,8 @@ impl TestHost {
         script(
             &stubs.join("curl"),
             &format!(
-                "#!/bin/sh\nout=\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = -o ]; then out=$2; shift; fi\n  shift\ndone\n[ -n \"$out\" ] || {{ echo 'test host: curl only copies the build under test to -o' >&2; exit 2; }}\ncp {} \"$out\"\n",
-                quoted(&payload),
+                "#!/bin/sh\nout=\nurl=\nwhile [ $# -gt 0 ]; do\n  case $1 in -o) out=$2; shift ;; http*) url=$1 ;; esac\n  shift\ndone\nif [ -z \"$out\" ]; then\n  case $url in */checksums.txt) ;; *) echo 'test host: curl only answers the checksums and copies the build under test to -o' >&2; exit 2 ;; esac\n  sum=$({{ sha256sum 2>/dev/null || shasum -a 256; }} < {payload} | cut -d ' ' -f 1)\n  for p in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do echo \"$sum  dot-agent-deck-$p\"; done\n  exit 0\nfi\ncp {payload} \"$out\"\n",
+                payload = quoted(&payload),
             ),
         );
         for tool in ["systemctl", "loginctl", "launchctl", "sudo"] {

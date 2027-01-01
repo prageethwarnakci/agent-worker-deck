@@ -1035,3 +1035,26 @@ fn route_012_a_start_whose_seed_cannot_be_posted_leaves_no_agent() {
         agents()
     );
 }
+
+/// Scenario: Judge captured pane input as the routing tests do. A doorbell line and its Enter, followed by the deletes that take the line back, and a next line still arriving count as the deck's own input; typed prose does not, whether or not it was entered.
+#[spec("inbox/route/014")]
+#[test]
+fn route_014_takes_a_withdrawn_or_arriving_doorbell_line_as_the_decks_input() {
+    let line = format!("(abcdef){PREFIX}m-1 waiting, run: /d inbox fetch");
+    let deletes = "\u{7f}".repeat(line.len());
+    for captured in [
+        format!("{line}\r{deletes}"),
+        format!("{line}\r{deletes}{line}\r"),
+        format!("{line}\r(ghij"),
+        format!("{line}\r(ghijkl) dot-agent"),
+    ] {
+        assert!(route::only_automated_input(&captured), "{captured:?}");
+    }
+    for captured in [
+        format!("{line}\rseed prose\r"),
+        format!("{line}\r{deletes}seed prose"),
+        "(ghij\r".to_string(),
+    ] {
+        assert!(!route::only_automated_input(&captured), "{captured:?}");
+    }
+}

@@ -1089,7 +1089,7 @@ fn upstream_named_target_remedy(deck: &str, binary: &str) -> String {
 /// The remedy for a daemon too old to be asked to restart.
 fn too_old_remedy(deck: &str) -> String {
     format!(
-        "Its agents keep running on the old build. To switch, connect with `agent-worker-deck connect {deck}` and accept its restart prompt, or run `dot-agent-deck daemon restart` on that machine."
+        "Its agents keep running on the old build. To switch, connect with `agent-worker-deck connect {deck}` and accept its restart prompt, or run `agent-worker-deck daemon restart` on that machine."
     )
 }
 
@@ -3232,7 +3232,7 @@ mod tests {
         };
         let restarted = DaemonPort::restart(&port, &request);
         assert!(
-            matches!(&restarted, Err(PortError::Other(r)) if r.contains("dot-agent-deck daemon restart")),
+            matches!(&restarted, Err(PortError::Other(r)) if r.contains("agent-worker-deck daemon restart")),
             "{restarted:?}"
         );
     }

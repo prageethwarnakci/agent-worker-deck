@@ -177,9 +177,9 @@ impl Remote {
         script(
             &stubs.join("curl"),
             &format!(
-                "#!/bin/sh\nif [ -e {} ]; then echo 'fixture download refused' >&2; exit 22; fi\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = -o ]; then out=$2; fi\n  shift\ndone\ncp {} \"$out\"\n",
+                "#!/bin/sh\nif [ -e {} ]; then echo 'fixture download refused' >&2; exit 22; fi\nout=\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = -o ]; then out=$2; fi\n  shift\ndone\nif [ -z \"$out\" ]; then\n  sum=$({{ sha256sum 2>/dev/null || shasum -a 256; }} < {payload} | cut -d ' ' -f 1)\n  for p in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do echo \"$sum  dot-agent-deck-$p\"; done\n  exit 0\nfi\ncp {payload} \"$out\"\n",
                 quoted(&root.join("fail-install")),
-                quoted(&root.join("payload")),
+                payload = quoted(&root.join("payload")),
             ),
         );
         script(&stubs.join("brew"), "#!/bin/sh\nexit 1\n");

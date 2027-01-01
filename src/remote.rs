@@ -2409,6 +2409,11 @@ pub enum RemoteAddError {
         url: String,
         detail: String,
     },
+    /// The download could not be checked against the release's checksum
+    /// manifest, or did not match it. The installed binary was not replaced.
+    /// The words are `upgrade`'s for the same check.
+    #[error(transparent)]
+    Checksum(crate::self_upgrade::UpgradeError),
     #[error("Installed binary reports `{actual}` but expected `{expected}`.")]
     VersionMismatch { actual: String, expected: String },
     /// The install had already put a build at `binary` — the download moved
@@ -2426,12 +2431,12 @@ pub enum RemoteAddError {
         #[source]
         source: Box<RemoteAddError>,
     },
-    #[error("`dot-agent-deck hooks install` on remote failed (exit {status}): {stderr}")]
+    #[error("`agent-worker-deck hooks install` on remote failed (exit {status}): {stderr}")]
     HooksInstallFailed { status: i32, stderr: String },
     /// Issue #2663: `remote add --service`'s `daemon install` on the host
     /// failed. It runs before the registry write, so nothing was registered.
     #[error(
-        "`dot-agent-deck daemon install` on remote failed (exit {status}): {stderr}\nNothing was registered. Run `remote add` again without `--service` to register it without a service."
+        "`agent-worker-deck daemon install` on remote failed (exit {status}): {stderr}\nNothing was registered. Run `remote add` again without `--service` to register it without a service."
     )]
     ServiceInstallFailed { status: i32, stderr: String },
     #[error(
@@ -2507,28 +2512,61 @@ pub fn validate_version_string(version: &str) -> Result<String, RemoteAddError> 
     }
 }
 
+/// What the download command prints, ahead of the digest it computed, when
+/// the download does not match the digest it was given.
+const CHECKSUM_MISMATCH_MARKER: &str = "checksum-mismatch ";
+
+/// The release asset `platform` downloads.
+fn release_asset(platform: &str) -> String {
+    format!("{}-{platform}", crate::self_upgrade::CLI_BINARY)
+}
+
+/// Build the URL of the release's checksum manifest and the command that
+/// prints it on the remote. Validates `version`, as
+/// [`build_install_command`] does.
+fn build_manifest_command(
+    release_base: &str,
+    version: &str,
+) -> Result<(String, String), RemoteAddError> {
+    let version = validate_version_string(version)?;
+    let url = format!(
+        "{release_base}/v{version}/{}",
+        crate::self_upgrade::CLI_MANIFEST
+    );
+    let command = format!("curl -fsSL {url}");
+    Ok((url, command))
+}
+
 /// Build the install URL and the remote shell command. Validates `version`
 /// internally as a defense-in-depth so that even an internal misuse (a code
 /// path that bypassed the entry-point check in `add()`) cannot slip a shell
 /// metacharacter into the remote command. Accepts both `0.24.5` and `v0.24.5`
 /// — see `validate_version_string` for the normalization convention.
+/// `sha256` is the digest the release's manifest lists for the download, as
+/// [`manifest_entry`](crate::self_upgrade::verify::manifest_entry) returns it:
+/// 64 hex digits.
 fn build_install_command(
     release_base: &str,
     version: &str,
     platform: &str,
+    sha256: &str,
 ) -> Result<(String, String), RemoteAddError> {
     let version = validate_version_string(version)?;
-    let url = format!("{release_base}/v{version}/dot-agent-deck-{platform}");
-    // Atomic install: download to a PID-suffixed sibling temp file, chmod the
-    // temp, then `mv` it into place. Same-filesystem `mv` is POSIX-atomic, so
-    // an interrupted curl leaves the existing binary untouched instead of
+    let url = format!("{release_base}/v{version}/{}", release_asset(platform));
+    // Atomic install: download to a PID-suffixed sibling temp file, check it,
+    // chmod it, then `mv` it into place. Same-filesystem `mv` is POSIX-atomic,
+    // so an interrupted curl leaves the existing binary untouched instead of
     // overwriting it with a truncated download. A per-process temp leak on a
     // failed install is acceptable — a wildcard sweep would race with a
-    // concurrent upgrade's in-flight download.
+    // concurrent upgrade's in-flight download. Linux has `sha256sum` and macOS
+    // `shasum`.
     let install_cmd = format!(
         "mkdir -p ~/.local/bin \
          && tmp=~/.local/bin/.agent-worker-deck.$$ \
          && curl -fsSL {url} -o \"$tmp\" \
+         && sum=$({{ sha256sum 2>/dev/null || shasum -a 256; }} < \"$tmp\" | cut -d ' ' -f 1) \
+         && if [ -z \"$sum\" ]; then rm -f \"$tmp\"; echo 'no sha256sum or shasum on this host, so the download cannot be checked' >&2; exit 1; \
+         elif [ \"$sum\" != {sha256} ]; then rm -f \"$tmp\"; echo \"{CHECKSUM_MISMATCH_MARKER}$sum\"; exit 1; fi \
          && chmod 0755 \"$tmp\" \
          && mv \"$tmp\" ~/.local/bin/agent-worker-deck"
     );
@@ -2646,23 +2684,49 @@ fn install_and_verify(
         return Ok(());
     }
 
+    let download_failed = |url: String, out: &SshOutput| RemoteAddError::DownloadFailed {
+        version: version.to_string(),
+        platform: platform.to_string(),
+        url,
+        detail: format!("exit {}: {}", out.status, scrub_remote_text(&out.stderr)),
+    };
+    // The release's checksum first, read with `upgrade`'s own manifest parser,
+    // so a release that cannot be checked is not downloaded.
+    let (manifest_url, manifest_cmd) = build_manifest_command(release_base, version)?;
+    let manifest = executor.run(target, &manifest_cmd)?;
+    if manifest.status != 0 {
+        return Err(download_failed(manifest_url, &manifest));
+    }
+    let asset = release_asset(platform);
+    let expected = crate::self_upgrade::verify::manifest_entry(
+        &manifest.stdout,
+        crate::self_upgrade::CLI_MANIFEST,
+        &asset,
+    )
+    .map_err(RemoteAddError::Checksum)?;
+
     // Single shell command: any step's failure aborts the rest, and we get
-    // one stderr+exit pair instead of three round-trips' worth to
+    // one stderr+exit pair instead of several round-trips' worth to
     // disentangle. `build_install_command` re-validates the version (defense
     // in depth) so even an internal misuse can't shell-inject.
-    let (url, install_cmd) = build_install_command(release_base, version, platform)?;
+    let (url, install_cmd) = build_install_command(release_base, version, platform, &expected)?;
     let install = executor.run(target, &install_cmd)?;
     if install.status != 0 {
-        return Err(RemoteAddError::DownloadFailed {
-            version: version.to_string(),
-            platform: platform.to_string(),
-            url,
-            detail: format!(
-                "exit {}: {}",
-                install.status,
-                scrub_remote_text(&install.stderr)
-            ),
-        });
+        let mismatch = install
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(CHECKSUM_MISMATCH_MARKER));
+        if let Some(actual) = mismatch {
+            return Err(RemoteAddError::Checksum(
+                crate::self_upgrade::UpgradeError::ChecksumMismatch {
+                    asset,
+                    manifest: crate::self_upgrade::CLI_MANIFEST.to_string(),
+                    expected,
+                    actual: scrub_remote_text(actual),
+                },
+            ));
+        }
+        return Err(download_failed(url, &install));
     }
     // The download is in place from here on: a failed check no longer means
     // "nothing changed", so it says what replaced the binary.
@@ -3791,7 +3855,7 @@ pub fn upgrade_entry_reporting_to(
     if was_homebrew && installed.method != INSTALL_HOMEBREW {
         let _ = writeln!(
             out,
-            "Remote '{}' no longer has a Homebrew install of dot-agent-deck; it now uses {REMOTE_INSTALL_PATH}.",
+            "Remote '{}' no longer has a Homebrew install of agent-worker-deck; it now uses {REMOTE_INSTALL_PATH}.",
             opts.name
         );
     }
@@ -4569,23 +4633,37 @@ mod tests {
         }
     }
 
+    const SUM: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
     #[test]
     fn build_install_command_rejects_invalid_version() {
-        let err = build_install_command("https://example.test", "0.24.5; rm -rf ~", "linux-amd64")
-            .expect_err("malicious version must be rejected by the builder too");
+        let err = build_install_command(
+            "https://example.test",
+            "0.24.5; rm -rf ~",
+            "linux-amd64",
+            SUM,
+        )
+        .expect_err("malicious version must be rejected by the builder too");
         assert!(matches!(err, RemoteAddError::InvalidVersion { .. }));
     }
 
     #[test]
     fn build_install_command_url_unprefixed_version() {
-        let (url, install_cmd) =
-            build_install_command("https://example.test/releases", "0.24.5", "linux-amd64")
-                .expect("valid version must build an install command");
+        let (url, install_cmd) = build_install_command(
+            "https://example.test/releases",
+            "0.24.5",
+            "linux-amd64",
+            SUM,
+        )
+        .expect("valid version must build an install command");
         assert_eq!(
             url,
             "https://example.test/releases/v0.24.5/dot-agent-deck-linux-amd64"
         );
         assert!(install_cmd.contains(&url));
+        // The digest is compared before the file is moved into place.
+        let checked = install_cmd.find(SUM).expect("the digest is compared");
+        assert!(checked < install_cmd.find("mv ").unwrap(), "{install_cmd}");
     }
 
     #[test]
@@ -4594,9 +4672,13 @@ mod tests {
         // interrupted download left a truncated binary at the install target
         // with no rollback. The command must download to a sibling temp file
         // and `mv` it into place — same-filesystem mv is POSIX-atomic.
-        let (_, install_cmd) =
-            build_install_command("https://example.test/releases", "0.24.5", "linux-amd64")
-                .expect("valid version must build an install command");
+        let (_, install_cmd) = build_install_command(
+            "https://example.test/releases",
+            "0.24.5",
+            "linux-amd64",
+            SUM,
+        )
+        .expect("valid version must build an install command");
         assert!(
             install_cmd.contains("mv "),
             "install command must `mv` the temp file into place: {install_cmd}"
@@ -4623,12 +4705,20 @@ mod tests {
         // Regression: prior to normalization, `v0.24.5` produced a URL with
         // `vv0.24.5/` and 404'd on GitHub. The builder must strip the leading
         // `v` so exactly one `v` precedes the version segment.
-        let (url_v, _) =
-            build_install_command("https://example.test/releases", "v0.24.5", "linux-amd64")
-                .expect("v-prefixed version must be accepted");
-        let (url_plain, _) =
-            build_install_command("https://example.test/releases", "0.24.5", "linux-amd64")
-                .expect("plain version must be accepted");
+        let (url_v, _) = build_install_command(
+            "https://example.test/releases",
+            "v0.24.5",
+            "linux-amd64",
+            SUM,
+        )
+        .expect("v-prefixed version must be accepted");
+        let (url_plain, _) = build_install_command(
+            "https://example.test/releases",
+            "0.24.5",
+            "linux-amd64",
+            SUM,
+        )
+        .expect("plain version must be accepted");
         assert_eq!(
             url_v, url_plain,
             "URL must be the same regardless of leading-`v` input"
@@ -4864,6 +4954,49 @@ mod tests {
     /// A failing ssh call whose stderr wraps `body` in [`HOSTILE`] on both
     /// sides and spans two lines, so one fixture exercises stripping and
     /// newline preservation together.
+    /// The manifest fetch's answer, for the scripts that reach the download.
+    fn manifest_ok() -> SshOutput {
+        ssh_ok(&format!("{}  dot-agent-deck-linux-amd64\n", "a".repeat(64)))
+    }
+
+    /// Scenario: a download that does not match the release's checksum is
+    /// refused with `upgrade`'s words, and no later command is sent. A release
+    /// whose manifest does not list the download is refused before it is
+    /// downloaded.
+    #[test]
+    fn a_download_that_does_not_match_the_release_checksum_is_refused() {
+        let target = SshTarget::parse("user@host", 22, None);
+        let install = |outputs: Vec<SshOutput>| {
+            install_and_verify(
+                &ScriptedSsh::new(outputs),
+                &target,
+                "linux-amd64",
+                "0.24.5",
+                "https://example.test/releases/download",
+                false,
+            )
+            .expect_err("an unchecked download must not be installed")
+        };
+
+        let mismatch = SshOutput {
+            status: 1,
+            stdout: format!("{CHECKSUM_MISMATCH_MARKER}{}\n", "b".repeat(64)),
+            stderr: String::new(),
+        };
+        let err = install(vec![manifest_ok(), mismatch]);
+        assert!(matches!(err, RemoteAddError::Checksum(_)), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("does not match checksums.txt"), "{msg}");
+        assert!(msg.contains("Nothing was changed."), "{msg}");
+
+        let err = install(vec![ssh_ok("")]);
+        assert!(
+            err.to_string()
+                .contains("has no entry for dot-agent-deck-linux-amd64"),
+            "{err}"
+        );
+    }
+
     fn ssh_hostile_failure(status: i32, body: &str) -> SshOutput {
         SshOutput {
             status,
@@ -4877,7 +5010,10 @@ mod tests {
         // The second site that reads a remote's stderr into an error field,
         // and the one `remote upgrade` reaches too — both go through
         // `install_and_verify`.
-        let executor = ScriptedSsh::new([ssh_hostile_failure(7, "curl: (22) 404 Not Found")]);
+        let executor = ScriptedSsh::new([
+            manifest_ok(),
+            ssh_hostile_failure(7, "curl: (22) 404 Not Found"),
+        ]);
         let target = SshTarget::parse("user@host", 22, None);
         let err = install_and_verify(
             &executor,
@@ -4920,7 +5056,7 @@ mod tests {
             stderr: "cannot execute binary file".to_string(),
         };
 
-        let executor = ScriptedSsh::new([ssh_ok(""), version_fails()]);
+        let executor = ScriptedSsh::new([manifest_ok(), ssh_ok(""), version_fails()]);
         let err = install_and_verify(
             &executor,
             &target,
@@ -5526,6 +5662,14 @@ pub(crate) mod homebrew_remote_tests {
         )
     }
 
+    /// A release manifest listing `asset` for each platform the deck installs.
+    pub(super) fn manifest_for_every_platform(asset: &[u8]) -> String {
+        let sum = crate::self_upgrade::verify::sha256_hex(asset);
+        ["linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"]
+            .map(|platform| format!("{sum}  {}\n", release_asset(platform)))
+            .concat()
+    }
+
     /// What the remote has installed before the flow under test runs.
     pub(crate) struct Fixture {
         /// Version Homebrew has installed, if any.
@@ -5557,12 +5701,15 @@ pub(crate) mod homebrew_remote_tests {
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(&log, "").unwrap();
 
+            // With no `-o` it is the manifest fetch, answered with the
+            // stand-in's own digest.
+            let downloaded = deck_script(fixture.tap, &log);
             write_script(
                 &root.join("stubs/curl"),
                 &format!(
-                    "#!/bin/sh\necho \"curl $*\" >> '{log}'\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = -o ]; then out=\"$2\"; fi\nshift\ndone\ncat > \"$out\" <<'EOF'\n{deck}EOF\n",
+                    "#!/bin/sh\necho \"curl $*\" >> '{log}'\nout=\nwhile [ $# -gt 0 ]; do\nif [ \"$1\" = -o ]; then out=\"$2\"; fi\nshift\ndone\nif [ -z \"$out\" ]; then\ncat <<'SUMS'\n{manifest}SUMS\nexit 0\nfi\ncat > \"$out\" <<'EOF'\n{downloaded}EOF\n",
                     log = log.display(),
-                    deck = deck_script(fixture.tap, &log),
+                    manifest = manifest_for_every_platform(downloaded.as_bytes()),
                 ),
             );
 
@@ -6468,6 +6615,49 @@ pub(crate) mod homebrew_remote_tests {
             "dot-agent-deck 0.43.0"
         );
         assert_eq!(remote.entry().version, "0.40.0");
+    }
+
+    /// Scenario: the download on a `~/.local/bin` remote does not match the
+    /// release's manifest. The upgrade fails, the installed copy is the one
+    /// that was there before, and the downloaded file is removed.
+    #[test]
+    fn a_mismatched_download_leaves_the_installed_binary_in_place() {
+        let remote = Remote::new(Fixture {
+            brew: None,
+            local_bin: Some("0.40.0"),
+            tap: "0.43.0",
+            brew_upgrade_fails: false,
+        });
+        remote.register_legacy_entry("0.40.0");
+        // The same manifest fetch, then a download with other bytes.
+        let curl = remote.root.join("stubs/curl");
+        let altered = std::fs::read_to_string(&curl).unwrap().replace(
+            "cat > \"$out\" <<'EOF'\n",
+            "cat > \"$out\" <<'EOF'\n# altered on the way\n",
+        );
+        write_script(&curl, &altered);
+
+        let (result, _) = remote.upgrade(BrewAt::PrefixOnly, "0.43.0", false);
+        let err = result.expect_err("a mismatched download must not be installed");
+
+        assert!(
+            matches!(
+                &err,
+                RemoteUpgradeError::Inner(RemoteAddError::Checksum(
+                    crate::self_upgrade::UpgradeError::ChecksumMismatch { .. }
+                ))
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            remote.version_of(&remote.local_bin_copy()),
+            "dot-agent-deck 0.40.0"
+        );
+        let left: Vec<_> = std::fs::read_dir(remote.home.join(".local/bin"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["agent-worker-deck"]);
     }
 
     /// An entry written before #1372 has neither field and runs

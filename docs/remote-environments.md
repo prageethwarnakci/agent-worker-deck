@@ -30,7 +30,7 @@ dot-agent-deck remote add my-vm deck@198.51.100.10
 
 1. Checks the name, target and version, refusing a name already registered.
 2. Maps `uname -s -m` on the host to a build: `linux-amd64`, `linux-arm64`, `darwin-amd64` or `darwin-arm64`; anything else is refused.
-3. Uses a Homebrew install if one owns the deck there ([Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)); otherwise downloads the release with `curl` into `~/.local/bin/agent-worker-deck`, replacing any file there.
+3. Uses a Homebrew install if one owns the deck there ([Hosts where Homebrew installed the deck](remote-upgrade.md#hosts-where-homebrew-installed-the-deck)); otherwise downloads the release with `curl`, checks it against the release's `checksums.txt`, and puts it at `~/.local/bin/agent-worker-deck`, replacing any file there. A download that does not match is not installed.
 4. Checks that `<binary> --version` reports the expected version.
 5. Runs `<binary> hooks install` on the host for Claude Code ([Hooks on the remote](#hooks-on-the-remote)).
 6. With `--service`, runs `<binary> daemon install` on the host, so its daemon runs as a service and comes back after a crash or reboot ([Run the Daemon as a Service](daemon-service.md)), and prints what it reports, such as whether a Linux host needs lingering turned on. If that fails, nothing is registered.
@@ -232,10 +232,11 @@ ssh could not set up a `RemoteForward` from your `~/.ssh/config` with `ExitOnFor
 | `Remote arch is …` | Another OS or architecture. | Use a supported host. |
 | `Failed to detect remote arch` | `uname -s -m` failed. | Check the host's shell. |
 | `Failed to download dot-agent-deck v<version> …` | No outbound HTTPS to GitHub, no `curl`, no such release, or `~/.local/bin` not writable. | Fix egress, install `curl`, or check the version. |
+| `dot-agent-deck-<platform> does not match checksums.txt …`, or `checksums.txt has no entry for …` | The download could not be checked, so nothing was replaced. | Run it again; if it repeats, do not install that release. The host needs `sha256sum` or `shasum`. |
 | `Installed binary reports … but expected …` | The host has another version (common with `--no-install`). | Drop `--no-install`, or pass the host's version. |
 | `The remote's dot-agent-deck build does not know its own version` | The host's binary reports `+unknown`. | Drop `--no-install`, or rebuild it with `DAD_VERSION=<x.y.z>` set. |
-| `` `dot-agent-deck hooks install` on remote failed`` | Writing `~/.claude/settings.json` failed. | Read the quoted error; often a malformed `settings.json`. |
-| `` `dot-agent-deck daemon install` on remote failed`` | `remote add --service` could not set up the service; nothing was registered. | Read the quoted error ([Run the Daemon as a Service](daemon-service.md)), or run `remote add` without `--service`. |
+| `` `agent-worker-deck hooks install` on remote failed`` | Writing `~/.claude/settings.json` failed. | Read the quoted error; often a malformed `settings.json`. |
+| `` `agent-worker-deck daemon install` on remote failed`` | `remote add --service` could not set up the service; nothing was registered. | Read the quoted error ([Run the Daemon as a Service](daemon-service.md)), or run `remote add` without `--service`. |
 | `` `brew upgrade agent-worker-deck` on remote failed`` | Homebrew on the host failed. | Run `brew upgrade agent-worker-deck` on the host. |
 | `Could not tell how dot-agent-deck is installed on the remote` | The install check printed something unexpected. | Make the login shell silent over ssh (`ssh <target> true` prints nothing). |
 

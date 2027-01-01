@@ -750,7 +750,7 @@ mod tests {
     fn cli_003_no_terminal_never_upgrades_unasked() {
         let (yes, out) = ask(Args::default(), None);
         assert!(!yes);
-        assert!(out.contains("dot-agent-deck upgrade --yes"), "{out}");
+        assert!(out.contains("agent-worker-deck upgrade --yes"), "{out}");
     }
 
     // Unix paths the fake host answers for, joined with this host's separator.

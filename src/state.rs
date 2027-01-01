@@ -23609,6 +23609,168 @@ mod tests {
         registry.shutdown_all();
     }
 
+    /// Scenario: A pane has no published agent, only one of another orchestration or of none whose close has not confirmed it ended. A restart for work of one orchestration is refused as reassigned and nothing is created on the pane.
+    #[spec("daemon/pane-id/018")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pane_id_018_nothing_is_created_on_a_pane_another_owners_agent_still_holds() {
+        const PANE: &str = "p018-worker";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path().to_str().unwrap().to_string();
+        let identity = crate::agent_pty::PaneRecreateIdentity {
+            cwd: Some(cwd.clone()),
+            display_name: None,
+            tab_membership: None,
+            env: Vec::new(),
+            agent_type: None,
+        };
+        for instance in [None, Some("tab-2")] {
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let occupant = pane_owner_stand_in(&registry, PANE, &cwd, instance);
+            let _terminal = registry.retain_unconfirmed_for_test(&occupant);
+            let claim = crate::agent_pty::PaneClaim {
+                instance: Some("tab-1".to_string()),
+                holder: None,
+            };
+            let refused = registry
+                .respawn_or_recreate_agent_for_pane_claimed(
+                    PANE,
+                    "/bin/cat",
+                    &identity,
+                    Some(&claim),
+                )
+                .await;
+            assert!(
+                matches!(
+                    refused,
+                    Err(crate::agent_pty::AgentPtyError::PaneReassigned(_))
+                ),
+                "{instance:?}: {refused:?}"
+            );
+            assert_eq!(registry.pane_current_agent_id(PANE), None, "{instance:?}");
+            registry.shutdown_all();
+        }
+    }
+
+    /// Scenario: A `clear = true` delegate reaches its restart while a close of the worker's pane is under way, and waits for it. Before the close finishes, the pane is taken by an agent of another orchestration, of none, of its own, or by nobody; only its own and the empty pane get the task, and the others keep running while the orchestrator is told.
+    #[spec("daemon/pane-id/019")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pane_id_019_a_restart_waiting_out_a_close_goes_only_to_its_own_agent() {
+        for (pane, newcomer, served) in [
+            ("p019-plain", Some(None), false),
+            ("p019-other", Some(Some("tab-2")), false),
+            ("p019-own", Some(Some("tab-1")), true),
+            ("p019-empty", None, true),
+        ] {
+            let dir = clear_role_dir();
+            let cwd = dir.path().to_str().unwrap().to_string();
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let orch = stand_in_in(&registry, "p019-orch", Some(&cwd));
+            let worker = pane_owner_stand_in(&registry, pane, &cwd, Some("tab-1"));
+            let (reached_tx, reached) = tokio::sync::oneshot::channel();
+            let (go, go_rx) = tokio::sync::oneshot::channel();
+            CLEAR_RESPAWN_GATES
+                .lock()
+                .unwrap()
+                .push((pane.to_string(), reached_tx, go_rx));
+            let mut dispatch = tokio::spawn(dispatch_clear_task(
+                registry.clone(),
+                "p019-orch".into(),
+                orch,
+                pane.into(),
+                "the task".into(),
+                cwd.clone(),
+            ));
+            reached.await.expect("the dispatch reaches the restart");
+            registry.begin_pane_close(pane);
+            let hold = registry
+                .hold_pane_for_cleanup(pane, &worker)
+                .expect("the close holds the pane");
+            go.send(()).unwrap();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(500), &mut dispatch)
+                    .await
+                    .is_err(),
+                "{pane}: the restart waits for the close"
+            );
+            registry.close_agent(&worker).expect("close the pane");
+            // The closing mark, still set, keeps the restart waiting while
+            // the newcomer takes the pane.
+            drop(hold);
+            let newcomer =
+                newcomer.map(|instance| pane_owner_stand_in(&registry, pane, &cwd, instance));
+            registry.finish_pane_close(pane, true);
+            let task = dispatch.await.unwrap();
+
+            let now = registry.pane_current_agent_id(pane);
+            if served {
+                assert!(now.is_some() && now != newcomer, "{pane}");
+                assert_eq!(
+                    listed_state(&registry, pane, &task),
+                    Some(crate::inbox::StateName::Queued),
+                    "{pane}"
+                );
+            } else {
+                assert_eq!(now, newcomer, "{pane}");
+                assert_eq!(listed_state(&registry, pane, &task), None, "{pane}");
+                assert!(
+                    was_told_the_task_was_refused(&registry, "p019-orch"),
+                    "{pane}"
+                );
+            }
+            registry.shutdown_all();
+        }
+    }
+
+    /// Scenario: A `clear = true` delegate is accepted while the worker's agent, which belongs to no orchestration, is being respawned and the pane has no published agent. Once the respawn is done, the delegate restarts the successor and gives it the task.
+    #[spec("daemon/pane-id/020")]
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pane_id_020_work_accepted_during_a_respawn_reaches_the_successor() {
+        const PANE: &str = "p020-worker";
+        let dir = clear_role_dir();
+        let cwd = dir.path().to_str().unwrap().to_string();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let orch = stand_in_in(&registry, "p020-orch", Some(&cwd));
+        let _worker = stand_in_in(&registry, PANE, Some(&cwd));
+        let (lifted, release) = registry.pause_next_respawn_for_test();
+        let respawn = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.respawn_agent_for_pane(PANE, "/bin/cat").await }
+        });
+        lifted.await.expect("the respawn lifts the old agent out");
+        assert_eq!(registry.pane_current_agent_id(PANE), None);
+
+        let (reached_tx, reached) = tokio::sync::oneshot::channel();
+        let (go, go_rx) = tokio::sync::oneshot::channel();
+        CLEAR_RESPAWN_GATES
+            .lock()
+            .unwrap()
+            .push((PANE.to_string(), reached_tx, go_rx));
+        let dispatch = tokio::spawn(dispatch_clear_task(
+            registry.clone(),
+            "p020-orch".into(),
+            orch,
+            PANE.into(),
+            "the task".into(),
+            cwd.clone(),
+        ));
+        reached.await.expect("the dispatch reaches the restart");
+        release.send(()).unwrap();
+        let successor = respawn.await.unwrap().expect("respawn");
+        go.send(()).unwrap();
+        let task = dispatch.await.unwrap();
+
+        let now = registry.pane_current_agent_id(PANE);
+        assert!(now.is_some() && now != Some(successor), "{now:?}");
+        assert_eq!(
+            listed_state(&registry, PANE, &task),
+            Some(crate::inbox::StateName::Queued)
+        );
+        registry.shutdown_all();
+    }
+
     #[cfg(unix)]
     fn listed_state(
         registry: &AgentPtyRegistry,
