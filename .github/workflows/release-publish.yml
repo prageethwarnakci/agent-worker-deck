@@ -109,6 +109,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           LEFT_OUT_BY: ${{ github.triggering_actor }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # release.yml's desktop jobs run only in that repository (issue #24),
+          # so elsewhere the gate must not wait for their assets.
+          DESKTOP_BUNDLES: ${{ github.repository == 'vfarcic/dot-agent-deck' && 'built' || 'none' }}
         run: |
           set -euo pipefail
           BODY_OUT="$RUNNER_TEMP/release-body.md" scripts/release-publish-gate.sh "$VERSION" "$LEAVE_OUT" | tee "$RUNNER_TEMP/gate.log"

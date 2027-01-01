@@ -104,7 +104,7 @@ Check three things at the SHA from Step 1 first.
 **`main` is green.** The workflow refuses, with no override, unless `ci.yml`'s push run for that SHA finished with every job passing. When it is still running, wait. Fix a red through [`merge-pr`](../merge-pr/SKILL.md) (CLAUDE.md rule 6), then go back to Step 1, because the fix's merge commit is the SHA to release.
 
 ```bash
-gh api "repos/vfarcic/dot-agent-deck/actions/workflows/ci.yml/runs?head_sha=<the SHA from Step 1>&event=push&branch=main&per_page=1" \
+gh api "repos/prageethwarnakci/agent-worker-deck/actions/workflows/ci.yml/runs?head_sha=<the SHA from Step 1>&event=push&branch=main&per_page=1" \
   --jq '.workflow_runs[0] // empty | "\(.status) \(.conclusion) \(.html_url)"'   # completed success <url>
 ```
 
@@ -124,8 +124,8 @@ git show <the SHA from Step 1>:whats-new.toml | grep -cE "^[[:space:]]*version[[
 Then dispatch, and keep the run URL it prints; its last path segment is the run id for Step 4:
 
 ```bash
-before=$(gh run list --workflow=tag-release.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0'); echo "before=$before"
-gh workflow run tag-release.yml --ref main \
+before=$(gh run list --repo prageethwarnakci/agent-worker-deck --workflow=tag-release.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0'); echo "before=$before"
+gh workflow run tag-release.yml --repo prageethwarnakci/agent-worker-deck --ref main \
   -f version=<X.Y.Z> \
   -f expected_head=<the SHA from Step 1> \
   -f tag_message="<the one- or two-sentence summary>"
@@ -138,7 +138,7 @@ gh workflow run tag-release.yml --ref main \
 ## Step 4 — Watch the run
 
 ```bash
-gh run watch <run id> --exit-status >/dev/null; gh run view <run id> --json conclusion --jq .conclusion
+gh run watch --repo prageethwarnakci/agent-worker-deck <run id> --exit-status >/dev/null; gh run view --repo prageethwarnakci/agent-worker-deck <run id> --json conclusion --jq .conclusion
 ```
 
 Use the id from Step 3, not the newest run in a listing: the workflow serialises on a concurrency group, so another dispatch can be queued. **Go on only when the conclusion is `success`.** Otherwise no `release.yml` run will start: read the log and go to "If it fails halfway".
@@ -153,15 +153,15 @@ Find the run by its tag, because `release.yml` also runs from `workflow_dispatch
 tag=v<X.Y.Z>
 rel=""
 for _ in $(seq 1 30); do   # five minutes; the run normally appears within seconds of the tag push
-  rel=$(gh run list --workflow=release.yml --branch "$tag" --event push --limit 1 \
+  rel=$(gh run list --repo prageethwarnakci/agent-worker-deck --workflow=release.yml --branch "$tag" --event push --limit 1 \
           --json databaseId --jq '.[0].databaseId // empty') || rel=""
   [ -n "$rel" ] && break
   sleep 10
 done
 [ -n "$rel" ] || { echo "no release.yml run for $tag"; exit 1; }
-gh run watch "$rel" --exit-status >/dev/null; gh run view "$rel" --json conclusion,jobs \
+gh run watch --repo prageethwarnakci/agent-worker-deck "$rel" --exit-status >/dev/null; gh run view --repo prageethwarnakci/agent-worker-deck "$rel" --json conclusion,jobs \
   --jq '.conclusion, (.jobs[] | select(.conclusion != "success") | "\(.name): \(.conclusion)")'
-gh release view "$tag" --json isDraft,publishedAt,assets --jq '"draft=\(.isDraft) published=\(.publishedAt)", (.assets[].name)'
+gh release view --repo prageethwarnakci/agent-worker-deck "$tag" --json isDraft,publishedAt,assets --jq '"draft=\(.isDraft) published=\(.publishedAt)", (.assets[].name)'
 ```
 
 It can run for hours (`desktop-sign` alone may take 180 minutes), so run the watch in the background and report when it ends rather than ending the session on it. If it prints `no release.yml run`, the tag exists and nothing built it: report that instead of waiting longer. **A run that is red only because GitHub gave a job no runner** ("not acquired by Runner") is not finished: `rerun-unacquired.yml` reruns it up to three times, so watch the latest attempt and read that workflow's run before reporting.
@@ -170,7 +170,7 @@ Then read the outcome:
 
 - **Every job `success` and `draft=false`:** the release is done. Report the Release URL and the run.
 - **`prepare`, `build` or `finalize` failed:** nothing shipped; there is at most a draft. Go to "If it fails halfway".
-- **A desktop job (`desktop-bundle`, `desktop-sign`, `desktop-publish`) or `attest` failed, and `publish` with it:** nothing shipped; the release is a draft, and `publish`'s log ends with a `REFUSE` line naming what it lacks. Report that line and the failed job's reason. If the cause is gone, `gh run rerun "$rel" --failed` uploads what was missing and publishes. If a desktop platform cannot be built, publishing without it is **the user's decision, never yours** (CLAUDE.md's safety rules): give them the command, `gh workflow run release-publish.yml -f version=<X.Y.Z> -f leave_out=desktop-macos-arm64` (or `desktop-linux-amd64`, or both, comma-separated), say what it costs (a desktop app on that platform cannot upgrade to this release, and the release notes say so), and let them run it.
+- **A desktop job (`desktop-bundle`, `desktop-sign`, `desktop-publish`) or `attest` failed, and `publish` with it:** nothing shipped; the release is a draft, and `publish`'s log ends with a `REFUSE` line naming what it lacks. Report that line and the failed job's reason. If the cause is gone, `gh run rerun --repo prageethwarnakci/agent-worker-deck "$rel" --failed` uploads what was missing and publishes. If a desktop platform cannot be built, publishing without it is **the user's decision, never yours** (CLAUDE.md's safety rules): give them the command, `gh workflow run release-publish.yml --repo prageethwarnakci/agent-worker-deck -f version=<X.Y.Z> -f leave_out=desktop-macos-arm64` (or `desktop-linux-amd64`, or both, comma-separated), say what it costs (a desktop app on that platform cannot upgrade to this release, and the release notes say so), and let them run it.
 - **Only `publish` failed, after its gate printed `PUBLISH`:** the release is published, and the Homebrew formula or the docs did not follow. Rerun the failed jobs; publishing again changes nothing.
 
 `ci.yml` also runs on the pin commit. Report a red there, although nothing gates on it.

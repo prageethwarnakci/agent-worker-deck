@@ -526,6 +526,66 @@ fn release_gate_007_the_release_it_checks_is_exactly_one() {
     assert_eq!(out.status.code(), Some(1), "a version that is not one");
 }
 
+/// Scenario: in a repository that builds no desktop app, a draft carrying the
+/// CLI assets alone is published with its body unchanged, on a tag push and when
+/// a person dispatched with both desktop platforms left out. A missing CLI asset
+/// still refuses, and release-publish.yml asks for this mode exactly where
+/// release.yml's desktop jobs are turned off.
+#[test]
+fn release_gate_012_no_desktop_app_is_expected_where_none_is_built() {
+    tools_present();
+    const NONE: (&str, &str) = ("DESKTOP_BUNDLES", "none");
+    let cli: Vec<_> = full_release()
+        .into_iter()
+        .filter(|(name, _)| !name.contains("desktop"))
+        .collect();
+    let every = "desktop-macos-arm64,desktop-linux-amd64";
+    for (leave_out, mut env) in [("", Vec::new()), (every, PERSON.to_vec())] {
+        env.push(NONE);
+        let fake = Fake::new();
+        fake.release("v1.2.3", true, BODY, &cli).attest(&cli, &[]);
+        let out = fake.run(&["1.2.3", leave_out], &env);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{leave_out:?}: {}",
+            stdout(&out)
+        );
+        assert_eq!(verdict(&out), "PUBLISH v1.2.3");
+        assert_eq!(fake.body().trim_end(), BODY.trim_end(), "{leave_out:?}");
+    }
+
+    let short = without(&cli, &["dot-agent-deck-darwin-arm64"]);
+    let fake = Fake::new();
+    fake.release("v1.2.3", true, BODY, &short)
+        .attest(&short, &[]);
+    let out = fake.run(&["1.2.3", ""], &[NONE]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        verdict(&out).starts_with("REFUSE v1.2.3 lacks dot-agent-deck-darwin-arm64."),
+        "{}",
+        verdict(&out)
+    );
+
+    const BUILDS: &str = "github.repository == 'vfarcic/dot-agent-deck'";
+    let wf = workflow(".github/workflows/release-publish.yml");
+    let gate_step = wf["jobs"]["publish"]["steps"]
+        .as_vec()
+        .expect("publish has steps")
+        .iter()
+        .find(|step| s(&step["run"]).contains("scripts/release-publish-gate.sh"))
+        .expect("a step runs the gate");
+    assert_eq!(
+        s(&gate_step["env"]["DESKTOP_BUNDLES"]),
+        format!("${{{{ {BUILDS} && 'built' || 'none' }}}}")
+    );
+    let release = workflow(".github/workflows/release.yml");
+    for job in ["desktop-bundle", "desktop-sign", "desktop-publish"] {
+        let condition = s(&release["jobs"][job]["if"]);
+        assert!(condition.contains(BUILDS), "`{job}`: {condition}");
+    }
+}
+
 // ---- What the gate waits for, against release.yml ----
 
 fn workflow(rel: &str) -> Yaml {

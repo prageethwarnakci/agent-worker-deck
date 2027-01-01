@@ -83,8 +83,8 @@ The error replaces the result and says whether anything changed.
 | Message | What to do |
 | --- | --- |
 | `Cannot check for a newer release: …` or `Cannot download …` | Network or GitHub trouble; nothing changed. Try again later. |
-| `… does not match … Nothing was changed.` or `… has no entry for …` | Try again; if it keeps happening, [report it](https://github.com/vfarcic/dot-agent-deck/issues) and do not install the file by hand. |
-| `The build provenance of … could not be verified, so nothing was changed.` | Do not install the release by hand; [report it](https://github.com/vfarcic/dot-agent-deck/issues). |
+| `… does not match … Nothing was changed.` or `… has no entry for …` | Try again; if it keeps happening, [report it](https://github.com/prageethwarnakci/agent-worker-deck/issues) and do not install the file by hand. |
+| `The build provenance of … could not be verified, so nothing was changed.` | Do not install the release by hand; [report it](https://github.com/prageethwarnakci/agent-worker-deck/issues). |
 | `The upgrade plan said build provenance would be checked, but it cannot be now: …` | Log in with `gh auth login` and upgrade again. |
 | `` `pkexec …` failed: … `` then `It was downloaded and checked, but not installed. Install it with:` | The password prompt was dismissed; run the command shown. |
 | `` `pkexec …` failed: … `` saying the install may still be running | Do not start it again: wait a few minutes, then check the version (`<path> --version`, or `dpkg -s agent-deck` for the app). The app offers that copy again after it restarts. |
