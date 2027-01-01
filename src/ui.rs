@@ -6384,7 +6384,9 @@ fn retire_slots_a_restart_left(
 /// prompt the deck opened over their typing will hand the keyboard back to it
 /// when it closes. A newly started agent must not take it then.
 fn keyboard_is_with_a_pane(ui: &UiState) -> bool {
-    let resumes = match ui.mode {
+    // The startup notice first, whatever the mode: the quit and stop dialogs
+    // open over it and cancel back to it.
+    let resumes = match startup_notice_view::resume_mode(ui).unwrap_or(ui.mode) {
         UiMode::TrustPrompt => ui
             .trust_prompt
             .as_ref()
@@ -6397,7 +6399,6 @@ fn keyboard_is_with_a_pane(ui: &UiState) -> bool {
             .as_ref()
             .map(|prompt| prompt.return_to),
         UiMode::AntigravityNotice => Some(ui.antigravity_notice_resume),
-        UiMode::StartupNotice => startup_notice_view::resume_mode(ui),
         mode => Some(mode),
     };
     resumes == Some(UiMode::PaneInput)
@@ -6734,19 +6735,25 @@ fn surface_one_orchestration(
                 // was actually just spawned, rather than yanking focus away
                 // from whatever tab the operator is looking at right now.
                 //
-                // On screen with the keyboard in a pane, neither happens: the
-                // new role would receive the rest of what is being typed, and
-                // the tab's remembered pane is what is drawn.
+                // With the keyboard in a pane, the new role must not receive
+                // what is being typed: on screen neither happens (the tab's
+                // remembered pane is what is drawn), and off screen a live
+                // remembered pane stays, for the switch back to focus.
                 let on_screen = existing_tab_index == tab_manager.active_index();
-                if !(on_screen && keyboard_is_with_a_pane(ui)) {
-                    if on_screen {
-                        let _ = embedded.focus_pane(&role.pane_id);
-                    }
-                    if let Some(Tab::Orchestration {
-                        focused_role_pane_id,
-                        ..
-                    }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
-                    {
+                let typing = keyboard_is_with_a_pane(ui);
+                if on_screen && !typing {
+                    let _ = embedded.focus_pane(&role.pane_id);
+                }
+                if let Some(Tab::Orchestration {
+                    role_pane_ids,
+                    focused_role_pane_id,
+                    ..
+                }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
+                {
+                    let remembers_live = focused_role_pane_id
+                        .as_ref()
+                        .is_some_and(|id| !is_dead_slot_pane_id(id) && role_pane_ids.contains(id));
+                    if !(typing && (on_screen || remembers_live)) {
                         *focused_role_pane_id = Some(role.pane_id.clone());
                     }
                 }
@@ -57560,10 +57567,10 @@ mod tests {
         assert_eq!(cards_by_pane(&state), [AgentType::Codex]);
     }
 
-    /// Scenario: a team that starts agents on demand is on screen with its lead
-    /// focused. A worker the deck starts while the person is typing to the lead,
-    /// also while a notice is open over that typing, joins the tab and leaves
-    /// the keyboard with the lead. In command mode the new worker takes focus.
+    /// Scenario: a team that starts agents on demand has its lead focused. A
+    /// worker the deck starts while the person is typing, also with a notice,
+    /// prompt or quit dialog over that typing, or with another tab on screen,
+    /// leaves the keyboard with the lead. In command mode the worker gets it.
     #[spec("orchestration/on-demand/025")]
     #[test]
     fn on_demand_025_a_new_instance_leaves_the_keyboard_where_you_are_typing() {
@@ -57602,12 +57609,14 @@ mod tests {
             *focused_role_pane_id = Some("lead-pane".into());
         }
         embedded.focus_pane("lead-pane").unwrap();
+        embedded.insert_attached_pane_for_tests("other-pane", "99", Some(deck.clone()));
+        let team_tab = tabs.active_index();
         let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
         state
             .blocking_write()
             .learn_stream_incarnation(deck.clone());
         let mut ui = default_ui();
-        let mut start = |ui: &mut UiState, number: u32| {
+        let start = |tabs: &mut TabManager, ui: &mut UiState, number: u32| {
             let pane_id = format!("worker-pane-{number}");
             embedded.insert_attached_pane_for_tests(
                 &pane_id,
@@ -57628,30 +57637,109 @@ mod tests {
                 }],
                 context_path: None,
             };
-            surface_one_orchestration(&state, &embedded, &mut tabs, surface, &deck, ui);
+            surface_one_orchestration(&state, &embedded, tabs, surface, &deck, ui);
             assert!(tabs.tab_index_for_pane(&pane_id).is_some(), "{pane_id}");
             let Tab::Orchestration {
                 focused_role_pane_id,
                 ..
-            } = tabs.active_tab()
+            } = &tabs.tabs()[team_tab]
             else {
-                panic!("the team's tab is on screen");
+                panic!("the team's tab is an orchestration tab");
             };
             (embedded.focused_pane_id(), focused_role_pane_id.clone())
         };
         let lead = Some("lead-pane".to_string());
 
         ui.mode = UiMode::PaneInput;
-        assert_eq!(start(&mut ui, 1), (lead.clone(), lead.clone()));
+        assert_eq!(start(&mut tabs, &mut ui, 1), (lead.clone(), lead.clone()));
         assert_eq!(ui.mode, UiMode::PaneInput);
 
         ui.mode = UiMode::AntigravityNotice;
         ui.antigravity_notice_resume = UiMode::PaneInput;
-        assert_eq!(start(&mut ui, 2), (lead.clone(), lead.clone()));
+        assert_eq!(start(&mut tabs, &mut ui, 2), (lead.clone(), lead.clone()));
+
+        // The startup notice over typing, and the quit and stop dialogs over it.
+        ui.mode = UiMode::PaneInput;
+        let notice = crate::startup_notice::parse("Something to say.\n")
+            .expect("the notice parses")
+            .expect("the notice has text");
+        startup_notice_view::open(&mut ui, notice, PathBuf::new());
+        assert_eq!(start(&mut tabs, &mut ui, 3), (lead.clone(), lead.clone()));
+        open_quit_confirm(&mut ui, false);
+        assert_eq!(start(&mut tabs, &mut ui, 4), (lead.clone(), lead.clone()));
+        ui.mode = UiMode::StopConfirm;
+        assert_eq!(start(&mut tabs, &mut ui, 5), (lead.clone(), lead.clone()));
+        startup_notice_view::close(&mut ui, false);
+        assert_eq!(ui.mode, UiMode::PaneInput);
+
+        // The "Let agents stop the deck?" question over typing.
+        ui.agent_permission_prompt = Some(AgentPermissionPromptState {
+            request: crate::agent_permissions::AgentPermissionRequest {
+                request_id: "r1".to_string(),
+                key: crate::control_plane::PermissionKey::StopDeck,
+                pane_id: "lead-pane".to_string(),
+                pane_name: "lead".to_string(),
+                folder: cwd.clone(),
+                asked_at: String::new(),
+            },
+            focus: crate::agent_permission_prompt::Choice::default(),
+            revision: 1,
+            opened_at: std::time::Instant::now(),
+            drawn_whole: false,
+            return_to: UiMode::PaneInput,
+        });
+        ui.mode = UiMode::AgentPermissionPrompt;
+        assert_eq!(start(&mut tabs, &mut ui, 6), (lead.clone(), lead.clone()));
+
+        // A trust review the daemon asked for over typing.
+        open_trust_prompt(
+            &mut ui,
+            crate::project_trust::ProjectTrustView {
+                project: String::new(),
+                config_dir: cwd.clone(),
+                orchestration: "team".to_string(),
+                state: "never_approved".to_string(),
+                expired: false,
+                roles: Vec::new(),
+                removed_roles: Vec::new(),
+                approved_roles: None,
+                digest: String::new(),
+                config_revision: None,
+            },
+            TrustPromptPurpose::Request {
+                id: 1,
+                digest: String::new(),
+                asked_by: "lead".to_string(),
+                return_to: UiMode::PaneInput,
+            },
+        );
+        assert_eq!(start(&mut tabs, &mut ui, 7), (lead.clone(), lead.clone()));
+
+        // Typing on another tab: switching back lands on the lead.
+        let snapshot = AppState::default();
+        ui.mode = UiMode::PaneInput;
+        assert!(switch_tab_with_focus(
+            &mut tabs,
+            0,
+            embedded.as_ref(),
+            &snapshot,
+            &mut ui
+        ));
+        embedded.focus_pane("other-pane").unwrap();
+        let other = Some("other-pane".to_string());
+        assert_eq!(start(&mut tabs, &mut ui, 8), (other, lead.clone()));
+        assert!(switch_tab_with_focus(
+            &mut tabs,
+            team_tab,
+            embedded.as_ref(),
+            &snapshot,
+            &mut ui
+        ));
+        assert_eq!(embedded.focused_pane_id(), lead);
 
         ui.mode = UiMode::Normal;
-        let third = Some("worker-pane-3".to_string());
-        assert_eq!(start(&mut ui, 3), (third.clone(), third));
+        let ninth = Some("worker-pane-9".to_string());
+        assert_eq!(start(&mut tabs, &mut ui, 9), (ninth.clone(), ninth));
     }
 
     /// Scenario: a saved, approved team's project is on a disk that suits no
