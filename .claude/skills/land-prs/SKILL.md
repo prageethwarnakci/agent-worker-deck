@@ -40,7 +40,7 @@ If what you read back differs, trust the API over this paragraph and update it.
 ## Step 1 — Take stock
 
 ```bash
-gh pr list --repo prageethwarnakci/agent-worker-deck --state open --limit 100 --json number,title,reviewDecision,mergeStateStatus,mergeable,author,headRefName,headRefOid,labels,closingIssuesReferences
+devbox run -- gh pr list --repo prageethwarnakci/agent-worker-deck --state open --limit 100 --json number,title,reviewDecision,mergeStateStatus,mergeable,author,headRefName,headRefOid,labels,closingIssuesReferences
 ```
 
 For each PR, also read its unresolved thread count (GraphQL `reviewThreads { isResolved }` on `repository(owner: "prageethwarnakci", name: "agent-worker-deck")`), its required checks (`gh pr checks <n> --repo prageethwarnakci/agent-worker-deck --required`, held against Step 0's list: every context on it present for the head, with [`/merge-pr`](../merge-pr/SKILL.md) step 1's rule: only the skips CLAUDE.md rule 32 expects pass, and any other skip fails), **and its non-required checks** (`gh pr checks <n> --repo prageethwarnakci/agent-worker-deck`). "Required" in the table below means Step 0's list. Then put every PR, minus the user's exclusions, in the first bucket of the table that fits it, reading the rows top to bottom, so each PR is in exactly one bucket:

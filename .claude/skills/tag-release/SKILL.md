@@ -104,7 +104,7 @@ Check three things at the SHA from Step 1 first.
 **`main` is green.** The workflow refuses, with no override, unless `ci.yml`'s push run for that SHA finished with every job passing. When it is still running, wait. Fix a red through [`merge-pr`](../merge-pr/SKILL.md) (CLAUDE.md rule 6), then go back to Step 1, because the fix's merge commit is the SHA to release.
 
 ```bash
-gh api "repos/vfarcic/dot-agent-deck/actions/workflows/ci.yml/runs?head_sha=<the SHA from Step 1>&event=push&branch=main&per_page=1" \
+gh api "repos/prageethwarnakci/agent-worker-deck/actions/workflows/ci.yml/runs?head_sha=<the SHA from Step 1>&event=push&branch=main&per_page=1" \
   --jq '.workflow_runs[0] // empty | "\(.status) \(.conclusion) \(.html_url)"'   # completed success <url>
 ```
 

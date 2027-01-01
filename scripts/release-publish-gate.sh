@@ -34,7 +34,11 @@
 #           prints the asset names the release must carry, one per line, and
 #           exits 0. The workflow tests compare this list with release.yml.
 #
-# Env:    GH_TOKEN (contents: read and attestations: read), GITHUB_REPOSITORY
+# Env:    DESKTOP_BUNDLES=none says the repository builds no desktop app: no
+#         desktop package or manifest is expected, and a valid <leave-out> names
+#         nothing that is missing. release-publish.yml sets it outside the
+#         repository whose desktop jobs run.
+#         GH_TOKEN (contents: read and attestations: read), GITHUB_REPOSITORY
 #         (default prageethwarnakci/agent-worker-deck), EVENT_NAME and LEFT_OUT_BY (the
 #         triggering event and actor; a non-empty <leave-out> is refused unless
 #         a person dispatched the run), RUN_URL (linked from the release body),
@@ -135,6 +139,11 @@ expected_assets() {
 # the verdict is echoed from here.
 read_leave_out() {
   left_out="$(parse_leave_out "$1")" || { printf '%s\n' "$left_out"; exit 1; }
+  # No desktop job runs, so there is nothing to wait for and nothing to leave
+  # out. The names are still checked above, so a typo is refused either way.
+  if [ "${DESKTOP_BUNDLES:-}" = none ]; then
+    DESKTOP_PACKAGES="" DESKTOP_MANIFESTS="" left_out=""
+  fi
 }
 
 if [ "${1:-}" = "--expected" ]; then
