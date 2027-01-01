@@ -398,7 +398,9 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
             serde_json::json!({"kind": "resume"})
         );
     }
-    for agent_type in [AgentType::Devin, AgentType::None] {
+    let _cannot_resume =
+        crate::agent_registry::without_resume_for_test::stand_in(AgentType::OpenCode);
+    for agent_type in [AgentType::OpenCode, AgentType::None] {
         let mut j = Journal::default();
         let (w, a) = pane(&mut j, 1);
         restore_session(&mut j, &w, &a, agent_type.clone(), RESTORE_SESSION);
@@ -494,6 +496,7 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
             let wire = serde_json::to_value(&list.items[0].agents[0]).unwrap();
             assert_eq!(wire["orchestration_id"], "team-instance");
             let unseated = serde_json::to_value(ItemAgent {
+                waiting: None,
                 orchestration_id: None,
                 ..list.items[0].agents[0].clone()
             })
@@ -823,7 +826,11 @@ fn record(w: &WorkId, a: &AttemptId, name: &str, cwd: Option<&str>) -> LaunchRec
         ts_ms: 5,
         pid: None,
         pid_start: None,
+        job: None,
+        boot: None,
+        elevated: None,
         launch_nonce: None,
+        restore_of: None,
         outside_launcher: false,
         seat: None,
     }
@@ -2068,11 +2075,58 @@ fn a_failed_resume_offers_start_over_and_a_restore_or_start_over_leaves_the_list
                 how: restored,
                 session: None,
                 auto: false,
+                task_held: false,
             },
         );
         let list = derive_in(&j, vec![restore_record(&w, &a, AgentType::ClaudeCode)], &[]);
         assert!(list.items.is_empty(), "{how:?}: {list:?}");
     }
+}
+
+/// PRD #2828: a restore whose program was not started (missing, or blocked by
+/// the system) leaves the conversation as it was, so the agent is still
+/// offered it. A restore whose shim was never reached is not such a case.
+#[test]
+fn a_restore_whose_program_did_not_start_can_be_tried_again() {
+    use crate::event::AgentType;
+    use crate::work_journal::{RestoreFailure, ShimOutcome};
+    let verdict = |failure, shim| {
+        let mut j = Journal::default();
+        let (w, a) = (work(1), attempt(OLD, 1));
+        j.opened(
+            &w,
+            Launch::Pane,
+            None,
+            Refs::default(),
+            Some(abs("/home/someone/code/p").as_str()),
+        )
+        .started(&w, &a);
+        restore_session(&mut j, &w, &a, AgentType::ClaudeCode, RESTORE_SESSION);
+        j.ended(&w, &a, EndHow::Interrupted).push(
+            LIVE,
+            Event::RestoreFailed {
+                work: w.clone(),
+                attempt: a.clone(),
+                failure,
+                shim: Some(shim),
+                to: None,
+                sessions: Vec::new(),
+                unknown_session: false,
+            },
+        );
+        let list = derive_in(&j, vec![restore_record(&w, &a, AgentType::ClaudeCode)], &[]);
+        restore_verdict(&list.items[0].agents[0])
+    };
+    for failure in [RestoreFailure::Refused, RestoreFailure::Exited] {
+        assert_eq!(
+            verdict(failure, ShimOutcome::ProgramNotStarted),
+            serde_json::json!({"kind": "resume"})
+        );
+    }
+    assert_eq!(
+        verdict(RestoreFailure::Exited, ShimOutcome::NotReached),
+        serde_json::json!({"kind": "start_over", "reason": "not-resumed"})
+    );
 }
 
 /// Review (Qodo #5): of a plain pane's two interrupted attempts, the one an
@@ -2115,6 +2169,7 @@ fn an_attempt_brought_back_reads_restored_and_the_item_closes_once_all_are_back(
                 how: RestoredHow::Resumed,
                 session: None,
                 auto: false,
+                task_held: false,
             },
         );
     };
@@ -2350,6 +2405,7 @@ fn journal_restore_104_an_unsent_unit_is_listed_again_once_no_live_agent_holds_i
                 how: RestoredHow::StartedOver,
                 session: None,
                 auto: true,
+                task_held: false,
             },
         );
         if let Some(how) = end {
@@ -2389,4 +2445,299 @@ fn journal_restore_104_an_unsent_unit_is_listed_again_once_no_live_agent_holds_i
     // The task was sent (the unit closed): the agent is ordinary work.
     let list = build(LIVE, Some(EndHow::Interrupted), false, true);
     assert_eq!(ids(&list), vec![successor_work.clone()]);
+}
+
+/// PRD #2828: why the deck left an agent in an open folder is told in the
+/// daemon's words, which name the folder and what to do about it.
+#[test]
+fn an_agent_left_in_an_open_folder_is_told_with_the_folder() {
+    let message = folder_open_sentence(r"`C:\shop` can be changed by Authenticated Users");
+    let mut outcome = AutoRestoreOutcome {
+        attempt: "r/coder".into(),
+        name: Some("coder".into()),
+        outcome: AutoRestoreOutcomeKind::NotRestored,
+        reason: Some(AUTO_RESTORE_REASON_FOLDER_OPEN.into()),
+        message: Some(message.clone()),
+        successor_agent: None,
+        saved_task_held: false,
+    };
+    let said = auto_outcome_reason(&outcome).unwrap();
+    assert_eq!(said, message);
+    assert!(
+        said.contains(r"C:\shop") && said.contains("Security"),
+        "{said}"
+    );
+    outcome.message = None;
+    assert_eq!(
+        auto_outcome_reason(&outcome).as_deref(),
+        Some(AUTO_RESTORE_FOLDER_OPEN)
+    );
+}
+
+/// PRD #2828: a person cannot restore a team's agent on a FAT disk either, so
+/// neither sentence tells them to. The daemon's own words, which name the
+/// folder, come first.
+#[test]
+fn an_agent_of_a_team_on_a_fat_disk_is_not_told_to_be_restored() {
+    let message = r"Refused: move the project to a disk formatted with NTFS: E:\proj";
+    let mut outcome = AutoRestoreOutcome {
+        attempt: "r/coder".into(),
+        name: Some("coder".into()),
+        outcome: AutoRestoreOutcomeKind::NotRestored,
+        reason: Some(RESTORE_REASON_TEAM_FOLDER.into()),
+        message: Some(message.into()),
+        successor_agent: None,
+        saved_task_held: false,
+    };
+    assert_eq!(auto_outcome_reason(&outcome).as_deref(), Some(message));
+    outcome.message = None;
+    let said = auto_outcome_reason(&outcome).unwrap();
+    assert_eq!(said, restore_reason_sentence(RestoreReason::TeamFolder));
+    assert_eq!(said, restore_refusal_sentence(RestoreRefusal::TeamFolder));
+    assert!(!said.contains("Restore it"), "{said}");
+    for code in [
+        serde_json::to_value(RestoreReason::TeamFolder).unwrap(),
+        serde_json::to_value(RestoreRefusal::TeamFolder).unwrap(),
+    ] {
+        assert_eq!(code, RESTORE_REASON_TEAM_FOLDER);
+    }
+}
+
+/// PRD #2828: a disk that keeps no permissions has no Security tab to close the
+/// folder with, so its sentence does not send the user there.
+#[test]
+fn a_folder_on_a_disk_without_permissions_gets_its_own_advice() {
+    let said = crate::interrupted_work::folder_unprotected_sentence(r"E:\proj");
+    assert!(
+        said.starts_with(r"The disk of `E:\proj` keeps no file permissions"),
+        "{said}"
+    );
+    assert!(
+        said.contains("NTFS") && !said.contains("Security"),
+        "{said}"
+    );
+}
+
+/// Scenario: Interrupted work names a folder a Windows deck recorded in the
+/// form its paths take once resolved. The CLI and the TUI show the ordinary
+/// spelling, as the desktop's `displayValue` does, and leave other values
+/// alone.
+#[test]
+fn a_windows_folder_is_shown_in_its_ordinary_spelling() {
+    for (recorded, shown) in [
+        (r"\\?\C:\work\proj", r"C:\work\proj"),
+        (r"\\?\UNC\server\share\proj", r"\\server\share\proj"),
+        ("/srv/work", "/srv/work"),
+    ] {
+        assert_eq!(display_value(recorded), shown);
+    }
+}
+
+/// Issue #3025: a dispatched team whose lead was started over on its own, its
+/// task not sent, stays listed for the worker still to bring back and no
+/// longer, closes once the task is sent, and is found from the lead's own work
+/// however many restarts it has been through.
+#[test]
+fn a_held_lead_keeps_its_unit_open_and_is_traced_back_to_its_dispatch() {
+    use crate::work_journal::RestoredHow;
+    let mut j = Journal::default();
+    let (unit, team, next, later) = (work(1), work(2), work(3), work(4));
+    let (lead, worker) = (attempt(OLD, 1), attempt(OLD, 2));
+    let folder = abs("/home/someone/code/p-unit");
+    j.opened(
+        &unit,
+        Launch::Dispatch,
+        None,
+        Refs::default(),
+        Some(&folder),
+    );
+    j.opened(
+        &team,
+        Launch::Orchestration,
+        Some(&unit),
+        Refs::default(),
+        Some(&folder),
+    );
+    for a in [&lead, &worker] {
+        j.started(&team, a);
+        j.ended(&team, a, EndHow::Interrupted);
+    }
+    j.opened(&next, Launch::Orchestration, None, Refs::default(), None);
+    j.started(&next, &attempt(LIVE, 1));
+    let back = |j: &mut Journal, from: &AttemptId, n: u64, held: bool| {
+        j.push(
+            LIVE,
+            Event::AttemptRestored {
+                work: team.clone(),
+                from: from.clone(),
+                to: attempt(LIVE, n),
+                how: RestoredHow::StartedOver,
+                session: None,
+                auto: held,
+                task_held: held,
+            },
+        );
+    };
+    back(&mut j, &lead, 1, true);
+    assert_eq!(ids(&derive_in(&j, vec![], &[])), vec![unit.clone()]);
+    assert!(!nobody_left_but_the_task(&j.read(), &unit, live_only));
+
+    j.started(&next, &attempt(LIVE, 2));
+    back(&mut j, &worker, 2, false);
+    assert!(derive_in(&j, vec![], &[]).items.is_empty());
+    assert!(nobody_left_but_the_task(&j.read(), &unit, live_only));
+    assert!(
+        !every_interrupted_attempt_restored(&j.read(), &unit, live_only),
+        "the task is still to be sent"
+    );
+
+    back(&mut j, &lead, 1, false);
+    assert!(every_interrupted_attempt_restored(
+        &j.read(),
+        &unit,
+        live_only
+    ));
+
+    j.opened(&later, Launch::Orchestration, None, Refs::default(), None);
+    j.started(&later, &attempt(LIVE, 3));
+    j.push(
+        LIVE,
+        Event::AttemptRestored {
+            work: next.clone(),
+            from: attempt(LIVE, 1),
+            to: attempt(LIVE, 3),
+            how: RestoredHow::Resumed,
+            session: None,
+            auto: true,
+            task_held: false,
+        },
+    );
+    for from in [&unit, &team, &next, &later] {
+        assert_eq!(dispatch_of(&j.read(), from), Some(unit.clone()));
+    }
+    // However many restarts ago the dispatch was.
+    let mut from = (later.clone(), attempt(LIVE, 3));
+    for n in 100..200 {
+        let (w, to) = (work(n), attempt(LIVE, n));
+        j.opened(&w, Launch::Orchestration, None, Refs::default(), None);
+        j.started(&w, &to);
+        j.push(
+            LIVE,
+            Event::AttemptRestored {
+                work: from.0,
+                from: from.1,
+                to: to.clone(),
+                how: RestoredHow::Resumed,
+                session: None,
+                auto: true,
+                task_held: false,
+            },
+        );
+        from = (w, to);
+    }
+    assert_eq!(dispatch_of(&j.read(), &from.0), Some(unit.clone()));
+    assert_eq!(dispatches(&j.read()).get(&from.0), Some(&unit));
+    let (plain, _) = pane(&mut j, 9);
+    assert_eq!(dispatch_of(&j.read(), &plain), None);
+}
+
+fn waiting_agent(attempt: AttemptId) -> WaitingAgent {
+    WaitingAgent {
+        attempt,
+        agent_id: "7".into(),
+        pane_id: "p7".into(),
+        name: Some("coder".into()),
+    }
+}
+
+/// Issue #3029: an answer whose agents wait at their own question adds a
+/// field, absent when nothing waits, and an answer without it still reads.
+#[test]
+fn a_waiting_answer_is_additive() {
+    let none = serde_json::to_value(RestoreOutcome::default()).unwrap();
+    assert!(none.get("waiting").is_none(), "{none}");
+    let old: RestoreOutcome = serde_json::from_value(none).unwrap();
+    assert!(old.waiting.is_empty());
+    let outcome = RestoreOutcome {
+        waiting: vec![waiting_agent(serde_json::from_value("r/1".into()).unwrap())],
+        ..RestoreOutcome::default()
+    };
+    let wire = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(wire["restored"], serde_json::json!([]), "{wire}");
+    assert_eq!(wire["waiting"][0]["pane_id"], "p7", "{wire}");
+    let kind: AutoRestoreOutcomeKind = serde_json::from_value("a-newer-kind".into()).unwrap();
+    assert_eq!(kind, AutoRestoreOutcomeKind::Unknown);
+}
+
+/// Issue #3029: the notice names an agent that waits for an answer in a list
+/// of its own, with no reason, and the item's details add none.
+#[test]
+fn the_notice_names_the_agents_waiting_for_an_answer() {
+    let status = settled(vec![
+        auto_outcome("planner", AutoRestoreOutcomeKind::Restored, None, None),
+        auto_outcome("coder", AutoRestoreOutcomeKind::Waiting, None, None),
+    ]);
+    assert!(status.waits_for_answer());
+    let notice = auto_restore_notice(&status).unwrap();
+    assert!(
+        notice.contains(&format!("{AUTO_RESTORE_WAITING}: coder.")),
+        "{notice}"
+    );
+    assert!(!notice.contains(AUTO_RESTORE_NOT_RESTORED), "{notice}");
+}
+
+/// Issue #3029: an agent a restore started and a restart interrupted before
+/// it was confirmed is not listed beside the one it was started for. One that
+/// was confirmed and reports no conversation is, also after the journal let
+/// the work holding its `attempt_restored` go (review, Qodo).
+#[test]
+fn an_unconfirmed_successor_is_hidden_only_beside_the_agent_it_was_started_for() {
+    use crate::event::AgentType;
+    use crate::work_journal::RestoredHow;
+    let (before, after) = (work(1), work(2));
+    let (from, to) = (attempt(OLD, 1), attempt(OLD, 2));
+    let folder = abs("/home/someone/code/p");
+    let listed = |holds_before: bool, confirmed: bool| {
+        let mut j = Journal::default();
+        for (w, a, held) in [(&before, &from, holds_before), (&after, &to, true)] {
+            if held {
+                j.opened(
+                    w,
+                    Launch::Pane,
+                    None,
+                    pane_refs("pane-1"),
+                    Some(folder.as_str()),
+                );
+                j.started(w, a);
+                j.ended(w, a, EndHow::Interrupted);
+            }
+        }
+        if holds_before && confirmed {
+            j.push(
+                OLD,
+                Event::AttemptRestored {
+                    work: before.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    how: RestoredHow::StartedOver,
+                    session: None,
+                    auto: false,
+                    task_held: false,
+                },
+            );
+        }
+        let mut records = vec![restore_record(&after, &to, AgentType::ClaudeCode)];
+        records[0].restore_of = Some(from.clone());
+        if holds_before {
+            records.push(restore_record(&before, &from, AgentType::ClaudeCode));
+        }
+        let list = derive_in(&j, records, &[]);
+        list.items
+            .iter()
+            .flat_map(|item| &item.agents)
+            .any(|agent| agent.attempt == to)
+    };
+    assert!(!listed(true, false), "beside the one it was started for");
+    assert!(listed(true, true), "confirmed");
+    assert!(listed(false, true), "after compaction");
 }

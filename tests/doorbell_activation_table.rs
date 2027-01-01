@@ -223,7 +223,7 @@ fn doorbell_053_key_effects_and_own_settle() {
             "{agent:?} keeps its own settle in a table with both agents"
         );
     }
-    for key in *b"d()z" {
+    for key in *b"b()z" {
         let keys = [(key, KeyEffect::Commits)];
         let dialogs = [DialogKeys {
             dialog: "update",
@@ -360,7 +360,7 @@ fn doorbell_053_every_release_of_an_agent_gets_its_facts() {
     assert_eq!(NoGo::AgentNotSupported.clause(), "agent_not_supported");
 }
 
-/// Scenario: Ask about Claude Code releases nobody measured (a patch, a minor, a major, an older one, a pre-release and a build-tagged one) and about agents with no facts, in a table that has Claude Code's facts. Each Claude Code release gets Claude Code's facts and is Go; OpenCode, Pi and Devin are agent_not_supported whatever release they latch.
+/// Scenario: Ask about Claude Code releases nobody measured (a patch, a minor, a major, an older one, a pre-release and a build-tagged one) and about agents with no facts, in a table that has Claude Code's facts. Each Claude Code release gets Claude Code's facts and is Go; OpenCode and Pi are agent_not_supported whatever release they latch.
 #[spec("inbox/doorbell/053")]
 #[test]
 fn doorbell_053_claude_releases_get_claudes_facts_and_other_agents_none() {
@@ -379,7 +379,7 @@ fn doorbell_053_claude_releases_get_claudes_facts_and_other_agents_none() {
             "{release}"
         );
     }
-    for agent in [AgentType::OpenCode, AgentType::Pi, AgentType::Devin] {
+    for agent in [AgentType::OpenCode, AgentType::Pi] {
         for latch in [known("2.1.310"), LatchedRelease::Unseen] {
             assert_eq!(
                 no_go(&activation(&facts, &agent, &latch)),
@@ -446,9 +446,8 @@ fn doorbell_053_a_staged_line_needs_its_head_echo_measured() {
 #[test]
 fn doorbell_053_every_recorded_dialog_leaves_the_token_head_inert() {
     let first_stage: Vec<u8> = first_stage_bytes().collect();
-    // Sixteen letters until PRD #2905 took `t` out, for Codex 0.178.0's
-    // hooks browser.
-    assert_eq!(first_stage.len(), 17, "two parentheses and fifteen letters");
+    // Ten letters since issue #2956 took Codex's default approval keys out.
+    assert_eq!(first_stage.len(), 12, "two parentheses and ten letters");
     let tables = AGENT_FACTS
         .iter()
         .map(|f| (format!("{:?} facts", f.agent), f))

@@ -186,7 +186,6 @@
         <li><a href="https://opencode.ai">OpenCode</a></li>
         <li><a href="https://github.com/earendil-works/pi">Pi</a></li>
         <li><a href="https://github.com/openai/codex">Codex</a></li>
-        <li><a href="https://devin.ai">Devin</a></li>
         <li><a href="https://antigravity.google/docs/getting-started?tab=cli">Antigravity CLI</a></li>
       </ul>
       <p class="agentStripNote">Any other command still runs in a pane — it just gets no live status tracking.</p>
@@ -310,21 +309,22 @@
             The "software factory" framing (maintainer decision, 2026-12-01):
             the deck is where you run one with people in the loop, not a
             "dark factory" nobody watches. Mention the term, do not build the
-            page around it, and never claim the deck runs lights-out. The
-            Fleet view is experimental and desktop-only: say so if it stays.
+            page around it, and never claim the deck runs lights-out. Brief
+            is desktop-only: say so while it is.
           -->
-          <p>Together these are the pieces of a software factory that keeps you in it: dispatchers send work off, orchestrations split it between roles, scheduled tasks start it on time, and in the desktop app the experimental Fleet view puts a dispatcher’s work, and what is waiting on you, on one page. The agents do the production; you see what each of them is doing and decide what ships.</p>
+          <p>Together these are the pieces of a software factory that keeps you in it: dispatchers send work off, orchestrations split it between roles, scheduled tasks start it on time, and in the desktop app each agent’s Brief puts its work, and what is waiting on you, on one page. The agents do the production; you see what each of them is doing and decide what ships.</p>
         </div>
         <!--
           The desktop frame is a capture by hand, not from a cargo
           docs-screenshots scenario: the desktop fixture has no dispatcher
-          transcript. Its arrows are the maintainer's, kept on purpose
-          (issue #1995).
+          transcript. It is the real app with a real Claude Code dispatcher in
+          a throwaway /home/dev. The arrows are drawn on afterwards, and the
+          maintainer wants them kept (issue #1995).
         -->
         <div class="storyFigures">
           <figure class="storyFigure">
             <span class="storyFigureLabel">Desktop app</span>
-            <img src="/img/dispatch-desktop.png" loading="lazy" alt="The desktop app’s view of a dispatcher, a Claude Code agent, with its terminal open: the dispatcher offers to run each unit in its own worktree and asks what to work on, and the request below asks for up to 15 issues and up to 3 PRDs, letting it choose which ones and whether each gets a single agent or an orchestration, with three yellow arrows pointing at the request">
+            <img src="/img/dispatch-desktop.png" loading="lazy" alt="The desktop app’s view of a dispatcher, a Claude Code agent, with its Terminal tab open beside its Brief tab: the dispatcher asks what to work on and offers to dispatch separate work into its own git worktree, and the request below asks for up to 15 issues and up to 3 PRDs, letting it choose which ones and whether each gets a single agent or an orchestration, with three yellow arrows pointing at the request">
             <figcaption>In the desktop app a dispatcher is an agent like any other: you talk to it in its terminal, here asking for up to fifteen issues and three PRDs, and the units it starts appear on the dashboard.</figcaption>
           </figure>
           <figure class="storyFigure">
@@ -408,7 +408,7 @@
         <article class="principleCard">
           <span class="principleNum">02</span>
           <h3>Uses your agent client</h3>
-          <p>Claude Code, OpenCode, Pi, Codex, Devin or Antigravity CLI — keep the shortcuts, skills, and configs you already dialed in. No new agent client to learn.</p>
+          <p>Claude Code, OpenCode, Pi, Codex or Antigravity CLI — keep the shortcuts, skills, and configs you already dialed in. No new agent client to learn.</p>
         </article>
         <article class="principleCard">
           <span class="principleNum">03</span>

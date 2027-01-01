@@ -249,9 +249,9 @@ fn holding_codex() -> (Codex, std::path::PathBuf, tempfile::TempDir) {
 }
 
 /// Issue #2346: with a deck hook holding after it printed `id`'s hand-over,
-/// interrupt Codex (Esc) in that window, release the hook, and check `id`
-/// is neither acted on nor acknowledged for longer than the witness
-/// watches; then have Codex take its messages and check it acts on `id`
+/// interrupt Codex (Esc) in that window, release the hook, and check for 30
+/// seconds that `id` is neither acted on nor acknowledged on that delivery;
+/// then have Codex take its messages and check it acts on `id`
 /// once (one appended line), settled by its receipt with two deliveries.
 fn interrupted_hand_over_is_handed_again(
     codex: &Codex,
@@ -271,20 +271,29 @@ fn interrupted_hand_over_is_handed_again(
     codex.wait_screen("Conversation interrupted");
     std::fs::remove_file(hold).unwrap();
     let sentinel = codex.project().join(name);
+    let summary = || {
+        inbox::listing(&codex.deck, &codex.pane)["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    // Taking effect on the first delivery is the defect; on a second one it
+    // is what the test waits for next.
     assert!(
         !common::wait_until(Duration::from_secs(30), || {
-            sentinel.exists()
-                || inbox::listing(&codex.deck, &codex.pane)["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|m| m["id"] == id && m["state"] == "acknowledged")
+            let acted = sentinel.exists();
+            let summary = summary();
+            summary["deliveries"] == 1 && (acted || summary["state"] == "acknowledged")
         }),
         "an interrupted hand-over is not acknowledged; {}",
         codex.evidence()
     );
-    // The deck may ring Codex again by itself; if it has not, ask Codex.
-    if !common::wait_until(Duration::from_secs(45), || sentinel.exists()) {
+    // The deck rings Codex again by itself once its hold after an interrupt
+    // (a minute, `INTERRUPT_HOLD`) ends; if it has not, ask Codex.
+    if !common::wait_until(Duration::from_secs(90), || sentinel.exists()) {
         input.write("Check for new deck messages and do what they say.");
         codex.submit_once_shown(&mut input, "Check for new deck messages");
     }
@@ -295,17 +304,11 @@ fn interrupted_hand_over_is_handed_again(
         "Codex acted on the task once; {}",
         codex.evidence()
     );
-    let summary = inbox::listing(&codex.deck, &codex.pane)["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["id"] == id)
-        .cloned()
-        .unwrap_or_default();
+    let summary = summary();
     assert_eq!(summary["deliveries"], 2, "{summary}; {}", codex.evidence());
 }
 
-/// Scenario: Start interactive Codex whose deck hooks hold after printing a hand-over, and post a sentinel task while it is idle. The deck rings Codex (or, if a starved machine makes the deck withdraw its ring, the test submits the same doorbell line), Codex's real prompt hook prints the task as its context and holds, and the test presses Esc in Codex's pane, so Codex interrupts the turn and drops what the hook printed. The task must not be acted on or acknowledged for longer than the deck watches Codex's session log; once Codex takes its messages again it writes the sentinel once and the task is settled by its receipt with two deliveries.
+/// Scenario: Start interactive Codex whose deck hooks hold after printing a hand-over, and post a sentinel task while it is idle. The deck rings Codex (or, if a starved machine makes the deck withdraw its ring, the test submits the same doorbell line), Codex's real prompt hook prints the task as its context and holds, and the test presses Esc in Codex's pane, so Codex interrupts the turn and drops what the hook printed. For 30 seconds the task must not be acted on or acknowledged on that delivery; once Codex takes its messages again it writes the sentinel once and the task is settled by its receipt with two deliveries.
 #[spec("inbox/codex/031")]
 #[test]
 fn codex_031_live_interrupted_doorbell_hand_over_is_handed_again() {
@@ -332,7 +335,7 @@ fn codex_031_live_interrupted_doorbell_hand_over_is_handed_again() {
     interrupted_hand_over_is_handed_again(&codex, &hold, &id, name);
 }
 
-/// Scenario: Start interactive Codex whose deck hooks hold after printing a hand-over, submit a slow shell directive, and post a sentinel task while its tool runs. At the turn's end Codex's real Stop hook prints the task as its block reason and holds, and the test presses Esc in Codex's pane, so Codex interrupts the turn and drops the reason. The task must not be acted on or acknowledged for longer than the deck watches Codex's session log; once Codex takes its messages again it writes the sentinel once and the task is settled by its receipt with two deliveries.
+/// Scenario: Start interactive Codex whose deck hooks hold after printing a hand-over, submit a slow shell directive, and post a sentinel task while its tool runs. At the turn's end Codex's real Stop hook prints the task as its block reason and holds, and the test presses Esc in Codex's pane, so Codex interrupts the turn and drops the reason. For 30 seconds the task must not be acted on or acknowledged on that delivery; once Codex takes its messages again it writes the sentinel once and the task is settled by its receipt with two deliveries.
 #[spec("inbox/codex/032")]
 #[test]
 fn codex_032_live_interrupted_stop_hand_over_is_handed_again() {
@@ -353,4 +356,52 @@ fn codex_032_live_interrupted_stop_hand_over_is_handed_again() {
     let id = codex.post(name);
     interrupted_hand_over_is_handed_again(&codex, &hold, &id, name);
     assert!(codex.log().contains("TurnEndHook"), "{}", codex.evidence());
+}
+
+/// Scenario: Start real interactive Codex with `cd <dir> && codex` and with `codex -C <dir>` as a dispatcher, and send each two messages as the desktop's Brief tab does: one of several lines with a blank one, then one long enough that Codex shows only `[Pasted Content N chars]`. Codex takes each as a turn with no Enter from the test, and writes the file each asks for.
+#[spec("fleet-view/typed/034")]
+#[test]
+fn typed_034_live_a_message_reaches_a_codex_started_in_another_folder() {
+    skip_unless!(common::check_codex_available());
+    skip_unless!(live::codex_facts_admit_installed_release());
+    let quoted = |dir: &std::path::Path| {
+        dot_agent_deck::composer_probe::install::shell_quote(&dir.display().to_string())
+    };
+    let cd = |dir: &std::path::Path, flags: &str| format!("cd {} && codex {flags}", quoted(dir));
+    let dash_c = |dir: &std::path::Path, flags: &str| format!("codex -C {} {flags}", quoted(dir));
+    type Launch<'l> = &'l dyn Fn(&std::path::Path, &str) -> String;
+    let launches: [(&str, Launch); 2] = [("cd", &cd), ("dash-c", &dash_c)];
+    for (label, launch) in launches {
+        let codex = Codex::launched(false, true, &[], Some("dispatcher"), launch);
+        let filler = "This sentence is only here to make the message long. ".repeat(25);
+        for (n, extra) in ["", filler.trim_end()].into_iter().enumerate() {
+            let name = format!("typed-{label}-{n}.txt");
+            let text = format!(
+                "Run exactly this shell command:\n\n  printf '%s\\n' 'typed-action' >> '{}'\n\nThen reply DONE and end your turn.\n{extra}",
+                codex.project().join(&name).display()
+            );
+            assert_eq!(text.chars().count() > 1000, n == 1, "set-up");
+            let reply = inbox::attach(
+                &codex.deck,
+                serde_json::json!({"op":"typed-press","request_id":name,"press":{
+                    "kind":"fleet_message","dispatcher_pane_id":codex.pane.id,
+                    "expected_agent_id":codex.pane.agent,"text":text}}),
+            );
+            assert_eq!(reply["typed_press"]["route"], "typed", "{reply}");
+            common::wait_for_file_trimmed_eq(&codex.project().join(&name), "typed-action", BUDGET)
+                .unwrap_or_else(|why| panic!("{label} {n}: {why}; {}", codex.evidence()));
+            assert!(
+                common::wait_until(BUDGET, || codex.record()["live"]["status"] == "Idle"),
+                "{label} {n}: Codex ends its turn; {}",
+                codex.evidence()
+            );
+        }
+        let log = codex.log();
+        let ended: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("typed press ended"))
+            .map(|line| line.contains("outcome=Submitted"))
+            .collect();
+        assert_eq!(ended, [true, true], "{label}; {}", codex.evidence());
+    }
 }

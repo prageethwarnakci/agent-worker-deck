@@ -1,12 +1,11 @@
-//! Issue #2620: the daemon side of typed delivery — the three attach verbs
-//! ([`press`], [`card_batch`], [`cancel`]) and the driver ([`spawn_driver`])
+//! Issue #2620: the daemon side of typed delivery — the attach verbs
+//! ([`press`], [`status`], [`cancel`]) and the driver ([`spawn_driver`])
 //! that types each queued press once its agent is idle and its input box is
 //! proved empty.
 //!
 //! A press is checked exactly as the inbox verb it replaces checks it
 //! ([`crate::fleet_view_store::validate_control`],
-//! [`crate::fleet_view_store::validate_message`],
-//! [`crate::agent_cards::typed_card_check`]), then the agent-written text is
+//! [`crate::fleet_view_store::validate_message`]), then the agent-written text is
 //! checked again ([`crate::typed_delivery::press_text_refusal`]), and the
 //! press takes its agent's route ([`crate::typed_delivery::route_for`]):
 //!
@@ -23,25 +22,25 @@
 //!   stream of the generation honours the mark (`route_of`); otherwise
 //!   the inbox route;
 //! - **inbox**: posted by the inbox verb, unchanged, and answered
-//!   `route: inbox`: Devin, an agent the deck cannot identify, and OpenCode
+//!   `route: inbox`: an agent the deck cannot identify, and OpenCode
 //!   or Pi whose integration predates the verbatim mark.
 //!
 //! Every press is recorded in the ledger its client reads (the dispatcher's
-//! Fleet deliveries, the card's delivery records) with its route and typed
+//! Fleet deliveries) with its route and typed
 //! state ([`crate::typed_delivery::TypedLedger`]).
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::agent_cards::{CardActionRequest, CardBatchEntry, CardBatchMode, CardBatchResult};
 use crate::agent_pty::{AgentPtyRegistry, TypeOutcome, TypedAdmission};
 use crate::fleet_view_store::{FleetControlRequest, FleetMessageRequest};
 use crate::typed_delivery::{
-    Admission, AdmissionFacts, CODE_CARD_REFUSED, CODE_REQUEST_INVALID, CODE_TEXT_INVALID,
-    CODE_UNKNOWN_REQUEST, Claim, ComposerReading, Delivery, FailReason, InboxPost, InboxReason,
-    NativePost, OUTCOME_ACCEPTED, OUTCOME_UNKNOWN, PressSource, Route, StatusClass, TextAuthor,
-    TypedLedger, TypedPressRequest, TypedPressResult, TypedState, WaitReason, accepted_typed,
+    Admission, AdmissionFacts, CODE_REQUEST_INVALID, CODE_TEXT_INVALID, CODE_UNKNOWN_REQUEST,
+    Claim, ComposerReading, Delivery, FailReason, InboxPost, InboxReason, NativePost,
+    OUTCOME_ACCEPTED, OUTCOME_UNKNOWN, PressSource, Route, StatusClass, TextAuthor, TypedLedger,
+    TypedPressRequest, TypedPressResult, TypedState, WaitReason, accepted_typed,
     press_text_refusal, refused, route_for,
 };
 
@@ -143,11 +142,13 @@ fn enqueue(
 /// `typed-press`: check the press as its inbox verb would, then type it,
 /// hand it to the agent's integration, or post it, by the agent's route. A
 /// repeat of `request_id` with the same press answers the first result and
-/// queues nothing again.
+/// queues nothing again. `decision` is what a control press answers
+/// ([`FleetControlRequest::decision`]); a message answers none.
 pub async fn press(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     request: TypedPressRequest,
+    decision: Option<String>,
 ) -> TypedPressResult {
     let rid = request.request_id.clone();
     if !valid_request_id(&rid) {
@@ -160,7 +161,10 @@ pub async fn press(
             ),
         );
     }
-    let fingerprint = crate::typed_delivery::fingerprint(&request.press);
+    if let Some(why) = crate::fleet_view_store::decision_refusal(decision.as_deref()) {
+        return refused(&rid, CODE_REQUEST_INVALID, why);
+    }
+    let fingerprint = crate::typed_delivery::fingerprint(&request.press, decision.as_deref());
     let store = registry.typed_deliveries();
     // Review R1: the id is reserved before anything is checked, queued or
     // posted for it, so two callers of one id never both act on it.
@@ -192,6 +196,7 @@ pub async fn press(
                 text: text.clone(),
                 values: values.clone(),
                 request_id: rid.clone(),
+                decision,
             };
             fleet_control(registry, state, control).await
         }
@@ -207,27 +212,6 @@ pub async fn press(
                 request_id: rid.clone(),
             };
             fleet_message(registry, state, message).await
-        }
-        PressSource::CardAction {
-            pane_id,
-            agent_id,
-            action_id,
-            action_token,
-            instance_id,
-            confirm,
-            text,
-        } => {
-            let card = CardActionRequest {
-                pane_id: pane_id.clone(),
-                agent_id: agent_id.clone(),
-                action_id: action_id.clone(),
-                action_token: action_token.clone(),
-                instance_id: instance_id.clone(),
-                request_id: rid.clone(),
-                confirm: *confirm,
-                text: text.clone(),
-            };
-            card_press(registry, state, card).await
         }
     };
     // Only an accepted press is remembered: a refused one may be retried
@@ -248,15 +232,16 @@ async fn fleet_control(
         Ok(turn) => turn,
         Err((code, why)) => return refused(&rid, code, why),
     };
-    let (agent_id, line) =
+    let agent_id =
         match crate::fleet_view_store::validate_control(registry, state, deadline, &control, true)
             .await
         {
             Ok(checked) => checked,
             Err((code, why)) => return refused(&rid, code, why),
         };
-    // The whole body the press sends, on every route (audit A1).
-    let body = line.under(&control.text);
+    // The whole body the press sends, on every route (audit A1): exactly what
+    // the control showed (PRD #3014).
+    let body = control.text.clone();
     if let Some(why) = press_text_refusal(TextAuthor::Agent, &body) {
         return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
     }
@@ -267,8 +252,7 @@ async fn fleet_control(
             let view_id = control.view_id.clone();
             let post = NativePost {
                 reason: crate::fleet_view_store::CONTROL_POST_REASON,
-                subject: format!("fleet control: {}", control.source_component_id),
-                untrusted: false,
+                subject: format!("brief control: {}", control.source_component_id),
             };
             let inbox_post = InboxPost {
                 reason: post.reason,
@@ -292,6 +276,7 @@ async fn fleet_control(
                 &control.source_component_id,
                 &control.text,
                 Some(control.revision),
+                control.decision.as_deref(),
                 &delivery.id,
                 delivery.ledger(),
             );
@@ -304,6 +289,7 @@ async fn fleet_control(
             let source = control.source_component_id.clone();
             let text = control.text.clone();
             let revision = control.revision;
+            let decision = control.decision.clone();
             match crate::fleet_view_store::control(registry, state, control).await {
                 Ok(posted) => {
                     crate::fleet_view_store::record_typed(
@@ -314,6 +300,7 @@ async fn fleet_control(
                         &source,
                         &text,
                         Some(revision),
+                        decision.as_deref(),
                         &posted.message_id,
                         TypedLedger::inbox(why),
                     );
@@ -325,7 +312,8 @@ async fn fleet_control(
     }
 }
 
-/// A message from Fleet's "Message the dispatcher" field.
+/// A message from the "Message the dispatcher" field of a desktop from
+/// before PRD #3014.
 async fn fleet_message(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
@@ -337,7 +325,7 @@ async fn fleet_message(
         Ok(turn) => turn,
         Err((code, why)) => return refused(&rid, code, why),
     };
-    let (agent_id, line) = match crate::fleet_view_store::validate_message(
+    let agent_id = match crate::fleet_view_store::validate_message(
         registry, state, deadline, &message,
     )
     .await
@@ -347,7 +335,7 @@ async fn fleet_message(
     };
     // The whole body the press sends, on every route (audit A1): the user's
     // text may start with anything, but must show as itself.
-    let body = line.under(&message.text);
+    let body = message.text.clone();
     if let Some(why) = press_text_refusal(TextAuthor::User, &body) {
         return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
     }
@@ -358,16 +346,15 @@ async fn fleet_message(
             let post = NativePost {
                 reason: crate::fleet_view_store::MESSAGE_POST_REASON,
                 subject: "fleet view message".to_string(),
-                untrusted: false,
             };
             let inbox_post = InboxPost {
                 reason: post.reason,
                 subject: post.subject.clone(),
-                body: line.under(&format!(
+                body: format!(
                     "{}{}",
                     crate::fleet_view_store::MESSAGE_MARKER,
                     message.text
-                )),
+                ),
             };
             let delivery = match enqueue(registry, route, &pane_id, &agent_id, body, None, post) {
                 Ok(delivery) => delivery,
@@ -383,6 +370,7 @@ async fn fleet_message(
                 &rid,
                 crate::fleet_view_store::MESSAGE_SOURCE_ID,
                 &message.text,
+                None,
                 None,
                 &delivery.id,
                 delivery.ledger(),
@@ -402,6 +390,7 @@ async fn fleet_message(
                         &rid,
                         crate::fleet_view_store::MESSAGE_SOURCE_ID,
                         &text,
+                        None,
                         None,
                         &posted.message_id,
                         TypedLedger::inbox(why),
@@ -434,220 +423,6 @@ fn accepted_inbox(
         inbox_reason: why,
         ..TypedPressResult::default()
     }
-}
-
-/// A refused card press, as a typed refusal: [`CODE_CARD_REFUSED`] with the
-/// card path's own code and sentence in `message`.
-fn card_refused(
-    request_id: &str,
-    refusal: &crate::agent_cards::CardActionResult,
-) -> TypedPressResult {
-    let code = refusal.code.as_deref().unwrap_or("refused");
-    let why = refusal.message.as_deref().unwrap_or("the card refused it");
-    refused(request_id, CODE_CARD_REFUSED, format!("{code}: {why}"))
-}
-
-/// A close the typed path never performs: a card action that sends no text
-/// is refused before it gets here.
-fn no_close() -> impl FnOnce(String, bool) -> std::future::Ready<crate::agent_cards::CloseOutcome> {
-    |_, _| std::future::ready(Err("a typed press closes no agent".to_string()))
-}
-
-/// One card action press.
-async fn card_press(
-    registry: &Arc<AgentPtyRegistry>,
-    state: &crate::state::SharedState,
-    card: CardActionRequest,
-) -> TypedPressResult {
-    let rid = card.request_id.clone();
-    if let Err(refusal) = crate::agent_cards::check_request(&card) {
-        return card_refused(&rid, &refusal);
-    }
-    card_press_checked(registry, state, card).await
-}
-
-/// [`card_press`] for a request whose identifiers are checked (a batch
-/// entry's id is in the batches' own namespace, which a client's may not
-/// name).
-async fn card_press_checked(
-    registry: &Arc<AgentPtyRegistry>,
-    state: &crate::state::SharedState,
-    card: CardActionRequest,
-) -> TypedPressResult {
-    let rid = card.request_id.clone();
-    let checked = match crate::agent_cards::typed_card_check(registry, state, &card).await {
-        Ok(checked) => checked,
-        Err(refusal) => return card_refused(&rid, &refusal),
-    };
-    let author = if checked.user_text {
-        TextAuthor::User
-    } else {
-        TextAuthor::Agent
-    };
-    if let Some(why) = press_text_refusal(author, &checked.body) {
-        return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
-    }
-    let (route, why) = route_of(registry, &card.pane_id, &card.agent_id);
-    match route {
-        route @ (Route::Typed | Route::Native) => {
-            let press = PressSource::CardAction {
-                pane_id: card.pane_id.clone(),
-                agent_id: card.agent_id.clone(),
-                action_id: card.action_id.clone(),
-                action_token: card.action_token.clone(),
-                instance_id: card.instance_id.clone(),
-                confirm: card.confirm,
-                text: card.text.clone(),
-            };
-            let text = crate::typed_delivery::typed_text(&press, &checked.body);
-            // As the card verb posts it: text the agent wrote is its own
-            // suggestion the user chose, framed as untrusted should anything
-            // read it as a block (audit A1).
-            let post = NativePost {
-                reason: if checked.user_text {
-                    crate::agent_cards::CARD_ACTION_POST_REASON
-                } else {
-                    crate::agent_cards::CARD_SUGGESTION_POST_REASON
-                },
-                subject: format!("card action: {}", checked.label),
-                untrusted: !checked.user_text,
-            };
-            let inbox_post = InboxPost {
-                reason: post.reason,
-                subject: post.subject.clone(),
-                body: checked.body.clone(),
-            };
-            let delivery = match enqueue(
-                registry,
-                route,
-                &card.pane_id,
-                &card.agent_id,
-                text,
-                None,
-                post,
-            ) {
-                Ok(delivery) => delivery,
-                Err(code) => return refused(&rid, code, queue_full()),
-            };
-            registry
-                .typed_deliveries()
-                .set_inbox_post(&delivery.id, inbox_post);
-            let revision = crate::agent_cards::record_typed_press(
-                registry,
-                state,
-                &checked,
-                &delivery.id,
-                delivery.ledger(),
-            )
-            .await;
-            TypedPressResult {
-                message: Some(checked.entry_name.clone()),
-                entry_revision: revision,
-                ..accepted_typed(&rid, &delivery)
-            }
-        }
-        _ => {
-            let result = crate::agent_cards::invoke(registry, state, card, no_close()).await;
-            if result.outcome == "sent" {
-                if let Some(id) = result.message_id.as_deref() {
-                    crate::agent_cards::note_inbox_route(
-                        registry,
-                        state,
-                        id,
-                        TypedLedger::inbox(why),
-                    )
-                    .await;
-                }
-                TypedPressResult {
-                    message: result.message,
-                    entry_revision: result.entry_revision,
-                    ..accepted_inbox(&rid, result.message_id.unwrap_or_default(), why)
-                }
-            } else {
-                card_refused(&rid, &result)
-            }
-        }
-    }
-}
-
-/// `typed-card-action-batch`: `invoke-card-action-batch` with each executed
-/// entry pressed as [`press`] presses a card action, under the entry's own
-/// id in the batches' namespace. A preview is the inbox verb's preview. A
-/// repeat of an executed batch's id with the same cards answers the first
-/// execution and presses nothing again. `Err` refuses the whole request
-/// before any entry ran.
-pub async fn card_batch(
-    registry: &Arc<AgentPtyRegistry>,
-    state: &crate::state::SharedState,
-    mode: CardBatchMode,
-    request_id: &str,
-    action_id: &str,
-    entries: &[CardBatchEntry],
-) -> Result<CardBatchResult, String> {
-    crate::agent_cards::check_batch(request_id, action_id, entries)?;
-    if mode == CardBatchMode::Preview {
-        return crate::agent_cards::invoke_batch(
-            registry, state, mode, request_id, action_id, entries, no_close,
-        )
-        .await;
-    }
-    let requests = crate::agent_cards::typed_batch_requests(request_id, action_id, entries);
-    let mut cards: Vec<(String, String, String, String)> = requests
-        .iter()
-        .map(|(t, _)| {
-            (
-                t.pane_id.clone(),
-                t.agent_id.clone(),
-                t.action_token.clone(),
-                t.instance_id.clone(),
-            )
-        })
-        .collect();
-    cards.sort();
-    let fingerprint =
-        serde_json::to_string(&("typed-card-action-batch", action_id, &cards)).unwrap_or_default();
-    let store = registry.typed_deliveries();
-    // Review R1: reserved before any entry is pressed.
-    let reservation = match store.claim_batch(request_id, &fingerprint).await {
-        Claim::Run(reservation) => reservation,
-        Claim::Answer(first) => return Ok(first),
-        Claim::Conflict => {
-            return Err(
-                "this batch request id was already used for a different batch; nothing was sent"
-                    .to_string(),
-            );
-        }
-    };
-    let mut outcomes = Vec::with_capacity(requests.len());
-    for (target, request) in requests {
-        let result = card_press_checked(registry, state, request).await;
-        let delivery = if result.outcome == OUTCOME_ACCEPTED {
-            let state_word = result
-                .state
-                .map_or("queued", crate::typed_delivery::legacy_state);
-            Ok((result.delivery_id.clone().unwrap_or_default(), state_word))
-        } else {
-            Err((
-                result
-                    .code
-                    .clone()
-                    .unwrap_or_else(|| CODE_CARD_REFUSED.into()),
-                result.message.clone().unwrap_or_default(),
-            ))
-        };
-        let name = (result.outcome == OUTCOME_ACCEPTED)
-            .then(|| result.message.clone())
-            .flatten();
-        outcomes.push(crate::agent_cards::typed_batch_outcome(
-            &target, name, delivery,
-        ));
-    }
-    let answer = CardBatchResult {
-        request_id: request_id.to_string(),
-        entries: outcomes,
-    };
-    reservation.complete(answer.clone(), true);
-    Ok(answer)
 }
 
 /// `cancel-typed-press`: cancel delivery `delivery_id` while it waits. Its
@@ -728,8 +503,7 @@ pub async fn status(registry: &Arc<AgentPtyRegistry>, request_id: &str) -> Typed
 }
 
 /// Ring the doorbells of the ledgers a typed press in `pane_id` shows in:
-/// the dispatcher's Fleet row (a client re-reads `list-fleet-views`); the
-/// card's doorbell rings from the cards' own refresh.
+/// the dispatcher's Fleet row (a client re-reads `list-fleet-views`).
 fn ring_ledgers(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: &str) {
     crate::fleet_view_store::ring_state(registry, pane_id, agent_id);
 }
@@ -747,6 +521,10 @@ enum ComposerSource {
     /// Something entered the box and the deck has no check that could read
     /// it.
     InputHold,
+    /// The box reads empty, but the agent's input is held: a check of the box
+    /// hasn't ended, or input is still on its way to the agent
+    /// ([`AgentPtyRegistry::typed_input_held`]).
+    InputHeld,
 }
 
 /// The facts one admission reads for `agent_id` in `pane_id`, and whether a
@@ -876,6 +654,18 @@ async fn read_facts(
             (ComposerReading::CannotCheck, ComposerSource::Screen)
         }
     };
+    // PRD #3014: a check's empty read applies before the check ends, and the
+    // typing refuses while the check still holds the agent's input. The press
+    // waits for it here, as the doorbell's ring does: taken up and given back
+    // on each turn instead, it never waited long enough on one reason to go
+    // to the inbox, so a check that never ended held it for good.
+    let (composer, source) = if composer == ComposerReading::ProvenEmpty
+        && registry.typed_input_held(pane_id, agent_id)
+    {
+        (ComposerReading::CannotCheck, ComposerSource::InputHeld)
+    } else {
+        (composer, source)
+    };
     if screen.is_some_and(|s| s.dialog) && status == StatusClass::Idle {
         status = StatusClass::NotReady;
     }
@@ -943,6 +733,13 @@ fn turn_unfinished(
 /// that started and ended in between), and a Fleet control's view
 /// (`view_id`) is still the dispatcher's current one.
 ///
+/// Issue #2997: for a wrapped Codex it also says when the admission moved only
+/// on output since the press's first byte
+/// ([`TypedAdmission::MovedByOutput`]). `epoch` is left at the pane's event
+/// epoch of the last read that found the press admitted, so at the Enter's:
+/// the turn the press starts is counted from there, not from before the
+/// paste, whose echo can read as a turn.
+///
 /// It never waits: it takes one `try_` snapshot of the deck's state and of
 /// the Fleet views, and a lock held at that instant reads
 /// [`TypedAdmission::Contended`]. The typing task asks again after an async
@@ -955,7 +752,10 @@ fn admission_check(
     agent_id: &str,
     admission: crate::state::DoorbellAdmission,
     view_id: Option<String>,
+    epoch: Arc<AtomicU64>,
 ) -> crate::agent_pty::TypedAdmissionCheck {
+    // Taken here: the check itself waits on no registry lock.
+    let codex = registry.wrapped_codex_doorbell(pane_id, agent_id);
     let registry = Arc::clone(registry);
     let state = Arc::clone(state);
     let (pane, agent) = (pane_id.to_string(), agent_id.to_string());
@@ -967,18 +767,23 @@ fn admission_check(
             &agent,
             &admission,
             view_id.as_deref(),
+            codex.as_deref(),
+            &epoch,
         )
     })
 }
 
 /// One non-blocking read of what [`admission_check`] checks.
-fn admission_snapshot(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn admission_snapshot(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     pane_id: &str,
     agent_id: &str,
     admission: &crate::state::DoorbellAdmission,
     view_id: Option<&str>,
+    codex: Option<&crate::doorbell_generation::GenerationDoorbell>,
+    epoch: &AtomicU64,
 ) -> TypedAdmission {
     if let Some(view) = view_id {
         match crate::fleet_view_store::try_current_view_id(registry, pane_id, agent_id) {
@@ -990,14 +795,23 @@ fn admission_snapshot(
     let Ok(state) = state.try_read() else {
         return TypedAdmission::Contended;
     };
-    if state
+    let read = if state
         .doorbell_admission(agent_id, pane_id)
         .is_some_and(|now| admission.still_holds(&now))
     {
         TypedAdmission::Holds
+    } else if codex
+        .and_then(|codex| codex.press_first_byte_at())
+        .is_some_and(|first_byte| {
+            state.doorbell_admission_holds_past_output(admission, agent_id, pane_id, first_byte)
+        })
+    {
+        TypedAdmission::MovedByOutput
     } else {
-        TypedAdmission::Lapsed
-    }
+        return TypedAdmission::Lapsed;
+    };
+    epoch.store(state.pane_event_epoch(pane_id), Ordering::SeqCst);
+    read
 }
 
 /// Issue #2620: one admission decision for a generation's oldest waiting
@@ -1264,6 +1078,13 @@ async fn drive_one(
                 decisions.note_refusal(&first.id, &pane, &agent, why);
             }
         }
+        let input_held =
+            reason == WaitReason::CannotCheckInput && read.source == ComposerSource::InputHeld;
+        if input_held {
+            // The doorbell's own check of the box: it asks nothing while one
+            // is running, and the retry of one that got no answer once due.
+            registry.composer_probe_tick(&pane, &agent);
+        }
         if store.set_waiting(&pane, &agent, reason) {
             ring_ledgers(registry, &pane, &agent);
         }
@@ -1271,6 +1092,9 @@ async fn drive_one(
             .inbox_post_due(&first.id, std::time::Instant::now())
             .is_some()
         {
+            if input_held {
+                registry.log_typed_input_held(&pane, &agent, &first.id);
+            }
             handoffs.add(spawn_inbox_handoff(registry, typing, key, first.clone()));
         }
         return;
@@ -1287,6 +1111,7 @@ async fn drive_one(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(key.clone());
+    let epoch = Arc::new(AtomicU64::new(read.epoch));
     let admitted = admission_check(
         registry,
         state,
@@ -1294,6 +1119,7 @@ async fn drive_one(
         &agent,
         admission,
         first.view_id.clone(),
+        Arc::clone(&epoch),
     );
     let registry = Arc::clone(registry);
     let typing = Arc::clone(typing);
@@ -1301,7 +1127,6 @@ async fn drive_one(
     let text = first.text.clone();
     let view_id = first.view_id.clone();
     let hooked = read.hooked;
-    let epoch = read.epoch;
     tokio::spawn(async move {
         let outcome = registry
             .type_press(&pane, &agent, &id, &text, hooked, admitted)
@@ -1310,10 +1135,14 @@ async fn drive_one(
         match outcome {
             TypeOutcome::NotTyped(reason) => store.back_to_waiting(&id, reason),
             TypeOutcome::Gone => store.finish(&id, TypedState::Failed, Some(FailReason::AgentGone)),
-            // The admission still held at the Enter, so `epoch` is the one
-            // the turn the press started is counted from.
-            TypeOutcome::Submitted => store.submitted(&id, TypedState::Delivered, epoch),
-            TypeOutcome::Unconfirmed => store.submitted(&id, TypedState::Unconfirmed, epoch),
+            // `epoch` is the Enter's, which the turn the press started is
+            // counted from.
+            TypeOutcome::Submitted => {
+                store.submitted(&id, TypedState::Delivered, epoch.load(Ordering::SeqCst))
+            }
+            TypeOutcome::Unconfirmed => {
+                store.submitted(&id, TypedState::Unconfirmed, epoch.load(Ordering::SeqCst))
+            }
             TypeOutcome::LeftInInput => {
                 store.finish(&id, TypedState::Failed, Some(FailReason::LeftInInput))
             }
@@ -1386,7 +1215,7 @@ const INBOX_FINISH_PAUSE: &str = "typed-inbox-finish";
 /// preparation of the post (a long body saved to a file) before the Fleet
 /// turn, and, once the press is settled, recording the saved body and
 /// handing the message to the agent's receipt receivers
-/// ([`crate::agent_cards::PostedCardMessage::finish`]). A filesystem call
+/// ([`crate::deck_message::PostedMessage::finish`]). A filesystem call
 /// that stalls there keeps that handoff's task, and the thread it runs on,
 /// past the driver's end. Uninterruptible filesystem calls are a property
 /// the inbox's file work already has wherever it runs, and the handoff's
@@ -1466,7 +1295,7 @@ fn spawn_inbox_handoff(
 /// [`crate::typed_delivery::CANNOT_CHECK_INBOX_AFTER`] because the deck
 /// can't check that its agent's input box is empty: post it to the agent's
 /// inbox as the inbox verb it replaces would have, end it, and move the
-/// Fleet row's and the card's record of it onto the inbox message, so both
+/// Fleet row's record of it onto the inbox message, so both
 /// clients show it on the inbox route from now on. The inbox does not type
 /// into a box the deck can't check either: the doorbell keeps its own holds
 /// (PRD #1666's Q35-16 and Q35-21), and the agent's hooks hand the message
@@ -1494,11 +1323,7 @@ fn spawn_inbox_handoff(
 /// - the post goes in, with its saved body owned in memory, and the press
 ///   ends on the inbox route with the message's id at once, before any file
 ///   work (fourth review, auditor S1);
-/// - the Fleet record moves onto the inbox message in the same turn; a
-///   card's record moves at the card's next refresh, which every read of
-///   the cards makes first, so a stalled card store holds up neither the
-///   press's end nor the driver, and no task waits for it (third review,
-///   auditor B1, reviewer S1; fourth review, auditor S2);
+/// - the Fleet record moves onto the inbox message in the same turn;
 /// - only once the Fleet turn is released are the saved bodies recorded and
 ///   the message handed to the agent's receipt receivers, and a handoff that
 ///   went no further removes the body it saved (fourth review, auditor S1);
@@ -1515,7 +1340,7 @@ async fn send_to_inbox<G>(registry: &Arc<AgentPtyRegistry>, first: Delivery, gen
     // claimed: a handoff that goes no further drops it after the turn, so
     // removing the body it saved holds no other Fleet operation (fourth
     // review, auditor S1).
-    let mut prepared = Some(crate::agent_cards::prepare_card_message(
+    let mut prepared = Some(crate::deck_message::prepare_message(
         registry,
         &first.pane_id,
         &first.agent_id,
@@ -1538,7 +1363,7 @@ async fn send_to_inbox<G>(registry: &Arc<AgentPtyRegistry>, first: Delivery, gen
             registry.pause_point_sync(INBOX_CLAIMED_PAUSE);
             let prepared = prepared.take().expect("prepared once, taken once");
             let posted = prepared
-                .map_err(|why| crate::agent_cards::CommitRefused {
+                .map_err(|why| crate::deck_message::CommitRefused {
                     why,
                     _spill: Default::default(),
                 })
@@ -1546,7 +1371,7 @@ async fn send_to_inbox<G>(registry: &Arc<AgentPtyRegistry>, first: Delivery, gen
                     let _ = registry.fault_point(INBOX_BEFORE_POST_FAULT);
                     claim.posting();
                     let _ = registry.fault_point(INBOX_POSTING_FAULT);
-                    crate::agent_cards::commit_card_message(registry, prepared)
+                    crate::deck_message::commit_message(registry, prepared)
                 });
             Some(match posted {
                 Ok(posted) => {
@@ -1624,10 +1449,6 @@ async fn send_to_inbox<G>(registry: &Arc<AgentPtyRegistry>, first: Delivery, gen
                 "typed press: sent to the inbox after the deck could not check the box"
             );
             ring_ledgers(registry, &first.pane_id, &first.agent_id);
-            // A card's record of the press follows the inbox message at the
-            // card's next refresh, which every read of the cards makes first
-            // (fourth review, auditor S2), so no task waits for the cards'
-            // turn to move it.
             registry.pause_point_sync(INBOX_FINISH_PAUSE);
             posted.finish(registry);
         }
@@ -1774,11 +1595,7 @@ fn post_native(
         },
         subject: post.subject.clone(),
         body: text.to_string(),
-        body_trust: if post.untrusted {
-            crate::inbox::BodyTrust::Untrusted
-        } else {
-            crate::inbox::BodyTrust::Trusted
-        },
+        body_trust: crate::inbox::BodyTrust::Trusted,
         spill_path: None,
         id: None,
         preface: None,
@@ -2297,42 +2114,6 @@ mod tests {
         assert_eq!(posts(&registry), 1, "never posted twice");
     }
 
-    /// Scenario: An agent card's typed press is handed to the inbox while another operation holds the cards' turn. The handoff finishes without waiting for that turn: the press ends on the inbox route with the message's id at once and holds the doorbell back no longer, while the card's record still names the typed press; once the turn is released the card's next refresh moves its record onto the inbox message (issue #2736, third review: auditor B1, reviewer S1; fourth review: auditor S2).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn typed_delivery_a_held_card_turn_does_not_hold_up_an_inbox_handoff() {
-        use crate::typed_delivery::Route;
-        let (registry, state, d) = live_overdue_press(false);
-        let cards = registry.agent_cards();
-        cards.record_typed_press_for_test("p", &d.agent_id, &d.id);
-        let held = cards.hold_turn_for_test().await;
-        tokio::time::timeout(HANG_GUARD, super::send_to_inbox(&registry, d.clone(), ()))
-            .await
-            .expect("the handoff does not wait for the cards' turn");
-        let posted = registry.inbox().list("p")[0].id.to_string();
-        let store = registry.typed_deliveries();
-        let sent = store.get(&d.id).unwrap();
-        assert_eq!(
-            (sent.route, sent.inbox_id.as_deref()),
-            (Route::Inbox, Some(posted.as_str()))
-        );
-        assert!(!store.has_open("p", &d.agent_id));
-        assert_eq!(
-            cards.delivery_id_for_test("p", &d.agent_id).as_deref(),
-            Some(d.id.as_str()),
-            "the card's record waits for the turn"
-        );
-        drop(held);
-        // Fourth review (auditor S2): no task waits for the turn to move it;
-        // the card's next refresh, which every read of the cards makes
-        // first, does.
-        crate::agent_cards::refresh(&registry, &state).await;
-        assert_eq!(
-            cards.delivery_id_for_test("p", &d.agent_id).as_deref(),
-            Some(posted.as_str()),
-            "the card's record follows the inbox message"
-        );
-    }
-
     /// Scenario: A typed press waits past the inbox bound for an agent that is no longer in its pane, so the inbox refuses the post. The press the handoff claimed ends failed because the agent is gone, with no inbox message (issue #2736, second review: auditor B1).
     #[tokio::test(flavor = "multi_thread")]
     async fn typed_delivery_a_refused_inbox_handoff_fails_the_claimed_press() {
@@ -2353,9 +2134,7 @@ mod tests {
         use crate::typed_delivery::{
             CODE_NOT_WAITING, InboxReason, OUTCOME_ACCEPTED, Route, TypedPressResult, TypedState,
         };
-        let (registry, state, d) = live_overdue_press(false);
-        let cards = registry.agent_cards();
-        cards.record_typed_press_for_test("p", &d.agent_id, &d.id);
+        let (registry, _state, d) = live_overdue_press(false);
         let typing = typing();
         let key = ("p".to_string(), d.agent_id.clone());
         registry.inject_fault_for_test(
@@ -2413,26 +2192,6 @@ mod tests {
                 Some(d.id.clone())
             ),
             "typed-press-status"
-        );
-        crate::agent_cards::refresh(&registry, &state).await;
-        let record = cards.delivery_record_for_test("p", &d.agent_id).unwrap();
-        assert_eq!(
-            (
-                record.state.as_str(),
-                record.typed.route,
-                record.typed.typed_state
-            ),
-            ("uncertain", Some(Route::Inbox), None),
-            "the card's record"
-        );
-        crate::agent_cards::refresh(&registry, &state).await;
-        assert_eq!(
-            cards
-                .delivery_record_for_test("p", &d.agent_id)
-                .unwrap()
-                .state,
-            "uncertain",
-            "and it stays so"
         );
         let refused = super::cancel(&registry, &d.id);
         assert_eq!(refused.code.as_deref(), Some(CODE_NOT_WAITING));
@@ -2639,61 +2398,6 @@ mod tests {
         assert!(typing.lock().unwrap().is_empty());
     }
 
-    /// Scenario: An agent card's typed press is handed to the inbox, and before anything reads the cards more ended presses follow it than the deck keeps a history of, so the press itself rolls out of that history. The cards' next refresh still moves the card's record onto the inbox message, in the inbox's state for it, and the deck then forgets the handoff (issue #2736, fifth review: auditor S2-A).
-    #[tokio::test(flavor = "multi_thread")]
-    async fn typed_delivery_a_card_follows_an_inbox_handoff_that_rolled_out_of_the_history() {
-        use crate::typed_delivery::{InboxReason, MAX_ENDED, TypedLedger, TypedState};
-        let (registry, state, d) = live_overdue_press(false);
-        let cards = registry.agent_cards();
-        cards.record_typed_press_for_test("p", &d.agent_id, &d.id);
-        super::send_to_inbox(&registry, d.clone(), ()).await;
-        let posted = registry.inbox().list("p")[0].id.to_string();
-        let store = registry.typed_deliveries();
-        for n in 0..=MAX_ENDED {
-            let later = store
-                .enqueue("q", &format!("a{n}"), format!("n{n}"), None)
-                .unwrap();
-            store.finish(&later.id, TypedState::Delivered, None);
-        }
-        assert!(
-            store.get(&d.id).is_none(),
-            "the handed-off press rolled out of the history"
-        );
-        assert_eq!(
-            cards.delivery_id_for_test("p", &d.agent_id).as_deref(),
-            Some(d.id.as_str()),
-            "nothing has read the cards yet"
-        );
-        crate::agent_cards::refresh(&registry, &state).await;
-        let record = cards.delivery_record_for_test("p", &d.agent_id).unwrap();
-        let wanted = std::collections::HashSet::from([("p".to_string(), d.agent_id.clone())]);
-        let (inbox_state, inbox_detail) =
-            crate::agent_cards::inbox_delivery_states(&registry, &wanted)
-                .get(&posted)
-                .cloned()
-                .expect("the inbox has the message");
-        assert_eq!(
-            (
-                record.message_id.as_str(),
-                record.state.as_str(),
-                record.detail,
-                record.typed,
-            ),
-            (
-                posted.as_str(),
-                inbox_state.as_str(),
-                inbox_detail,
-                TypedLedger::inbox(Some(InboxReason::CannotCheckInput)),
-            ),
-            "the card's record is the inbox message's"
-        );
-        assert_eq!(
-            store.handed_off_to(&d.id),
-            None,
-            "forgotten once no card record names the press"
-        );
-    }
-
     /// Scenario: A typed press's long body is handed to the agent's inbox while the deck's record of saved bodies cannot be written, so the handoff stalls in that file work after the press ended on the inbox route. The agent generation is released all the same, and a second press to the same agent, handed over meanwhile, goes to its inbox while the first handoff still waits; once the record can be written both finish (issue #2736, fifth review: auditor S2-B).
     #[tokio::test(flavor = "multi_thread")]
     async fn typed_delivery_a_stalled_saved_body_record_holds_back_no_later_press_of_its_agent() {
@@ -2806,7 +2510,15 @@ mod tests {
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
         let admission =
             crate::state::DoorbellAdmission::for_test(0, crate::state::ReadinessLevel::Ready);
-        let check = super::admission_check(&registry, &state, "p", "a", admission, None);
+        let check = super::admission_check(
+            &registry,
+            &state,
+            "p",
+            "a",
+            admission,
+            None,
+            Default::default(),
+        );
         assert_eq!(
             check(),
             TypedAdmission::Lapsed,
@@ -2824,6 +2536,7 @@ mod tests {
             "a",
             admission,
             Some("view-1".to_string()),
+            Default::default(),
         );
         assert_eq!(control(), TypedAdmission::Lapsed, "no such view");
         let store = registry.fleet_views().hold_for_test();

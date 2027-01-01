@@ -338,8 +338,7 @@ jobs:
   # structurally cannot — geometry, scroll extent, a composited colour, a real
   # pointer press or storage surviving a real reload — alongside ordinary
   # DOM-shape checks that live here because the screen they are about is only
-  # reachable in a browser. `docs/develop/desktop-gui.md` says which parts of
-  # each file are which.
+  # reachable in a browser. The header of each spec says what it covers.
   #
   # Two engines, and the second is the point. Until this existed, every
   # automated check of this app ran in Chromium or in jsdom, while the app SHIPS
@@ -348,7 +347,7 @@ jobs:
   # on Linux is `minibrowser-gtk`, WebKit's GTK port), so it answers WebCore and
   # JavaScriptCore questions the way WebKit answers them. It is not the
   # distribution's WebKitGTK, not WKWebView and not a Tauri window; what that
-  # leaves uncovered is enumerated in `docs/develop/desktop-gui.md`.
+  # leaves uncovered is enumerated in `docs/develop/desktop-gui-browser-tier.md`.
   #
   # ADVISORY, deliberately, and not by inheriting `desktop-web`'s status. The
   # ruleset requires exactly `build`, `build-macos`, `build-windows` and
@@ -616,7 +615,7 @@ jobs:
   # exercises IPC, the `desktop://` event stream, the daemon handshake and xterm
   # over a real PTY, none of which any other job reaches. Narrow on purpose: two
   # smoke scenarios, `desktop/driver/smoke.test.ts`, and `docs/develop/
-  # desktop-gui.md` ("The driver tier") has what they cover and what they do not.
+  # desktop-gui-driver-tier.md` has what they cover and what they do not.
   #
   # ADVISORY, and the reason is the one `desktop-browser` records, one rung
   # higher: a native window under xvfb is the flake-prone end of the ladder
@@ -661,7 +660,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
@@ -768,7 +767,12 @@ jobs:
       - working-directory: desktop
         env:
           DAD_DRIVER_NATIVE_DRIVER: /usr/bin/WebKitWebDriver
-        timeout-minutes: 10
+        # The scenarios add up to 11m25s in runs 52628513135 and 52636152398
+        # (2026-12-29), where most waited some 25 s for a desktop portal that
+        # does not answer. `driver/harness.ts` spares them that by leaving them
+        # without a session bus; the limit also holds where it does not, with
+        # about a third more.
+        timeout-minutes: 15
         run: xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" pnpm test:driver
       # The harness writes a failing scenario's screenshot, page text,
       # terminal text and every sandbox log under `desktop/driver-results/`.
@@ -808,7 +812,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           components: rustfmt
       - run: cargo fmt --check
 
@@ -822,7 +826,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -899,7 +903,7 @@ jobs:
       # thing in CI that compiles the lane-2 files. Drop `e2e-live` from this
       # line and they go back to being checked by nothing until a developer
       # runs them.
-      - run: cargo clippy --workspace --exclude dot-agent-deck-desktop --all-targets --features e2e,e2e-live -- -D warnings
+      - run: cargo clippy --workspace --exclude dot-agent-deck-desktop --exclude agent-page --all-targets --features e2e,e2e-live -- -D warnings
 
   build-release:
     needs: changes
@@ -911,7 +915,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
+      # `release-lib` restores this entry too, by this job's id (issue #3075).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
@@ -947,13 +952,13 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
         with:
-          tool: cargo-nextest@0.9.151
+          tool: cargo-nextest@0.9.152
       # The Pi extension's Node suites run from the fast tier
       # (`question_detect_008` in src/hook.rs, `the_pi_extensions_node_suites_pass`
       # in src/orchestrator_ext.rs) and need a Node that strips TypeScript types
@@ -971,6 +976,19 @@ jobs:
         working-directory: pi-extension
       - run: npm run typecheck
         working-directory: pi-extension
+      # PRD #3038: the libraries a page with scripts may load, for the page view's
+      # step below to draw with. Before the first compile of the desktop crate,
+      # whose build embeds them where they are installed. `--prod` as they are
+      # dependencies of the app; pnpm's cache is left to the jobs that build it.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        # Desktop only; the desktop crates are not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        # Desktop only; the desktop crates are not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
+        working-directory: desktop
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
       # this step has why, and where else the same set is declared.
       - uses: ./.github/actions/apt-install
@@ -978,7 +996,7 @@ jobs:
         if: github.repository == 'vfarcic/dot-agent-deck'
         with:
           cache-name: desktop-build
-          packages: ${{ env.DESKTOP_BUILD_DEBS }}
+          packages: ${{ env.DESKTOP_BUILD_DEBS }} xvfb
       # Issue #324: `release_channel_vars_005` runs the Homebrew/Scoop tasks
       # through go-task itself, since go-task's built-in shell — not bash — is
       # what executes them in release-publish.yml's `publish`. It skips where
@@ -1025,13 +1043,28 @@ jobs:
       # BUILT those tests, which is why only their runtime assertions were
       # inert and the gap survived #436. Costs nothing measurable: all 48 are
       # under 40ms and the tier's wall clock is set by its slowest test.
-      - run: cargo nextest run --workspace --exclude dot-agent-deck-desktop
+      - run: cargo nextest run --workspace --exclude dot-agent-deck-desktop --exclude agent-page
         env:
           # Issue #324: see the go-task step above.
           DAD_REQUIRE_GO_TASK: "1"
           # Line tables keep file:line in panics and backtraces and drop the rest of
           # the debug info, which is most of a test build's `target/`: it links
           # faster and leaves a smaller cache entry for the 10 GB repository limit.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # PRD #3038: the view that holds a page with scripts, on the real web engine
+      # (docs/develop/agent-page.md). In this job because `build` aggregates it, so
+      # a hole blocks the merge, and because the step above has compiled it: same
+      # `--workspace` selection, same profile. Not through nextest, whose JUnit file
+      # the upload below would then hold this step's results in place of the tier's.
+      # `-noreset`: the X server otherwise starts over whenever its last window
+      # closes, which is between any two of these.
+      - name: The page view keeps a page in (WebKitGTK)
+        # Desktop only; the desktop crates are not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
+        timeout-minutes: 30
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # The patched crossterm's own test (vendor/crossterm/VENDORED.md), which
       # the step above does not run: the crate is outside the workspace.
@@ -1076,17 +1109,20 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
-      # Never saves, `main` included: the repository's caches are already over
-      # GitHub's 10 GB limit (the cache note above `jobs:`), and a release-profile
-      # cache saved here would be one more entry evicting `main`'s others. So
-      # this job builds cold (docs/develop/release-lib-tier.md, "Its cost").
+          toolchain: 1.100.1
+      # Restores the entry `build-release` saves from `main` and saves none, so it
+      # adds nothing to the repository's 10 GB of caches: that job compiles the
+      # same release-profile dependencies. `shared-key` replaces the job's name in
+      # the cache key, so it has to stay `build-release`'s job id, and a
+      # `CARGO*` or `RUST*` variable in this job's `env:` would change the key and
+      # miss the entry (docs/develop/release-lib-tier.md, "Its cost").
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          shared-key: build-release
           save-if: false
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
         with:
-          tool: cargo-nextest@0.9.151
+          tool: cargo-nextest@0.9.152
       # The Pi extension's Node suites in the lib tier, as in `test`.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -1099,7 +1135,9 @@ jobs:
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
-      - run: scripts/test-release-lib.sh
+      # Three tests per core (issue #3075): they wait on timers and PTYs far more
+      # than they compute (docs/develop/release-lib-tier.md, "Its cost").
+      - run: scripts/test-release-lib.sh --test-threads 12
       - name: Preserve this attempt's test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1208,7 +1246,7 @@ jobs:
   # checkout. One test, `lifecycle/version/001`, runs a nested cold
   # `cargo build` (72-370s in CI) and had set the floor of whichever partition
   # drew it, so it runs alone in its own shard and the other four split the
-  # rest with `--partition count:N/4`. The archive holds the fast tier too, and
+  # rest with `--partition slice:N/4`. The archive holds the fast tier too, and
   # the shards skip it: they run the `tests/e2e_*.rs` binaries and the
   # `e2e_only…` modules (`scripts/e2e-shard.sh`, issue #2091). Measured on 2026-10-18 against the
   # single-job layout on the same commits: ~12.6 minutes to a Linux verdict
@@ -1241,13 +1279,13 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
         with:
-          tool: cargo-nextest@0.9.151
+          tool: cargo-nextest@0.9.152
       # The same Linux deps `clippy` installs, for the same reason: the archive
       # is built with `--workspace`, which includes desktop/src-tauri
       # (dot-agent-deck-desktop), and without them that crate does not build on
@@ -1260,7 +1298,7 @@ jobs:
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
-      - run: cargo nextest archive --workspace --exclude dot-agent-deck-desktop --features e2e --archive-file e2e.tar.zst
+      - run: cargo nextest archive --workspace --exclude dot-agent-deck-desktop --exclude agent-page --features e2e --archive-file e2e.tar.zst
       - name: Record the archive's size
         run: |
           echo "e2e archive: $(du -h e2e.tar.zst | cut -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -1318,10 +1356,10 @@ jobs:
       # needed although the tier itself is not compiled here.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+          toolchain: 1.100.1
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
         with:
-          tool: cargo-nextest@0.9.151
+          tool: cargo-nextest@0.9.152
       # The desktop crate's test binaries link these libraries at run time.
       - uses: ./.github/actions/apt-install
         # Desktop system packages; the desktop crate is not built here.
@@ -1334,8 +1372,8 @@ jobs:
       # provider or credential (that file's header says how each is checked,
       # which is what keeps it in lane 1 under CLAUDE.md rule 5). The pins are
       # scripts/opencode-pins/, installed with `npm ci` against their
-      # lockfiles; Renovate bumps them. Which count shard draws those tests is
-      # nextest's hash, so every count shard installs them; `version` runs one
+      # lockfiles; Renovate bumps them. Which numbered shard draws those tests
+      # changes as tests are added, so all four install them; `version` runs one
       # other test and skips it. DAD_E2E_REQUIRE_PINNED_OPENCODE below turns a
       # missing binary into a failure rather than a skip.
       - if: matrix.shard != 'version'
@@ -1349,12 +1387,19 @@ jobs:
       # and a slow transfer usually goes faster on a fresh connection. So the
       # first attempt gets a short limit and a second attempt a long one; a
       # failure that survives both still fails the shard.
+      #
+      # The pause is for GitHub not answering at all: on 2026-12-27 both attempts,
+      # one right after the other, ended in ETIMEDOUT within 4.5 minutes, so it is
+      # longer than that. With both limits used up it still leaves the tests 30 of
+      # the job's 60 minutes, less the set-up.
       - id: download-archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 5
         continue-on-error: true
         with:
           name: e2e-archive
+      - if: steps.download-archive.outcome != 'success'
+        run: sleep 300
       - if: steps.download-archive.outcome != 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 20
@@ -1461,7 +1506,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
@@ -1639,7 +1684,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -1759,15 +1804,15 @@ jobs:
           scripts/check-symlinks.sh
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
         with:
-          tool: cargo-nextest@0.9.151
+          tool: cargo-nextest@0.9.152
       # Issue #2850: `CARGO_BUILD_WARNINGS=deny` (cargo's `build.warnings`) here
       # and on the nextest step fails the job on a compiler warning in a
       # workspace crate, so the count stays at zero. `cargo build` and the
@@ -1787,6 +1832,22 @@ jobs:
       # clippy lint in a test can't fail Windows-only and be unreproducible on
       # the Linux pre-push gate (PRD #42 review S1).
       - run: cargo clippy -- -D warnings
+      # PRD #3038: as in the Linux `test` job.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        working-directory: desktop
+      # PRD #3038: as the Linux `test` job's step of this name. Not blocking while
+      # no release publishes a Windows build: its result is a record. The crate
+      # still has to compile, for the test step below.
+      - name: The page view keeps a page in (WebView2, not blocking)
+        continue-on-error: true
+        timeout-minutes: 30
+        run: cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
+          CARGO_BUILD_WARNINGS: deny  # as below, so nothing is compiled twice
       # test-fast tier only (CLAUDE.md #5): protocol/state + L1 render tests.
       # No `e2e` feature (needs real agents + LLM APIs) and no linkage-check /
       # `cargo xtask docs` steps — those stay on the Linux job.
@@ -1861,7 +1922,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       # The sentinel carries this run's id, so finding it proves the injection
       # reached `build.rs`. A valid SemVer prerelease, because `build.rs`
@@ -1943,7 +2004,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           components: clippy
       # A key of its own rather than the default, which is the job id and so the
       # key the test partitions used: an exact hit on their entry is never saved
@@ -1959,21 +2020,45 @@ jobs:
       # failure fails the job.
       - id: nextest
         continue-on-error: true
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
         with:
-          tool: cargo-nextest@0.9.151
+          tool: cargo-nextest@0.9.152
       - if: steps.nextest.outcome == 'failure'
         run: sleep 60
       - if: steps.nextest.outcome == 'failure'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
         with:
-          tool: cargo-nextest@0.9.151
+          tool: cargo-nextest@0.9.152
       # Match the Linux `build` job's clippy invocation (no --all-targets) so a
       # test-only lint can't fail macOS-only and be unreproducible on the Linux
       # pre-push gate. No `cargo build` beside it: clippy type-checks the same
       # package selection, and the nextest step links both of its binaries.
       - id: clippy
         run: cargo clippy -- -D warnings
+      # PRD #3038: as in the Linux `test` job.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        # Desktop only; the desktop crates are not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        # Desktop only; the desktop crates are not built here.
+        if: github.repository == 'vfarcic/dot-agent-deck'
+        working-directory: desktop
+      # PRD #3038: as the Linux `test` job's step of this name, and this workflow's
+      # run of WKWebView. Ahead of the tests, which take most of this job's
+      # time, so a hole shows first; what it compiles they then need too.
+      - name: The page view keeps a page in (WKWebView)
+        if: ${{ github.repository == 'vfarcic/dot-agent-deck' && !cancelled() && steps.clippy.outcome != 'skipped' }}
+        timeout-minutes: 30
+        # The file makes macOS ask the test's own name server about one made-up
+        # domain, so the test sees a name looked up.
+        run: |
+          sudo mkdir -p /etc/resolver
+          printf 'nameserver 127.0.0.1\nport 53535\n' | sudo tee /etc/resolver/page-engine.example.com
+          cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
       # `--workspace` (issue #489), for the reason spelled out on the
       # build-windows step: the `test-fast` alias carries the flag on every
       # platform, so this job must run the xtask tests to keep "green locally"
@@ -1983,8 +2068,13 @@ jobs:
       #
       # The condition runs the tests after a red clippy too, so one run reports
       # both; a step that failed before clippy still skips them.
+      #
+      # Two tests per core (issue #3076): most of them wait on timers and PTYs,
+      # so nextest's one per core left two thirds of the CPU idle. The numbers,
+      # and why not more, are in docs/develop/ci-on-demand.md ("Why
+      # `build-macos` runs six tests at once").
       - if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
-        run: cargo nextest run --workspace --exclude dot-agent-deck-desktop
+        run: cargo nextest run --workspace --exclude dot-agent-deck-desktop --exclude agent-page --test-threads 6
       # Issue #564: preserve THIS attempt's test results, so a job-level re-run
       # cannot destroy the evidence from a failing one.
       #
@@ -2035,7 +2125,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`

@@ -192,98 +192,8 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "agent-cards",
-        description: "The desktop Dashboard's Cards view as a tree: an orchestrator opened to show its two roles beside a standalone agent, three needing you, every card with its checkbox and its action icons in a tinted group, Go ahead on three and Merge it on one (PRD #2374, issue #2418, PR #2491 review).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-action-hover",
-        description: "A card's Merge it icon hovered in the desktop Cards view: its tooltip with the action's label and the exact text it sends (PR #2491 review).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-select",
-        description: "The desktop Cards view selecting agents for a batch: the orchestrator root (which selects its two roles) and a standalone agent ticked, and the selection bar at the foot of the Dashboard with its count, Go ahead, Close and Merge it in the action group, and Clear (issue #2399, PR #2491 review).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-select-edit",
-        description: "The desktop selection bar with two cards on one daemon ticked: after the action group and set apart from it, the Edit card actions sliders button under the pointer (PR #2491, 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "table-row-menu",
-        description: "The desktop Table view with the last row of a daemon's section open on its ⋯ menu: Show card and the card's main action, both in full (issue #2379).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-select-edit-menu",
-        description: "The desktop selection bar with a card ticked on each of two daemons: Edit card actions open on its menu naming both daemons (PR #2491, 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-tab-terminal",
-        description: "An agent's pane opened from its card in the desktop Cards view, on its Terminal tab: the agent at work in its terminal, and beside Terminal the Card tab with its bell, because the agent needs you (PR #2491 decision 2026-11-26).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-tab",
-        description: "The same agent pane on its Card tab, in the terminal's place: the deck-checked status and pull request, the agent's summary, why it needs you, its question with two answers, and its action icons (PR #2491 decision 2026-11-26).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-tab-narrow",
-        description: "The same Card tab in a 375-pixel window, scrolled to its Actions with Edit beside the heading (PR #2491 decision 2026-11-26).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch",
-        description: "The desktop Cards view's batch confirmation of Go ahead for four selected agents: three included, each with the exact text it gets, and one skipped with its reason (issue #2399).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-many",
-        description: "A batch confirmation over every agent of a large tree: the included agents' first names and +N more, and the skipped agents folded into one line counting them by reason (PR #2491 decision 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-texts",
-        description: "The same large batch with two agents that worded their own Go ahead: each distinct text quoted with its source mark (catalog, agent says), the catalog text's long list of names folded behind +N more, and the heading counting the agents and the 3 different texts (PR #2491 audit K1).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-texts-unseen",
-        description: "The same confirmation in a 1440 by 500 window, the two texts the agents wrote below the fold: Send disabled with \"Scroll to see all 3 texts\" and Show next text beside it, until each text has been in view (PR #2491 audit K1).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-many-expanded",
-        description: "The same confirmation with the skipped line pressed: the skipped agents listed, grouped by reason (PR #2491 decision 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-batch-results",
-        description: "The same batch after Send: each agent's outcome, two queued for the agent and one failed with the daemon's reason (issue #2399).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-press-no-answer",
-        description: "One card's Go ahead sent from its review on a deck that never answered: the review reads \"No answer\", says the deck may still deliver it, and offers only Close (issue #2490).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-actions-editor",
-        description: "The desktop Card actions editor, opened from the daemon's ⋯ menu and titled with its name: the form for a new action, Deploy it, with its text over two lines and its icon grid open on the rocket; the listed actions are below it (PRD #2374 decision 2026-11-24, PR #2491 decision 2026-11-25).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-wrapped",
-        description: "The desktop Cards view with two trees open in one row, each in its own box captioned with its root: a dispatcher whose orchestration is opened inside it, and one whose seven agents wrap into two rows, each row hanging from the spine by its own line (issue #2533).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-cards-daemon-menu",
-        description: "A daemon's ⋯ menu on the desktop Dashboard, open on Card actions, with the cards right under the top bar (PR #2491 decision 2026-11-25).",
+        name: "dashboard-filter-menu",
+        description: "The desktop Dashboard's Filter menu, open and scrolled to the agent types it can filter by.",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -293,7 +203,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "dashboard-needs-you-chip",
-        description: "Needs you only on in the desktop Dashboard's Table view: the Needs you only chip beside Filter, and only the agents that need you with the agents above them (PR #2491 decision 2026-11-25).",
+        description: "Needs you only on in the desktop Dashboard's Table view: the Needs you only chip beside Filter, and only the agents that need you (PR #2491 decision 2026-11-25).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -377,6 +287,16 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "codex-untrusted-hooks",
+        description: "A Codex that does not trust the deck's hooks, with a message waiting for it: its card in the TUI and in the desktop app says to ask the agent to run `dot-agent-deck inbox fetch` and to reinstall the deck integration (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "key-binding-hold",
+        description: "A Codex card with a message waiting because a key binding in the user's Codex config uses a letter the deck types.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "agent-pane",
         description: "The desktop agent pane over the Dashboard.",
         clients: &[Client::Desktop],
@@ -384,6 +304,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "settings-daemons",
         description: "Desktop Daemons settings with one remote configured.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "test-connection-stuck-daemon",
+        description: "The desktop Daemons settings after Test connection on a remote daemon that takes the connection and never answers: the result says it did not answer in time, may be stuck and is to be restarted, rather than that none is there (PRD #2828). Desktop only: the TUI has no daemon list.",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -467,138 +392,53 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-items",
-        description: "The desktop Dashboard's Fleet view (experimental) with a dispatcher's view of three Items, a pull request, an issue and main's CI, each with the deck's checked title and badge, a summary, a recommendation, its buttons and Details, collapsed, and the Message the dispatcher field below (issue #2616).",
+        name: "brief-terminal",
+        description: "The desktop pane of Plan / architecture, an ordinary agent, on its Terminal tab with the Brief tab beside it (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-item-details",
-        description: "The same Fleet view with the pull request Item's Details pressed, showing its timeline under it (issue #2616).",
+        name: "brief-empty",
+        description: "The same agent's Brief just opened, before it has sent a page: the deck's line says no page yet and when one was requested, with Refresh, over the picture shown while Brief waits for the agent's page (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-reference-hover",
-        description: "The same Fleet view with the pull request's checked reference under the pointer and keyboard focus: its title and badge are the button that opens it in the app's browser (issue #2616).",
+        name: "brief-empty-needs-you",
+        description: "The same empty Brief after the agent stopped at a question in its terminal: the Terminal tab reads Needs you, and Brief says the agent needs you there before it can send a page, with Open Terminal (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-reference-browser",
-        description: "The app's own browser on pull request #412, opened by clicking its reference on the Fleet view (issue #2616).",
+        name: "brief-page",
+        description: "The same agent's Brief with a page it designed in HTML, two options for a checkout retry with a button each, under the deck's line saying it was composed 18m ago and an update was requested, with Refresh (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-pressed",
-        description: "The same Fleet view after Merge #412 was pressed: Merge #412 marked pressed and Hold #412 beside it held until the dispatcher's next view, the other Items' buttons usable, and the press's receipt (issue #2616).",
+        name: "brief-scripts-browser",
+        description: "The same agent's Brief with a page that has a form of its own, opened in a browser: a note says that such a page is shown only in the DOT Deck desktop app (PRD #3038).",
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-message-sent",
-        description: "The Message the dispatcher field under the Fleet view after a message was sent: the field empty and ready for another, the receipt under it with the time it was sent, that it was typed into the dispatcher's input box and that it was delivered, and the line the deck adds to every press (issues #2616, #2620).",
+        name: "brief-press-preview",
+        description: "The same page with Go with A under keyboard focus (the pointer shows the same): the dock under the page shows the exact text the button sends, before it is pressed (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-press-waiting",
-        description: "The Fleet view after Merge #412 was pressed while the dispatcher was working: the press waits, its line saying it is typed into the dispatcher's input box and waits because the dispatcher is busy, with a Cancel (issue #2620).",
+        name: "brief-press-progress",
+        description: "The same page after Go with A was pressed and delivered, the agent working on it: the button shows the turning gear, and the dock says Delivered with the exact text that went out (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-press-delivered",
-        description: "The same press once the dispatcher was idle again and took it: its line reads Delivered, and Cancel is gone (issue #2620).",
+        name: "brief-needs-you",
+        description: "The same agent then stopped at a question while Brief is selected: the Terminal tab is marked Needs you, and the dock says the agent needs you in its terminal, with Open Terminal (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-page",
-        description: "The Fleet view (experimental) with a page the dispatcher designed in HTML for release day: a headline, the two decisions waiting on the user with their buttons, the merge queue in order and the units at work, in the app's colours, full width, under the deck's line saying the view was composed 2m ago, with the deck's own badges for pull request #412 and the unit at work filled in and the Message the dispatcher box docked under it (PRD #2737).",
+        name: "brief-older-deck",
+        description: "Brief chosen for an agent on a deck too old for it: it says to update the deck, and that nothing was sent to the agent (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {
-        name: "fleet-view-switch",
-        description: "The desktop Dashboard's Table with the Table | Cards | Fleet switch beside it, before Fleet (experimental) is pressed (issue #2953).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-update-requested",
-        description: "Fleet just opened on a page three hours old: the last page stays on screen, and the deck's line above it says 3h ago and update requested with the time (issue #2953).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-hover",
-        description: "The same page with Merge #412 under keyboard focus (the pointer shows the same): the dock under the page shows the exact prompt the button sends, before it is pressed (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-review",
-        description: "The same page after Merge #412, a button the page marks for review, was pressed: nothing is sent yet, and the deck's own confirm step in the dock, outside the page, shows the exact text with Send this text and Cancel (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-pressed",
-        description: "The same page after Merge #412 was confirmed and sent while the dispatcher was working: the button itself shows the hourglass in the waiting colour, with no words on it, Hold, the other choice of its decision, is held, and the dock says the press waits, with the exact text that went out and a Cancel (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-pressed-hover",
-        description: "The same waiting Merge #412 under keyboard focus: the Sends to box says why the press waits (the dispatcher is busy), above the exact text it sent (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-pressed-needs-you",
-        description: "Start a fix pressed while the user has text in the dispatcher's input box: the button shows the alert icon with an amber edge and says \"You have text in its input box\" on itself, because only the user can clear it (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-pressed-working",
-        description: "Start a fix delivered while the dispatcher works on it, before it has updated its page: the button shows the turning gear in the accent colour, with no words on it (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-pressed-working-update",
-        description: "The dispatcher answered Start a fix with a section update that writes \"Working on it: reproducing the rounding failure on main\" next to the button, not in it; it is still working, so the button keeps its turning gear beside that line (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-pressed-asking",
-        description: "Start a fix delivered, then the dispatcher stopped at a question in its pane: the button shows the alert icon with an amber edge and says \"The dispatcher is asking you something in its pane\" (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-pressed-finished",
-        description: "The dispatcher worked on Start a fix and went idle without updating its page: the button shows the check in circling arrows, grey, and says Finished without an update: press Refresh (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-pressed-not-sent",
-        description: "Start a fix not sent because the text was left in the dispatcher's input box: the button shows the red cross and says Not sent, and the dock under the page says why (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-pressed-not-confirmed",
-        description: "Start a fix typed into the dispatcher's input box, but the deck could not confirm that it was taken: the button shows the question mark with an amber edge and says Not confirmed, and the press's line in the dock reads Typed, not confirmed with its I checked, clear this button (PRD #2737, issue #2876).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-page-open-agent",
-        description: "The agent's pane open over Fleet after the page's Open its pane was pressed, a button whose target is that unit's agent (agent:2) (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-replies",
-        description: "The same page with the dispatcher's two replies from Fleet beside the Message the dispatcher box, oldest first and newest last (PRD #2737).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "fleet-view-message-keys",
-        description: "The Message the dispatcher box under the page with a two-line draft, and the line under it saying Enter sends and Shift+Enter adds a line (issue #2735).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-tab-press-waiting",
-        description: "Contract review's Card tab at Sent from this card: an answer pressed while the agent is working waits to be typed into its input box, with its reason and a Cancel (issue #2620).",
-        clients: &[Client::Desktop],
-    },
-    Scenario {
-        name: "agent-card-review-full-text",
-        description: "The review an answer the agent worded opens from its Card tab: the whole text it sends, nothing cut, with Send (issue #2620).",
+        name: "brief-lost-press",
+        description: "The Dashboard after the agent was closed while a press of Go with A still waited: a notice says the press was not confirmed and its pane is gone, with the agent's name, the exact text and Dismiss (PRD #3014).",
         clients: &[Client::Desktop],
     },
     Scenario {
@@ -607,9 +447,64 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui],
     },
     Scenario {
+        name: "new-agent-paste",
+        description: "The TUI's New Agent form after a paste into its Command field: the pasted command, its line break now a space, waiting for Enter (PRD #2828). TUI only: the desktop app's fields always took a paste.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
         name: "schedule-edit",
         description: "The TUI's Edit Schedule form for an OpenCode schedule with no default_command set: the Authoring agent field offers opencode (issue #2900).",
         clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "team-start-form",
+        description: "New Agent filled in for a team, its name typed, before it is started: the step before `team-start-refused` (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "team-start-refused",
+        description: "A team the deck cannot start because a file is in the place of the project's .dot-agent-deck folder: nothing started, the reason, and the form back with the team and the typed name (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "schedule-run-now",
+        description: "Run now pressed in the TUI's Schedules manager, the daemon not yet done: the manager stays open and the status line says the schedule is starting (PRD #2828).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "schedule-run-now-ran",
+        description: "The same Run now once the schedule ran, as the status line says.",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "schedule-run-now-not-started",
+        description: "Run now on a schedule whose folder cannot be made: the status line says it was not started, and why (PRD #2828).",
+        clients: &[Client::Tui],
+    },
+    Scenario {
+        name: "restore-question",
+        description: "Interrupted work's Restore on an agent that can come back with its conversation: the question, before it is answered.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restore-program-missing",
+        description: "That question answered while the agent's program is missing: the deck says it could not start the program and keeps the conversation, and the agent stays listed (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restore-not-recorded",
+        description: "That question answered on a deck that cannot record the restored agent: it says so and that it stopped the agent again, and the agent stays listed (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "already-back-form",
+        description: "New Agent filled in with the command and folder of an agent the deck just brought back after a restart, before it is started.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "already-back-refused",
+        description: "That start refused: the agent is already back, and how long to wait to start another one with the same command in the same folder (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "help",
@@ -652,9 +547,24 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "launcher-missing",
+        description: "An agent started while the deck's launcher is gone, for example because an antivirus program took it away: its TUI card and its desktop dashboard row say it won't come back after a restart because of that, and what to do, beside an agent started before with no warning (PRD #2828).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "launcher-warning-pane",
         description: "The same agent, started by its full path, opened from its dashboard row in the desktop app: its pane's header says it won't come back after a restart because it was started outside the deck's launcher (PRD #1790). Desktop only: the TUI shows the card beside its open pane, in `launcher-warning`.",
         clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "restore-waiting",
+        description: "The daemon brought its agents back after a restart, and one asked whether to trust its folder: the notice in the TUI's footer row and the desktop's corner says it waits for an answer in its pane (issue #3029).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "restore-waiting-details",
+        description: "The same agent in Interrupted work: its item's details, saying it was started again and waits for an answer in its pane, instead of that it can be restored (issue #3029).",
+        clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "auto-restore-held",
@@ -678,7 +588,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "restart-forecast-launcher",
-        description: "An agent started by its full path in the restart forecast: the TUI's quit dialog under Stop and the desktop's Upgrade restart question say it will not come back because it was started outside the deck's launcher, beside an agent started by its name that comes back with its conversation (PRD #1790).",
+        description: "An agent started by its full path in the restart forecast: the TUI's quit dialog under Stop and the desktop's Upgrade restart question say it will not come back because it was not started through the deck's launcher, beside an agent started by its name that comes back with its conversation (PRD #1790).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -693,12 +603,17 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "stop-refusal-launcher",
-        description: "Stop refused because an agent started by its full path would not come back: the TUI's Stop and the desktop's Stop daemon show the `Stop refused` dialog with that agent's line, that it was started outside the deck's launcher, and `dot-agent-deck daemon stop --force` (PRD #1790).",
+        description: "Stop refused because an agent started by its full path would not come back: the TUI's Stop and the desktop's Stop daemon show the `Stop refused` dialog with that agent's line, that it was not started through the deck's launcher, and `dot-agent-deck daemon stop --force` (PRD #1790).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
         name: "stop-refusal",
         description: "Stop refused because an agent would start over or not come back: the same `Stop refused` dialog in the TUI's Stop and the desktop's Stop daemon, with the daemon's reason, each agent's line and `dot-agent-deck daemon stop --force` (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "stop-stuck-daemon",
+        description: "Stop pressed on a daemon that does not answer: the `Stop refused` dialog in the TUI and the desktop app says the deck could not check whether a stop is safe, and that `dot-agent-deck daemon stop --force` prints the command that ends the daemon (PRD #2828).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
@@ -739,6 +654,11 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "project-trust-full-text",
         description: "The `project-trust` review switched to every role's full text: `f` in the TUI, Full text in the desktop app (issue #2936).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "project-trust-expired",
+        description: "Review project commands for the orchestration `team`, unchanged, whose approval expired because no running team used it for 7 days (issue #3058).",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

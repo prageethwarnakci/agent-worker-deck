@@ -15,12 +15,12 @@
 # Layers, each assuming the one before:
 #   1. apt: docker (Docker's repo), auditd, build-essential, nodejs/npm (runtime for npm-distributed agents);
 #      with --use-vals google-cloud-cli (Google's repo), with --desktop xvfb and the driver tier's runtime packages
-#   2. system: sysctl tuning, 8 GB swap, linger, the mem-sampler timer, the dad-box-cleanup user timer
+#   2. system: sysctl tuning (memory, and inotify limits for KinD), 8 GB swap, linger, the mem-sampler timer, the dad-box-cleanup user timer
 #   3. nix + devbox, then `devbox global` from devbox-global.json
 #   4. PATH (and, with --use-vals, USE_VALS; with --relay, OTEL_EXPORTER_OTLP_ENDPOINT)
 #      for non-interactive shells and systemd --user,
 #      so the deck daemon finds every agent and every agent inherits the same environment
-#   5. agents (claude, opencode 2.x, codex, pi, devin, agy; a pinned opencode 1.x off PATH for tests), sem,
+#   5. agents (claude, opencode 2.x, codex, pi, agy; a pinned opencode 1.x off PATH for tests), sem,
 #      dot-agent-deck, `hooks install`, and the dad-agent-update script that moves codex, pi and
 #      opencode 2.x to their latest releases when it is run (after a release)
 #   6. with --relay: the relay container and the dot-agent-deck-collector user service
@@ -224,7 +224,7 @@ if [ "$USE_VALS_FLAG" = 1 ] && ! dpkg -s google-cloud-cli >/dev/null 2>&1; then
   APT_PACKAGES+=(google-cloud-cli)
 fi
 # --desktop: what the desktop app's driver tier needs at run time besides the
-# WebKitGTK build set devbox provides (docs/develop/desktop-gui.md): the set
+# WebKitGTK build set devbox provides (docs/develop/desktop-gui-driver-tier.md): the set
 # ci.yml's desktop-driver job installs, less the -dev packages. The
 # WebKitWebDriver package is webkitgtk-webdriver from Ubuntu 26.04 and
 # webkit2gtk-driver before it. The browser tier's runtime libraries and fonts
@@ -257,7 +257,9 @@ sudo systemctl enable --now docker auditd >/dev/null 2>&1
 step "system settings"
 if put_root_file /etc/sysctl.d/90-dad-box.conf "$(printf '%s\n' \
     '# dot-agent-deck dev box (PRD #1279): the dev box'"'"'s values.' \
-    'vm.swappiness = 10' 'vm.dirty_ratio = 10' 'vm.dirty_background_ratio = 5')"; then
+    'vm.swappiness = 10' 'vm.dirty_ratio = 10' 'vm.dirty_background_ratio = 5' \
+    '# KinD: more than one cluster at once runs out of inotify instances at the default 128.' \
+    'fs.inotify.max_user_instances = 512' 'fs.inotify.max_user_watches = 524288')"; then
   sudo sysctl --system >/dev/null
 fi
 if ! swapon --show=NAME --noheadings | grep -qx /swap.img; then
@@ -579,7 +581,7 @@ have pi    || npm_missing+=(@earendil-works/pi-coding-agent)
 [ ${#npm_missing[@]} -eq 0 ] || sudo npm install -g --no-fund --no-audit "${npm_missing[@]}"
 # An installed Codex older than the repo's minimum (require-codex-version.sh,
 # beside this script) is upgraded, not only a missing one: `codex-big` needs it
-# for its model. The upgrade replaces the root-global npm install; if the Codex
+# to start. The upgrade replaces the root-global npm install; if the Codex
 # on PATH is still too old afterwards, a user-local copy shadows it, and that is
 # reported rather than passed over.
 hash -r
@@ -598,12 +600,6 @@ fi
 # version installed is retired at the start of this layer, before any agent is
 # installed. docs/develop/box-agent-updates.md says what it does and leaves alone.
 install -m 0755 "$HERE/user/dad-agent-update.sh" "$HOME/.local/bin/dad-agent-update"
-# Devin's installer ends by running `devin setup`, an interactive login, which
-# fails without a terminal. The install itself is complete by then, so feed it
-# no input and judge by whether the binary landed.
-if ! have devin; then
-  bash -c "$(curl -fsSL https://cli.devin.ai/install.sh)" </dev/null || [ -x "$HOME/.local/bin/devin" ]
-fi
 # Google's Antigravity CLI, `agy` (PRD #211). Google's installer
 # (https://antigravity.google/cli/install.sh) ends by running `agy install`,
 # which appends an unmarked PATH line to ~/.bashrc and ~/.profile; layer 4
@@ -664,7 +660,7 @@ fi
 # `hooks install` defaults to Claude Code alone (so does `remote add`); install
 # for every agent the deck ingests hooks from. Pi needs no step: the deck
 # materializes its extension each time it spawns a Pi pane.
-for agent in claude-code opencode codex devin; do
+for agent in claude-code opencode codex; do
   "$DECK_BIN" hooks install --agent "$agent" | sed "s/^/  [$agent] /"
 done
 
@@ -839,7 +835,7 @@ if [ -n "$REPO_URL" ]; then
   [ -x "$REPO_DIR/scripts/install-reaper-timer.sh" ] && "$REPO_DIR/scripts/install-reaper-timer.sh"
   # --desktop: the desktop app's browser tier runs in Playwright's Chromium and
   # WebKit; `--with-deps` installs their runtime libraries and fonts with apt
-  # (docs/develop/desktop-gui.md, "The browser tier").
+  # (docs/develop/desktop-gui-browser-tier.md).
   if [ "$DESKTOP_FLAG" = 1 ] && [ -f "$REPO_DIR/desktop/package.json" ]; then
     step "Playwright browsers for $REPO_DIR/desktop"
     (cd "$REPO_DIR" && devbox run -- bash -c 'cd desktop && pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium webkit')
@@ -851,7 +847,7 @@ fi
 # -------- 8. what is left for the operator -----------------------------------
 
 step "versions"
-for c in agent-worker-deck claude opencode codex pi devin agy sem docker node devbox git gh; do
+for c in agent-worker-deck claude opencode codex pi agy sem docker node devbox git gh; do
   v=MISSING
   if have "$c"; then
     case "$c" in sem|devbox) v="$("$c" version 2>/dev/null | head -n1)" ;; *) v="$("$c" --version 2>/dev/null | head -n1)" ;; esac
@@ -867,7 +863,6 @@ check claude   '[ -s ~/.claude/.credentials.json ] || [ -n "${ANTHROPIC_API_KEY:
 check codex    '[ -s ~/.codex/auth.json ]'                    'codex login'
 check opencode '[ -s ~/.local/share/opencode/auth.json ]'     'opencode auth login'
 check pi       '[ -s ~/.pi/agent/auth.json ]'                 'pi   (then /login)'
-check devin    '[ -s ~/.local/share/devin/credentials.toml ]' 'devin   (follow its login prompt)'
 # agy counts as logged in when its Google-account sign-in file is present and
 # non-empty, or when its API-key setup (the one to use inside the deck) is in
 # place. agy keeps the sign-in in the OS keyring when there is one and falls

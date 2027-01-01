@@ -207,19 +207,6 @@ success-output = "immediate"
 filter = 'test(=probe_046_attached_dashboard_shows_clears_and_retires_held_typing)'
 success-output = "immediate"
 
-# `orchestration/delegate/012` compares a 650 ms stand-in readiness window
-# against a 1000 ms buffer, with a strict 500–900 ms measurement precondition.
-# A contended fast run observed 2.895 s with 88% I/O starvation; the same
-# test passed alone in 3.360 s. Reserve this run's pool
-# for the measurement and run it before the nested-compile tests (priority 25),
-# rather than widening its timing band or retrying a failed assertion. Keep it
-# below the live dispatch reservation (priority 50). Other processes can still
-# starve the host, so the original assertions remain the evidence.
-[[profile.default.overrides]]
-filter = 'test(delegate_012_slow_agent_toggle_proves_delivery_and_submission)'
-threads-required = "num-test-threads"
-priority = 40
-
 # PRD #140 M5.1: `orchestration/route/001` boots SIX interactive Haiku panes
 # across two orchestration tabs and drives two concurrent
 # delegate -> work -> work-done chains through them, so its honest wall clock
@@ -436,18 +423,6 @@ slow-timeout = { period = "60s", terminate-after = 7 }
 filter = 'binary(e2e_inbox_opencode_live)'
 slow-timeout = { period = "60s", terminate-after = 6 }
 
-# PRD #2374: `agent-report/live/001` bounds each phase on its own: the deck's
-# boot and typing-mode screens (90s), Haiku's SessionStart (90s), its pane
-# settling (60s), the publish prompt's submission (up to 120s under load), three
-# agent turns (the published card, the suggested file, the sentinel; 120s
-# each), the delivery and done card (90s) and the TUI showing the sentinel
-# (30s): 840s at worst. It pins its deck's lifetime to 900s (linkage-check rule
-# 11's ceiling), so the test is killed only past that, at 16 x 60s = 960s; the
-# default 3 x 60s killed it mid-run.
-[[profile.default.overrides]]
-filter = 'binary(e2e_agent_cards_live)'
-slow-timeout = { period = "60s", terminate-after = 16 }
-
 # PRD #1666 part 3: `tests/e2e_inbox_load.rs` gives each real agent an absolute
 # window (240s native, 300s Codex) under CPU pressure and asks for a timeout
 # above 360s. `load_002` (OpenCode) was killed at the default 3 x 60s with its
@@ -534,13 +509,17 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 filter = 'test(fleet_view_live_008_real_dispatcher_designs_html_and_acknowledges_a_page_press)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
-# live/009's section update and reply: the shared setup's 420s (form 150s,
-# ready 90s, settle 30s, directive 120s, settle 30s), the composed page 120s,
-# settle 30s, press delivery 45s, section update 90s, its transcript 10s,
-# message delivery 45s and reply 90s: 850s of waits in the worst case (the
-# constants in tests/e2e_fleet_view_live.rs).
+# live/009 keeps its section update and exact press; the retired reply turn is gone.
+# Its existing 900s ceiling remains the pane's lifetime backstop.
 [[profile.default.overrides]]
-filter = 'test(fleet_view_live_009_real_dispatcher_answers_a_press_by_section_and_a_message_by_reply)'
+filter = 'test(fleet_view_live_009_real_dispatcher_answers_a_press_by_section)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+# An ordinary interactive Haiku composes Brief, runs its exact button command,
+# and shows live status in the attached TUI. Keep its bounded turns inside the
+# same 900s pane lifetime as the dispatcher cases, without widening the tier.
+[[profile.default.overrides]]
+filter = 'test(fleet_view_live_011_)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
 # live/010's progress while a press is worked on: the shared setup's 420s, the
@@ -559,18 +538,17 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 filter = 'test(interrupted_028_a_real_agents_unit_is_listed_and_reclaimed_after_a_restart)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
-# PRD #2557: `fleet-view/live/002`-`005` drive real Codex, OpenCode, Pi and
-# Devin dispatchers through the compose-and-press steps of `fleet-view/live/001`.
+# PRD #2557: `fleet-view/live/002`-`004` drive real Codex, OpenCode and Pi
+# dispatchers through the compose-and-press steps of `fleet-view/live/001`.
 # The default 3 x 60s window would kill a slow run before its assertion prints
 # the dispatcher's screen; 900s matches the file's pinned pane/daemon lifetime,
 # which is not raised past the orphan-reaper floor, so the test's waits are cut
 # to fit under it: the dashboard 45s, the agent's own setup at most 120s
-# (Codex's hook-trust probe, or Devin's four nudges), ready 45s, the seed and
+# (Codex's hook-trust probe), ready 45s, the seed and
 # the decision 60s each, three settles 25s each, the compose request 30s, the
 # composed view 240s, the pressed control's delivery 60s and its effect on disk
 # 105s: 840s, leaving 60s for spawns and setup (the constants in
-# tests/e2e_fleet_view_agents_live.rs). The slowest valid run, Devin's, took
-# 363s. Keyed by the BINARY name, so keep it in lockstep with a rename of the
+# tests/e2e_fleet_view_agents_live.rs). Keyed by the BINARY name, so keep it in lockstep with a rename of the
 # file.
 [[profile.default.overrides]]
 filter = 'binary(e2e_fleet_view_agents_live)'
@@ -1117,3 +1095,21 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 [[profile.default.overrides]]
 filter = 'test(/second_account$/)'
 success-output = "final"
+
+# PRD #2828: it prints whether this Windows hands Codex a paste as one, which
+# decides whether Codex gets the deck's notices there.
+[[profile.default.overrides]]
+filter = 'test(windows_doorbell_017_the_deck_goes_by_what_this_windows_says_of_pastes)'
+success-output = "final"
+
+# Issue #3076: `build-macos` runs this tier with `--test-threads 6` on a
+# three-core runner, because most of its tests wait on timers and PTYs: at three
+# threads the run used about a third of the machine's CPU. The tests in these
+# binaries replay recordings and compute for their whole run, so each counts as
+# two slots there and keeps about a core to itself; at one slot each, the
+# longest took 66-70 s against 33-39 s, on the way to the 180 s kill on a slow
+# runner. macOS only: elsewhere the tier runs one test per core already.
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'binary(doorbell_evidence_state) | binary(doorbell_screen_profiles) | binary(codex_head_echo_evidence)'
+threads-required = 2

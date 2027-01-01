@@ -311,16 +311,12 @@ fn handle_antigravity_hook() -> ExitCode {
         && let Some(mut event) = antigravity_hook_event(&input)
     {
         let mut announce = None;
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut answered = false;
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut turn_goes_on = false;
         if !crate::inbox_oneshot::stands_in_for_pre_inbox_hooks() {
             match antigravity_inbox_hooks(&input, &mut event, &mut announce) {
                 AntigravityInbox::Nothing => {}
-                #[cfg(unix)]
                 AntigravityInbox::Print(output) => answered = output.print_handed(),
-                #[cfg(unix)]
                 AntigravityInbox::TurnEnd(injection) => {
                     let ran = injection.print();
                     answered = ran.handed_any();
@@ -372,11 +368,9 @@ fn print_antigravity_answer(input: &str) {
 enum AntigravityInbox {
     Nothing,
     /// Print this doorbell answer, then report the event as usual.
-    #[cfg(unix)]
     Print(Box<HookOutput>),
     /// Hand this over as the `Stop`'s continue; one written and flushed whole
     /// goes on with the turn and reports nothing.
-    #[cfg(unix)]
     TurnEnd(crate::inbox_prompt::OneShotInjection),
 }
 
@@ -404,8 +398,7 @@ enum AntigravityInbox {
 /// [`crate::event::InboxComponent::AntigravityHooks`], headed by
 /// [`crate::inbox_hub::AGENT_FRAMING`], their whole JSON within its byte
 /// budget. A daemon older than that component refuses them, and the hook
-/// then prints its plain answer: nothing is handed over there. Unix only, as
-/// Claude Code's and Codex's are.
+/// then prints its plain answer: nothing is handed over there.
 fn antigravity_inbox_hooks(
     input: &str,
     event: &mut AgentEvent,
@@ -414,8 +407,6 @@ fn antigravity_inbox_hooks(
     let Ok(payload) = serde_json::from_str::<Value>(input) else {
         return AntigravityInbox::Nothing;
     };
-    #[cfg(not(unix))]
-    let _ = event;
     match payload.get("hookEventName").and_then(Value::as_str) {
         Some("SessionStart") => {
             *announce = inbox_announce(
@@ -424,7 +415,6 @@ fn antigravity_inbox_hooks(
             );
             AntigravityInbox::Nothing
         }
-        #[cfg(unix)]
         Some("PreInvocation") => {
             let first_call = payload
                 .get("invocationNum")
@@ -450,7 +440,6 @@ fn antigravity_inbox_hooks(
                     AntigravityInbox::Print(Box::new(output))
                 })
         }
-        #[cfg(unix)]
         Some("Stop") if antigravity_stop_may_continue(&payload) => {
             crate::inbox_prompt::one_shot_injection(
                 crate::inbox_prompt::HookHandOver {
@@ -458,6 +447,7 @@ fn antigravity_inbox_hooks(
                     consumer: crate::event::InboxFetchConsumer::TurnEndHook,
                     rung: None,
                     ring: None,
+                    prompt_key: None,
                     envelope: &crate::inbox_prompt::Envelope::Continue,
                     framing: crate::inbox_hub::AGENT_FRAMING,
                 },
@@ -534,17 +524,6 @@ pub(crate) fn hook_payload_event(agent: &str, input: &str) -> Option<AgentEvent>
             let hook_input: ClaudeCodeHookInput = serde_json::from_str(input).ok()?;
             build_event_typed_with_version(hook_input, AgentType::Codex, &|| {
                 question_agent_version(&AgentType::Codex)
-            })
-        }
-        // Devin CLI ships a Claude-Code-compatible hooks engine too, so its
-        // command hooks POST the SAME stdin JSON shape ([`ClaudeCodeHookInput`])
-        // and reuse the whole ingestion path, only stamping
-        // [`AgentType::Devin`]. Its `exec` tool carries a plain-string
-        // `command`, which the `extract_tool_detail` `"exec"` arm sharpens.
-        "devin" => {
-            let hook_input: ClaudeCodeHookInput = serde_json::from_str(input).ok()?;
-            build_event_typed_with_version(hook_input, AgentType::Devin, &|| {
-                question_agent_version(&AgentType::Devin)
             })
         }
         // PRD #211: Antigravity's payloads are camelCase and name their own
@@ -787,7 +766,6 @@ fn handle_hook_inner(agent: &str, run: &mut HookRun) -> ExitCode {
             CodexInbox::Print(output) => {
                 run.class = HookClass::Context;
                 output.print();
-                #[cfg(unix)]
                 crate::inbox_oneshot::hold_after_print();
             }
             // PRD #1666 part 3 (H4): a hand-over whose output was written and
@@ -800,7 +778,6 @@ fn handle_hook_inner(agent: &str, run: &mut HookRun) -> ExitCode {
             // on with (inbox/receipt/033): then the card reads idle while
             // Codex works, and a block it did take may come again, marked as
             // a possible repeat.
-            #[cfg(unix)]
             CodexInbox::TurnEnd(injection, witness) => {
                 run.class = HookClass::Context;
                 let ran = match witness {
@@ -826,7 +803,7 @@ fn handle_hook_inner(agent: &str, run: &mut HookRun) -> ExitCode {
     // prints nothing: the question is answered in Claude Code itself. Every
     // permission question but a plan approval is held, whatever its channel
     // (issue #2901).
-    if !matches!(agent, "opencode" | "codex" | "devin") && is_held_claude_question(&event) {
+    if !matches!(agent, "opencode" | "codex") && is_held_claude_question(&event) {
         run.class = HookClass::Gated;
         disarm(&mut watchdog);
         exit_when_orphaned();
@@ -926,7 +903,9 @@ fn send_lines_and_drain(lines: &str) -> Option<()> {
 /// - `UserPromptSubmit` recognises the deck's own prompts
 ///   ([`crate::inbox_prompt`]): a doorbell line is answered by fetching the
 ///   waiting content and handing it to the model, and the event is marked so
-///   the daemon acknowledges what the prompt carried and labels the card.
+///   the daemon acknowledges what the prompt carried and labels the card. Any
+///   other prompt takes the waiting messages along where no waiter will
+///   ([`waiterless_prompt_submit`]), and stays the user's own.
 fn claude_inbox_hooks(
     input: &str,
     event: &mut AgentEvent,
@@ -955,11 +934,9 @@ fn claude_inbox_hooks(
             // Issue #2347: and when it drops the prompt it runs no turn and
             // fires no `Stop`, so the witness settles the turn this event
             // starts, whatever the prompt carries.
-            #[cfg(unix)]
             let turn = mark.as_ref().and_then(|_| {
                 crate::inbox_witness::PromptTurn::new(prompt, &event.session_id, event.cwd.clone())
             });
-            #[cfg(unix)]
             if let Some(turn) = &turn {
                 event.metadata.insert(
                     crate::event::PROMPT_TURN_METADATA_KEY.to_string(),
@@ -979,19 +956,77 @@ fn claude_inbox_hooks(
                 event,
                 mark.clone(),
             );
-            #[cfg(unix)]
-            return with_turn_witness(output, mark, turn);
-            #[cfg(not(unix))]
-            output
+            let output = output.or_else(|| waiterless_prompt_submit(prompt, event, mark.clone()));
+            with_turn_witness(output, mark, turn)
         }
         _ => None,
     }
 }
 
+/// Issue #2971: a prompt the user typed into a Claude Code whose settings
+/// carry no waiter of the deck's for the end of a turn
+/// ([`crate::hooks_manage::claude_turn_end_waiter_installed`]) takes the messages
+/// waiting for it along. With the waiter installed, the one armed when the
+/// prompt's turn ends takes them and this asks the deck nothing; without it
+/// nothing else hands them over once the pane was typed into and the deck
+/// can't check its input box (macOS, an unrecognised launcher), although the
+/// card says to send a prompt.
+///
+/// A turn Claude Code's harness opened itself, such as a finished background
+/// command's, asks for nothing: nobody sent it, and a message the person's
+/// interrupt holds back must not follow it. One the agent scheduled looks like
+/// a typed prompt here, so the deck, which knows what is scheduled, is told
+/// its key and refuses it.
+///
+/// The prompt stays the user's: the event is not marked as the deck's
+/// ([`crate::inbox_prompt::mark_event`]).
+fn waiterless_prompt_submit(
+    prompt: &str,
+    event: &AgentEvent,
+    mark: Option<crate::inbox_witness::TranscriptMark>,
+) -> Option<HookOutput> {
+    // Read first: outside a deck pane nothing here touches a file.
+    if !crate::inbox_prompt::in_deck_pane()
+        || !crate::inbox_prompt::scan(prompt).is_empty()
+        || !event.is_person_prompt()
+        || crate::hooks_manage::claude_turn_end_waiter_installed()
+    {
+        return None;
+    }
+    let receipts_by = std::time::Instant::now() + crate::inbox_prompt::prompt_receipts_wait();
+    let injection = crate::inbox_prompt::one_shot_injection(
+        crate::inbox_prompt::HookHandOver {
+            component: crate::event::InboxComponent::ClaudeHooks,
+            consumer: crate::event::InboxFetchConsumer::DoorbellHook,
+            rung: None,
+            ring: None,
+            prompt_key: event
+                .metadata
+                .get(crate::event::PROMPT_KEY_METADATA_KEY)
+                .map(String::as_str),
+            envelope: &crate::inbox_prompt::Envelope::Context {
+                hook_event_name: "UserPromptSubmit".to_string(),
+            },
+            framing: crate::inbox_hub::TYPED_PROMPT_FRAMING,
+        },
+        receipts_by,
+    )?;
+    Some(HookOutput {
+        stdout: String::new(),
+        one_shot: Some(injection),
+        witness: mark.map(|mark| crate::inbox_prompt::Witness {
+            mark,
+            sender: crate::event::InboxOneShotSender::ClaudeHooks,
+            native: Vec::new(),
+            receipts_by,
+            turn: None,
+        }),
+    })
+}
+
 /// Issue #2347: `output` with its witness settling `turn` too, or, for a
 /// prompt the inbox had nothing to witness for, a witness for the turn
 /// alone.
-#[cfg(unix)]
 fn with_turn_witness(
     output: Option<HookOutput>,
     mark: Option<crate::inbox_witness::TranscriptMark>,
@@ -1026,11 +1061,9 @@ pub struct HookOutput {
     stdout: String,
     /// Part 2 §1.2: a doorbell's hand-over on receipts, which prints and
     /// reports its own attempts instead.
-    #[cfg(unix)]
     one_shot: Option<crate::inbox_prompt::OneShotInjection>,
     /// Issue #2341: the transcript witness that commits what Claude took,
     /// instead of the hand-over committing what it wrote.
-    #[cfg(unix)]
     witness: Option<crate::inbox_prompt::Witness>,
 }
 
@@ -1038,9 +1071,7 @@ impl HookOutput {
     fn text(stdout: String) -> Self {
         Self {
             stdout,
-            #[cfg(unix)]
             one_shot: None,
-            #[cfg(unix)]
             witness: None,
         }
     }
@@ -1048,7 +1079,6 @@ impl HookOutput {
     /// Write the output, as [`Self::print`] does, and say whether any of it
     /// was written: a one-shot hand-over whose blocks its fence refused whole
     /// writes nothing at all.
-    #[cfg(unix)]
     fn print_handed(self) -> bool {
         if let Some(one_shot) = self.one_shot {
             return one_shot.print().handed_any();
@@ -1062,7 +1092,6 @@ impl HookOutput {
     /// Write the output. A one-shot hand-over commits what it wrote in full,
     /// on each attempt's own cap, or leaves that to its transcript witness.
     fn print(self) {
-        #[cfg(unix)]
         match (self.one_shot, self.witness) {
             (Some(one_shot), Some(witness)) => {
                 one_shot.print_witnessed(witness);
@@ -1127,7 +1156,6 @@ enum CodexInbox {
     /// written and flushed whole goes on with the turn and reports nothing.
     /// With a witness, what it wrote is committed once Codex's rollout shows
     /// Codex went on with it (issue #2346).
-    #[cfg(unix)]
     TurnEnd(
         crate::inbox_prompt::OneShotInjection,
         Option<crate::inbox_prompt::Witness>,
@@ -1155,8 +1183,7 @@ enum CodexInbox {
 /// [`crate::inbox_hub::AGENT_FRAMING`], and its whole JSON — envelope, framing
 /// and escaped blocks — stays within
 /// [`crate::event::InboxComponent::CodexHooks`]'s byte budget; what does not
-/// fit stays queued for the next `Stop` or doorbell. The one-shots are Unix
-/// only: elsewhere Codex's hooks hand nothing over, as Claude Code's do not.
+/// fit stays queued for the next `Stop` or doorbell.
 fn codex_inbox_hooks(
     input: &str,
     event: &mut AgentEvent,
@@ -1193,7 +1220,6 @@ fn codex_inbox_hooks(
                 )
             })
             .map_or(CodexInbox::Nothing, CodexInbox::Print),
-        #[cfg(unix)]
         Some("Stop") => {
             let receipts_by =
                 std::time::Instant::now() + crate::inbox_prompt::prompt_receipts_wait();
@@ -1215,6 +1241,7 @@ fn codex_inbox_hooks(
                     consumer: crate::event::InboxFetchConsumer::TurnEndHook,
                     rung: None,
                     ring: None,
+                    prompt_key: None,
                     envelope: &crate::inbox_prompt::Envelope::Block,
                     framing,
                 },
@@ -1234,7 +1261,8 @@ fn codex_inbox_hooks(
 /// `component`'s budget, the `framing` that heads an injection and the
 /// `envelope` its hook prints it in (`hookSpecificOutput.additionalContext`
 /// for Claude Code and Codex, an injected system message for Antigravity). An ordinary prompt costs
-/// a local scan and no daemon call. A doorbell line fetches only while the
+/// a local scan and no daemon call here (Claude Code's hook then asks for
+/// itself where it has no waiter, [`waiterless_prompt_submit`]). A doorbell line fetches only while the
 /// message it names is queued.
 ///
 /// Both are on receipts (part 2 §1.2, §1.3; Codex's since part 3's H4): the
@@ -1260,7 +1288,6 @@ pub fn deck_prompt_submit(
     // Issue #2341: with a transcript to witness it, what the prompt carries
     // is committed once the agent has taken the prompt, not now (Codex's
     // too since issue #2346).
-    #[cfg(unix)]
     let witness = transcript.map(|mark| crate::inbox_prompt::Witness {
         mark,
         sender: crate::inbox_prompt::sender_of(component),
@@ -1268,13 +1295,6 @@ pub fn deck_prompt_submit(
         receipts_by,
         turn: None,
     });
-    // No witness runs off Unix: the one-shots that would hand a block over
-    // are Unix only.
-    #[cfg(not(unix))]
-    let witness: Option<()> = {
-        let _ = transcript;
-        None
-    };
     if witness.is_none() {
         crate::inbox_prompt::commit_delivered(
             prompt,
@@ -1282,44 +1302,34 @@ pub fn deck_prompt_submit(
             receipts_by,
         );
     }
-    #[cfg(unix)]
-    {
-        let ring = crate::inbox_prompt::ring_of(prompt);
-        let injection = ids.rung.first().and_then(|rung| {
-            crate::inbox_prompt::one_shot_injection(
-                crate::inbox_prompt::HookHandOver {
-                    component,
-                    consumer: crate::event::InboxFetchConsumer::DoorbellHook,
-                    rung: Some(rung),
-                    ring: ring.as_ref(),
-                    envelope,
-                    framing,
-                },
-                receipts_by,
-            )
-        });
-        let fetched = injection
-            .as_ref()
-            .map(crate::inbox_prompt::OneShotInjection::ids)
-            .unwrap_or_default();
-        crate::inbox_prompt::mark_event(event, &ids, &fetched);
-        match (injection, witness) {
-            (None, Some(witness)) if witness.native.is_empty() => None,
-            (None, None) => None,
-            (one_shot, witness) => Some(HookOutput {
-                stdout: String::new(),
-                one_shot,
-                witness,
-            }),
-        }
-    }
-    // The one-shot receivers are Unix only: no body is injected here, so a
-    // doorbell does not deliver to Claude Code or Codex on Windows yet.
-    #[cfg(not(unix))]
-    {
-        let _ = (component, framing, envelope, witness);
-        crate::inbox_prompt::mark_event(event, &ids, &[]);
-        None
+    let ring = crate::inbox_prompt::ring_of(prompt);
+    let injection = ids.rung.first().and_then(|rung| {
+        crate::inbox_prompt::one_shot_injection(
+            crate::inbox_prompt::HookHandOver {
+                component,
+                consumer: crate::event::InboxFetchConsumer::DoorbellHook,
+                rung: Some(rung),
+                ring: ring.as_ref(),
+                prompt_key: None,
+                envelope,
+                framing,
+            },
+            receipts_by,
+        )
+    });
+    let fetched = injection
+        .as_ref()
+        .map(crate::inbox_prompt::OneShotInjection::ids)
+        .unwrap_or_default();
+    crate::inbox_prompt::mark_event(event, &ids, &fetched);
+    match (injection, witness) {
+        (None, Some(witness)) if witness.native.is_empty() => None,
+        (None, None) => None,
+        (one_shot, witness) => Some(HookOutput {
+            stdout: String::new(),
+            one_shot,
+            witness,
+        }),
     }
 }
 
@@ -1354,10 +1364,7 @@ fn inbox_announce(
         component,
         component_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         wake,
-        #[cfg(unix)]
-        pid: Some(std::os::unix::process::parent_id()),
-        #[cfg(not(unix))]
-        pid: None,
+        pid: crate::platform::proc::parent_process_id(),
     });
     serde_json::to_string(&request).ok()
 }
@@ -1393,7 +1400,7 @@ enum UnheldSend {
 }
 
 /// PRD #1631 (audit A9): send `event` — a question the deck answers by keys
-/// (Codex, Devin, Claude Code's plan approval) or an agent's own "answered"
+/// (Codex, Claude Code's plan approval) or an agent's own "answered"
 /// report (OpenCode's `permission.replied` / `question.replied` /
 /// `question.rejected`) — as an unheld `question` message carrying this pane's
 /// hook token, and wait up to `wait` for the daemon's one reply line.
@@ -1465,9 +1472,10 @@ pub const AWAIT_ANSWER_DEADLINE: Option<std::time::Duration> = if cfg!(unix) {
 pub const ORPHAN_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Issue #2075: end this process once the process that started it is gone, so
-/// a producer holding a question for an agent that died lets go of it. Unix
-/// only: elsewhere the hold ends when the daemon clears the agent's question.
+/// a producer holding a question for an agent that died lets go of it.
 fn exit_when_orphaned() {
+    #[cfg(windows)]
+    crate::platform::proc::exit_with_ancestors(1);
     #[cfg(unix)]
     {
         let parent = std::os::unix::process::parent_id();
@@ -2656,7 +2664,6 @@ fn pi_question_event(raw: &str) -> Option<AgentEvent> {
 /// answer to `inbox_receipts` says it guards the report
 /// ([`crate::event::InboxWaitReply::prompt_not_taken`]): an older one would
 /// apply it as a plain `Idle`, even over a turn the prompt did not start.
-#[cfg(unix)]
 pub(crate) fn report_prompt_not_taken(turn: &crate::inbox_witness::PromptTurn) {
     let Some(token) = crate::hook_provenance::token_from_env() else {
         return;
@@ -2702,7 +2709,6 @@ pub(crate) fn report_prompt_not_taken(turn: &crate::inbox_witness::PromptTurn) {
 
 /// Issue #2347: how long the witness waits on the deck to answer whether it
 /// guards the report, and then to take it.
-#[cfg(unix)]
 const PROMPT_NOT_TAKEN_SEND_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A bare event from this pane, as every producer here stamps one.
@@ -2797,10 +2803,6 @@ fn map_event_type(hook_event_name: &str) -> Option<EventType> {
         "StopFailure" => Some(EventType::Error),
         "PreCompact" => Some(EventType::Compacting),
         "PostCompact" => Some(EventType::Thinking),
-        // Devin's spelling of the post-compaction event. Devin fires ONLY the
-        // post event (it has no `PreCompact`), so this is the sole compaction
-        // signal a Devin session produces.
-        "PostCompaction" => Some(EventType::Thinking),
         "SubagentStart" => Some(EventType::SubagentStart),
         "SubagentStop" => Some(EventType::SubagentStop),
         // PRD #1631: Codex fires `Interrupt` when a turn is interrupted — after
@@ -2893,16 +2895,10 @@ fn extract_tool_detail(tool_name: Option<&str>, tool_input: Option<&Value>) -> O
             codex_patch_path(patch)
                 .unwrap_or_else(|| truncate(patch.lines().next().unwrap_or(patch), 120))
         }
-        // Devin's shell tool is named `exec` and — like Claude's `Bash` — carries
-        // a plain-string `command`. Unlike the arms above this one FALLS THROUGH
-        // to the generic first-string extraction when `command` is absent: only
-        // the tool NAME is documented, so a shape we guessed wrong must still
-        // yield a useful detail rather than none. Devin's other tools (`read`,
-        // `edit`, `grep`, …) are left to the generic branch for the same reason.
         // PRD #211: Antigravity's tools, as measured on `agy` 1.5.9
         // (`run_command {CommandLine}`, `write_file` / `read_file {Path}`) and
         // as its docs name the others. An unexpected shape falls through to
-        // the first string, as `exec` does.
+        // the first string.
         "run_command"
         | "write_file"
         | "read_file"
@@ -2923,10 +2919,6 @@ fn extract_tool_detail(tool_name: Option<&str>, tool_input: Option<&Value>) -> O
                 None => truncate(input.values().find_map(|v| v.as_str())?, 80),
             }
         }
-        "exec" => match input.get("command").and_then(|v| v.as_str()) {
-            Some(cmd) => truncate(cmd.lines().next().unwrap_or(cmd), 120),
-            None => truncate(input.values().find_map(|v| v.as_str())?, 80),
-        },
         _ => {
             // First string-valued key
             let val = input.values().find_map(|v| v.as_str())?;
@@ -3088,7 +3080,7 @@ fn build_event_typed_with_version(
     // "this hook fired inside a subagent" — Claude Code (its hook-input schema
     // says so, and that it is absent on the main thread) and Codex
     // (`thread_spawn_subagent_hook_context` sets it for a thread-spawned
-    // subagent and nothing else). Devin's hook input carries no such field.
+    // subagent and nothing else).
     //
     // Issue #1678: an EMPTY id is still a subagent's — the key's presence is
     // the attribution, and the main thread sends no key at all. Dropping it
@@ -3232,7 +3224,7 @@ fn build_event_typed_with_version(
     // value is ever forwarded — every other `source` value stays dropped.
     //
     // Also gated on `agent_type == AgentType::ClaudeCode`, since this
-    // builder is shared by the Codex/Devin/default hook arms (all decode
+    // builder is shared by the Codex/default hook arms (all decode
     // the same `ClaudeCodeHookInput`) and this feature is Claude-Code only.
     // Defense-in-depth: the consumer-side check in
     // `orchestrator_remit_pane_latest_clear_session_start` (`src/ui.rs`) is
@@ -3450,7 +3442,6 @@ fn build_event_typed_with_version(
 /// - Codex `PermissionRequest` → [`crate::question::codex_permission_request`];
 ///   Codex `PreToolUse` of `request_user_input` →
 ///   [`crate::question::codex_request_user_input`].
-/// - Devin `PermissionRequest` → [`crate::question::devin_permission_request`].
 ///
 /// Probe the version when building a question, not for ordinary status events.
 #[allow(clippy::too_many_arguments)]
@@ -3495,13 +3486,6 @@ fn hook_question(
         (AgentType::Codex, "PreToolUse") if tool_name == Some("request_user_input") => {
             crate::question::codex_request_user_input(tool_use_id, tool_input, now, version_probe())
         }
-        (AgentType::Devin, "PermissionRequest") => Some(crate::question::devin_permission_request(
-            id(),
-            tool_name?,
-            tool_detail,
-            now,
-            version_probe(),
-        )),
         _ => None,
     }
 }
@@ -3800,7 +3784,8 @@ pub(crate) fn build_opencode_event_with_question(
     }
 
     // OpenCode publishes the user interrupting a turn as a `session.error`
-    // named `MessageAbortedError` — its own TUI skips exactly that name rather
+    // named `MessageAbortedError` (the plugin sends one too where OpenCode puts
+    // it only on the assistant message) — its own TUI skips exactly that name rather
     // than showing an error — so it is the turn ending, not a failure. That
     // matters since an Error card stays Error through the `session.idle` that
     // follows it (`AppState::apply_event`).
@@ -4677,7 +4662,7 @@ pub fn send_fleet_view(request: &crate::event::FleetViewSendRequest) -> Gated {
     if request.kind.is_view() {
         return send_gated(&question, &mutation, confirms_fleet_view);
     }
-    // PRD #2737: a section update, a reply or a read only on a connection
+    // PRD #2737: a section update or a read only on a connection
     // whose answer also named the updates, so an older daemon is never sent
     // one it would read as a whole view.
     send_gated_at_within(
@@ -4706,7 +4691,7 @@ pub fn confirms_fleet_view_updates(line: &str) -> Result<(), Option<(String, Str
     Err(reply.code.zip(reply.message))
 }
 
-/// PRD #2737: the longest answer to `fleet get` the CLI reads: a whole view
+/// PRD #2737: the longest answer to `brief get` the CLI reads: a whole view
 /// ([`crate::fleet_view::MAX_VIEW_BYTES`]) escaped as JSON inside the answer,
 /// with room to spare.
 pub const FLEET_VIEW_GET_MAX_LINE: usize = 4 * 1024 * 1024;
@@ -5895,11 +5880,6 @@ mod tests {
                 "apply_patch",
                 serde_json::json!({"command": "*** Add File: notes.txt\n+hello"}),
                 "notes.txt".to_string(),
-            ),
-            (
-                "exec",
-                serde_json::json!({"command": "make\nmake test"}),
-                "make".to_string(),
             ),
         ];
         for (tool, input, expected) in cases {
@@ -8403,11 +8383,6 @@ mod tests {
             );
         }
 
-        // Devin's hook input has no such field; a future one of unknown meaning
-        // must not start suppressing its card's status.
-        let devin = build_event_typed(payload("a7c1".into()), AgentType::Devin).unwrap();
-        assert!(!devin.is_from_subagent());
-
         // Issue #1678: an empty id is a subagent's still — the key's presence
         // is the attribution — and the tracker, not the hook, refuses to key on
         // it.
@@ -8932,26 +8907,6 @@ mod question_tests {
                 "Codex {version:?}"
             );
         }
-    }
-
-    /// Scenario: Devin's docs-derived permission table lists its eight options on the keys channel.
-    /// A newer minor turns the channel unsupported.
-    #[spec("question/detect/009")]
-    #[test]
-    fn question_detect_009_devin_permission_is_docs_derived() {
-        let payload = serde_json::json!({
-            "session_id": "devin-1",
-            "hook_event_name": "PermissionRequest",
-            "tool_name": "exec",
-            "tool_input": {"command": "rm -rf build"},
-        });
-        let q = question_for(AgentType::Devin, &payload);
-        assert_eq!(q.channel, AnswerChannel::Keys);
-        assert_eq!(q.questions[0].options.len(), 8);
-        assert_eq!(labels(&q, 0)[0], "Allow once");
-        assert_eq!(labels(&q, 0)[7], "Deny");
-        let newer = question_for_version(AgentType::Devin, &payload, Some((3000, 12, 0)));
-        assert_eq!(newer.channel, AnswerChannel::Unsupported);
     }
 
     /// Scenario: A Pi extension's `select`, `confirm` and `input` dialogs, as

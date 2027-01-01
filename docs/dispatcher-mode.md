@@ -82,9 +82,9 @@ dot-agent-deck dispatch login-bug-team --dir . --orchestration 'prd' --task-file
 
 The orchestrator works from the same branch and files. The deck keeps `handoff-*.md` files when a team starts, but clears other Markdown files in `.dot-agent-deck/` that have not changed in a while, so name briefs `handoff-…`. The team appears as an **ORCHESTRATION** group in the desktop app and as a tab in the TUI.
 
-## Get an overview in Fleet
+## Get an overview in Brief
 
-In the desktop app, the experimental [Fleet view](fleet-view.md) shows the dispatcher's own page about its units and what needs you. The dispatcher does not keep that page up to date while you are not looking: opening Fleet asks it for a fresh version, and the last one stays on screen with its age until that arrives ([What it costs](fleet-view.md#what-it-costs)). The TUI has no Fleet view: open the dispatcher's pane and ask it for a summary.
+In the desktop app, open the dispatcher and choose **Brief** beside **Terminal**: the dispatcher's own page about its units and what needs you, with buttons to answer it ([Brief](brief.md)). Each unit has its own Brief too. The dispatcher does not keep the page up to date while you are not looking: choosing **Brief** asks it for a fresh one, and the last one stays on screen with its age until that arrives ([What it costs](brief.md#what-it-costs)). The TUI has no Brief: open the dispatcher's pane and ask it for a summary.
 
 ## `dispatch` reference
 
@@ -100,7 +100,7 @@ dot-agent-deck dispatch --list-targets [--dir <PATH>]
 | `--task <TEXT>` | The unit's task. |
 | `--task-file <PATH>` | Read the task from a file (at most 1 MiB), or stdin with `-`. Use it for quotes, backticks, `$` or newlines. |
 | `--single` | One agent with the dispatcher's command and agent. A dispatcher started with no command, with only a shell (`bash`, `devbox shell`, `nix develop`), or with a relative script from a subdirectory gets `default_command`, or `claude`. |
-| `--agent <AGENT>` | One agent of this kind: `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` (Antigravity). Alone it runs that agent's own command; with `--command` it says which agent the command starts. Implies `--single`. |
+| `--agent <AGENT>` | One agent of this kind: `claude`, `opencode`, `pi`, `codex` or `agy` (Antigravity). Alone it runs that agent's own command; with `--command` it says which agent the command starts. Implies `--single`. |
 | `--command <CMD>` | One agent with this command, run from the root of the unit's copy. Add `--agent` when the command does not start with the agent's program name (`devbox run oc-big` needs it, `opencode --model big` does not). A shell-only command is refused. Implies `--single`. |
 | `--orchestration <NAME>` | That orchestration. `--orchestration=` (empty) starts the project's default one. |
 | `--list-targets` | Print what can be dispatched here and exit. Combines only with `--dir`. |
@@ -148,12 +148,12 @@ A report longer than 4000 characters is cut, and the turn names a file in the un
 
 ### When a unit waits for you
 
-When a unit stops to ask you something before it has reported, the dispatcher is told, so it can mention it to you and show it in its overview of the units. The turn begins `dispatch: a unit you dispatched is waiting for the user`, names the unit (and the waiting role, for a team), and quotes the question as data: what the unit's card says, or the last lines of its pane. It arrives the same way in the TUI and the desktop app. You answer in the unit's own pane, or from its card (TUI) or tile (desktop app); the dispatcher is told, not asked to answer.
+When a unit stops to ask you something before it has reported, the dispatcher is told, so it can mention it to you and show it in its overview of the units. The turn begins `dispatch: a unit you dispatched is waiting for the user`, names the unit (and the waiting role, for a team), and quotes the question as data: what the unit said it is asking, or the last lines of its pane. It arrives the same way in the TUI and the desktop app. You answer in the unit's own pane, or from its card (TUI) or tile (desktop app); the dispatcher is told, not asked to answer.
 
 The deck counts a unit as waiting for you when:
 
 - its agent shows **Needs Input**: a permission prompt, a question tool or a form ([Which agents report which status](session-management.md#which-agents-report-which-status)), or
-- it publishes its card with status `waiting`, which every unit is told to do before asking you a question in plain text.
+- it ran `dot-agent-deck waiting '<question>'`, which every unit is told to do before asking you a question in plain text.
 
 A unit that is **Idle**, or **Waiting** on a command it started, is not waiting for you. The deck tells the dispatcher once per wait, and only after the wait has lasted 30 seconds, so a prompt you answer at once sends nothing; `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` changes that delay for this report and the orchestrator's waiting reports alike, and `0` turns them off ([Idle Workers & Notifications](idle-workers-and-notifications.md#tune-or-turn-off-the-other-reports)). Once a unit has reported, a later wait sends nothing: you are already working with it in its pane.
 
@@ -243,6 +243,14 @@ dot-agent-deck worktree reclaim     # remove the worktrees marked "remove": deck
 ## See also
 
 - [Orchestration](orchestration.md): define the teams a unit can start as
-- [Fleet View](fleet-view.md): the dispatcher's picture of its units, acted on in the desktop app (experimental)
+- [Brief](brief.md): the page a dispatcher, or any other agent, composes for you in the desktop app
 - [Schedules](scheduled-tasks.md): run a prompt on a timer, including one that [dispatches a repository's open issues](scheduled-tasks.md#work-through-a-repositorys-open-issues)
 - [Configuration](configuration.md): `default_command` and the rest of the settings
+
+## Sections that moved to other pages
+
+This heading was renamed; it keeps a pointer here so older links still land.
+
+### Get an overview in Fleet
+
+Renamed to [Get an overview in Brief](dispatcher-mode.md#get-an-overview-in-brief).

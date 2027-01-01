@@ -27,6 +27,11 @@ pub const MODE_REASSERT: std::time::Duration = std::time::Duration::from_secs(1)
 /// interval plus 250 ms for the tick and the send.
 pub const MODE_MAX_AGE_NS: u64 = 1_250_000_000;
 
+/// How long a step that found its evidence too old waits for the next report:
+/// the re-assertion interval, and half a second for a wrapper that samples or
+/// sends late on a busy machine.
+pub const MODE_LATE_WAIT: std::time::Duration = std::time::Duration::from_millis(1_500);
+
 /// How long the wrapper waits on one send.
 pub const MODE_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -65,6 +70,8 @@ pub struct Observer {
 pub enum ModeClause {
     Unverified,
     Cooked,
+    /// On Windows: the agent's console hands it a paste as single keys.
+    PasteAsKeys,
     Stale,
     Conflict,
     ClockNamespace,
@@ -76,6 +83,7 @@ impl ModeClause {
         match self {
             ModeClause::Unverified => "input_mode_unverified",
             ModeClause::Cooked => "input_mode_cooked",
+            ModeClause::PasteAsKeys => "paste_as_keys",
             ModeClause::Stale => "input_mode_stale",
             ModeClause::Conflict => "input_mode_conflict",
             ModeClause::ClockNamespace => "clock_namespace",
@@ -251,6 +259,29 @@ impl InputModeStore {
         }
         Ok(sample)
     }
+
+    /// The evidence for one step that writes, called again and again at `now`
+    /// while the step waits. `late` is the step's own, `None` at its start.
+    ///
+    /// A sample that is too old says only that a report is late, so the answer
+    /// is `None` until the next one is in, for [`MODE_LATE_WAIT`] at most. A
+    /// step that waited takes only a sample taken since: the late report can
+    /// speak for a moment before the step. Every other refusal is final at
+    /// once, a pane seen editing lines above all.
+    pub fn for_step(&self, late: &mut Option<u64>, now: u64) -> Option<Result<(), ModeClause>> {
+        let read = match (self.usable(now), *late) {
+            (Ok(sample), Some(since)) if sample.sampled_mono_ns < since => Err(ModeClause::Stale),
+            (read, _) => read.map(|_| ()),
+        };
+        if read == Err(ModeClause::Stale) {
+            let since = *late.get_or_insert(now);
+            if now.saturating_sub(since) < MODE_LATE_WAIT.as_nanos() as u64 {
+                return None;
+            }
+        }
+        *late = None;
+        Some(read)
+    }
 }
 
 /// A read of a process's time-namespace link (`/proc/<pid>/ns/time`).
@@ -319,11 +350,14 @@ pub fn monotonic_ns() -> Option<u64> {
     (rc == 0).then(|| ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
 }
 
-/// No `CLOCK_MONOTONIC` off Unix: no mode evidence can be dated, so the
-/// doorbell types nothing there.
+/// Nanoseconds since this process first asked. Off Unix only the daemon reads
+/// it, and compares it with nothing another process wrote: there the mode is
+/// read by [`crate::console_mode`], not reported by a wrapper.
 #[cfg(not(unix))]
 pub fn monotonic_ns() -> Option<u64> {
-    None
+    static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let first = FIRST.get_or_init(std::time::Instant::now);
+    u64::try_from(first.elapsed().as_nanos()).ok()
 }
 
 /// What one supervisory tick of [`InputModeWatch`] produced.
@@ -413,6 +447,17 @@ pub enum Verdict {
     Unsupported,
 }
 
+/// An Unsupported verdict that came from silence, which lapses: a live
+/// daemon that was too slow to answer, as on a machine starved for disk,
+/// looks the same as one that never will.
+#[derive(Debug, Clone, Copy)]
+struct Silence {
+    /// When the daemon is asked again.
+    again_at: std::time::Instant,
+    /// How long this silence is remembered.
+    wait: std::time::Duration,
+}
+
 /// How many daemon identities [`VerdictCache`] remembers.
 pub const VERDICT_CACHE_LEN: usize = 8;
 
@@ -420,24 +465,62 @@ pub const VERDICT_CACHE_LEN: usize = 8;
 /// evicted past [`VERDICT_CACHE_LEN`].
 #[derive(Debug, Default)]
 pub struct VerdictCache {
-    /// Least recently used first.
-    entries: Vec<(DaemonIdentity, Verdict)>,
+    /// Least recently used first; the silence a verdict came from, if one.
+    entries: Vec<(DaemonIdentity, Verdict, Option<Silence>)>,
 }
 
 impl VerdictCache {
-    /// `identity`'s verdict, marking it used.
+    /// `identity`'s verdict, marking it used. `None` for a daemon to probe:
+    /// one with no verdict, or whose silence has been remembered long enough.
     pub fn get(&mut self, identity: DaemonIdentity) -> Option<Verdict> {
-        let at = self.entries.iter().position(|(id, _)| *id == identity)?;
+        let at = self.entries.iter().position(|(id, ..)| *id == identity)?;
         let entry = self.entries.remove(at);
         self.entries.push(entry);
-        Some(entry.1)
+        let lapsed = entry
+            .2
+            .is_some_and(|silence| std::time::Instant::now() >= silence.again_at);
+        (!lapsed).then_some(entry.1)
+    }
+
+    /// The silence `identity`'s verdict came from, lapsed or not.
+    fn silence(&self, identity: DaemonIdentity) -> Option<Silence> {
+        self.entries
+            .iter()
+            .find(|(id, ..)| *id == identity)
+            .and_then(|(.., silence)| *silence)
     }
 
     /// Record `verdict` for `identity`; the identity evicted to make room.
     pub fn record(&mut self, identity: DaemonIdentity, verdict: Verdict) -> Option<DaemonIdentity> {
-        self.entries.retain(|(id, _)| *id != identity);
-        self.entries.push((identity, verdict));
+        self.put(identity, verdict, None)
+    }
+
+    fn put(
+        &mut self,
+        identity: DaemonIdentity,
+        verdict: Verdict,
+        silence: Option<Silence>,
+    ) -> Option<DaemonIdentity> {
+        self.entries.retain(|(id, ..)| *id != identity);
+        self.entries.push((identity, verdict, silence));
         (self.entries.len() > VERDICT_CACHE_LEN).then(|| self.entries.remove(0).0)
+    }
+
+    /// Record Unsupported for `identity`, which stayed silent on a probe,
+    /// until it is asked again: after [`SILENCE_RETRY_FIRST`], doubled at each
+    /// silence in a row up to [`SILENCE_RETRY_MAX`].
+    fn record_silence(&mut self, identity: DaemonIdentity) -> Option<DaemonIdentity> {
+        let wait = self
+            .silence(identity)
+            .map_or(SILENCE_RETRY_FIRST, |silence| {
+                (silence.wait * 2).min(SILENCE_RETRY_MAX)
+            });
+        let again_at = std::time::Instant::now() + wait;
+        self.put(
+            identity,
+            Verdict::Unsupported,
+            Some(Silence { again_at, wait }),
+        )
     }
 
     pub fn len(&self) -> usize {
@@ -486,16 +569,24 @@ pub enum Exchange {
 const EXCHANGE_MAX_LINE: usize = 64 * 1024;
 
 /// How long the daemon must have stayed silent on a probe, with the
-/// connection open, for that to record Unsupported: a fail-closed trade of
-/// availability, so the wrapper does not judge a daemon after too little
-/// observation. It does not tell a slow live daemon from one that does not
-/// support reports: a supporting daemon whose answer's first byte comes after
-/// the deadline is still recorded Unsupported, and stays so while its
-/// identity is remembered. A probe sent with less than this
+/// connection open, for that to record Unsupported, so the wrapper
+/// does not judge a daemon after too little observation. It does not tell a
+/// slow live daemon from one that does not support reports, so a verdict from
+/// silence lapses ([`SILENCE_RETRY_FIRST`]). A probe sent with less than this
 /// left (a slow connect used the rest) records nothing, so a silent daemon
 /// whose connects keep using the rest is probed again on each connection,
 /// each probe bounded by its send's deadline.
 pub const MODE_PROBE_SILENCE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How long a daemon's first silence is remembered before it is asked again.
+/// Until a daemon has answered, a wrapped agent's pane has no input-mode
+/// evidence and nothing is typed into it, so this bounds what one slow answer
+/// costs.
+pub const SILENCE_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The longest a silence is remembered: a daemon from before the probe logs
+/// each one as a malformed line, so it is asked about once a minute.
+pub const SILENCE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A connection whose next read and write [`exchange`] can bound.
 pub trait BoundedConn: std::io::Read + std::io::Write {
@@ -604,8 +695,8 @@ fn write_line<C: BoundedConn>(
 /// `report` line written on the same connection only for
 /// `input_mode_report: Some(1)`. A reply without it, a refusal, a malformed
 /// line, and silence through the deadline after a probe written with at
-/// least [`MODE_PROBE_SILENCE`] of it left record Unsupported. A connection
-/// that ends before the probe is answered, an answer cut off by the
+/// least [`MODE_PROBE_SILENCE`] of it left record Unsupported, the last only
+/// until its wait is over. A connection that ends before the probe is answered, an answer cut off by the
 /// deadline, silence after a probe written later than that, and a bound that
 /// fails before the answer is read record nothing; after a Supported answer
 /// the verdict stays recorded whatever happens to the report and its
@@ -662,7 +753,8 @@ pub fn exchange<C: BoundedConn>(
         Err(LineFail::Deadline { got: 0 })
             if deadline.saturating_duration_since(asked) >= MODE_PROBE_SILENCE =>
         {
-            false
+            let evicted = cache.record_silence(identity);
+            return (Exchange::Withheld { probed: true }, evicted);
         }
         Err(LineFail::Deadline { .. }) => return (Exchange::Ended { why: "deadline" }, None),
         Err(LineFail::TooLong) => false,
@@ -895,10 +987,12 @@ impl ModeSender {
                     }
                     (Exchange::Withheld { probed }, Some(id)) => {
                         if *probed {
+                            let silence = cache.silence(id);
                             tracing::info!(
                                 pid = id.pid,
                                 start = id.start,
                                 verdict = "unsupported",
+                                asked_again_in = ?silence.map(|s| s.wait),
                                 probed = true,
                                 "wrap input mode: daemon identity"
                             );

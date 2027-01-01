@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use dot_agent_deck::composer_probe::planner::Boundary;
 use dot_agent_deck::doorbell_screen::TOKEN_HEAD_CHARS;
 use dot_agent_deck::doorbell_txn::{
-    Action, Admission, AttemptCounter, AttemptRing, Caps, Cause, ComposerView, Event, Frame, Job,
-    JobClaim, Latch, LatchCell, NotTyped, Outcome, Publisher, Resolution, RingToken, Seam,
-    SeamRead, Shown, Start, StartCtx, TOKEN_ALPHABET, TOKEN_DRAWS, TXN_MAX, Txn, admit,
-    hook_evidence, pick_token, project, ring_entry, seam_until,
+    Action, Admission, AttemptCounter, AttemptRing, Caps, Cause, ComposerView, ECHO_WAIT, Event,
+    Frame, Job, JobClaim, LATE_ECHO_MAX, LATE_WITHDRAW_MAX, Latch, LatchCell, Leftover, NotTyped,
+    Outcome, PASTE_MAX_CHARS, PASTE_START, Publisher, Resolution, RingToken, Seam, SeamRead, Shown,
+    Start, StartCtx, TOKEN_ALPHABET, TOKEN_DRAWS, TXN_MAX, Txn, admit, hook_evidence, paste_bytes,
+    paste_refusal, pick_token, project, ring_entry, seam_until,
 };
 use dot_agent_deck::inbox::MessageId;
 use spec::spec;
@@ -36,6 +37,9 @@ enum Enter {
     Drop,
     /// Keeps it as a newline in the composer.
     Newline,
+    /// Keeps it until the agent has started, as a starting Codex does: the
+    /// composer still holds the line, and the next edit drops the Enter.
+    Hold,
 }
 
 /// What the writer thread does with the next job.
@@ -62,6 +66,9 @@ enum Write {
     /// free after the release, and either way only if it was not taken back
     /// first.
     NeverStarts,
+    /// The writer takes this many of a paste's bytes, its markers among
+    /// them, and then fails; it finishes the paste itself.
+    CutPaste(usize),
     /// The writer comes to it and its start condition refuses it (PRD
     /// #1666 part 3, Q35-16): none of it is written.
     Refused,
@@ -81,6 +88,9 @@ struct World {
     stale: Option<String>,
     cursor_at_end: bool,
     selection: bool,
+    /// No composer can be read on the screen, as while the agent hides its
+    /// cursor to redraw.
+    unreadable: bool,
     dialog: Option<&'static str>,
     /// Bytes a dialog received.
     dialog_took: Vec<String>,
@@ -88,6 +98,10 @@ struct World {
     epoch: u64,
     clean: bool,
     enter: Enter,
+    /// An Enter kept under [`Enter::Hold`].
+    held_enter: bool,
+    /// The screen shows an agent that may still be starting.
+    starting: bool,
     hook: bool,
     writes: VecDeque<Write>,
     /// How long each job takes to finish.
@@ -95,6 +109,8 @@ struct World {
     watermark: u64,
     job_mark: u64,
     mode: Result<(), &'static str>,
+    /// The agent has bracketed paste on.
+    paste_mode: bool,
     open: bool,
     contended: bool,
     /// Everything that reached the pane, in order: the deck's jobs and the
@@ -152,18 +168,22 @@ impl World {
             stale: None,
             cursor_at_end: true,
             selection: false,
+            unreadable: false,
             dialog: None,
             dialog_took: Vec::new(),
             user_cells: Vec::new(),
             epoch: 1,
             clean: true,
             enter: Enter::Submit,
+            held_enter: false,
+            starting: false,
             hook: true,
             writes: VecDeque::new(),
             latency: Duration::from_millis(5),
             watermark: 10,
             job_mark: 4,
             mode: Ok(()),
+            paste_mode: true,
             open: true,
             contended: false,
             pane: Vec::new(),
@@ -190,7 +210,7 @@ impl World {
 
     fn frame(&self) -> Frame {
         let text = self.stale.clone().unwrap_or_else(|| self.composer.clone());
-        let composer = self.dialog.is_none().then_some(ComposerView {
+        let composer = (self.dialog.is_none() && !self.unreadable).then_some(ComposerView {
             placeholder: text.is_empty() && self.caps.placeholder,
             text,
             cursor_at_end: self.cursor_at_end,
@@ -204,6 +224,7 @@ impl World {
             composer,
             user_cells: self.user_cells.clone(),
             text: self.user_cells.join("\n"),
+            starting: self.starting,
             ..Frame::default()
         }
     }
@@ -212,11 +233,13 @@ impl World {
         Admission {
             activation: Ok(()),
             mode: self.mode,
+            paste_mode: self.paste_mode,
             ledger_idle: true,
             watermark: self.watermark,
             job_mark: self.job_mark,
             frame: self.frame(),
             nudge_in_flight: false,
+            redraw_waiting: false,
             settling: false,
             submit_route: true,
             still_admitted: true,
@@ -255,12 +278,23 @@ impl World {
                     }
                     Enter::Drop => {}
                     Enter::Newline => self.composer.push('\n'),
+                    Enter::Hold => self.held_enter = true,
                 },
                 '\u{7f}' => {
+                    self.held_enter = false;
                     self.composer.pop();
                 }
                 ch => self.composer.push(ch),
             }
+        }
+    }
+
+    /// The agent has started: an Enter it kept submits the line now.
+    fn started(&mut self) {
+        self.starting = false;
+        self.enter = Enter::Submit;
+        if std::mem::take(&mut self.held_enter) {
+            self.type_into_composer("\r");
         }
     }
 
@@ -316,6 +350,7 @@ impl World {
             return;
         }
         let (bytes, shown) = Self::bytes(&job);
+        let whole = job.bytes().len();
         self.pane.push(shown);
         self.type_into_composer(&bytes);
         let at = self.now - self.start + reports;
@@ -324,7 +359,7 @@ impl World {
             Box::new(move |w| {
                 w.events.push_back(Event::JobStarted);
                 w.events.push_back(Event::JobEnded {
-                    accepted: bytes.len(),
+                    accepted: whole,
                     ok: true,
                 });
             }),
@@ -334,7 +369,8 @@ impl World {
     /// The bytes a job writes, and how the pane log shows it.
     fn bytes(job: &Job) -> (String, String) {
         match job {
-            Job::Line(text) => (text.clone(), text.clone()),
+            // A paste's text; its markers are counted where it ends.
+            Job::Line(text) | Job::Paste(text) => (text.clone(), text.clone()),
             Job::Cr => ("\r".to_string(), "<CR>".to_string()),
             Job::Deletes(count) => ("\u{7f}".repeat(*count), format!("<DEL×{count}>")),
             Job::Clears(count) => ("\u{15}".repeat(*count), format!("<^U×{count}>")),
@@ -343,6 +379,7 @@ impl World {
 
     fn run_job(&mut self, job: &Job, write: Write) {
         let (bytes, shown) = Self::bytes(job);
+        let whole = job.bytes().len();
         match write {
             Write::NeverStarts => unreachable!("a job that never starts stays queued"),
             Write::Refused => unreachable!("a refused job is never run"),
@@ -351,7 +388,7 @@ impl World {
                     self.pane.push(shown);
                     self.type_into_composer(&bytes);
                 }
-                let accepted = if took { bytes.len() } else { 0 };
+                let accepted = if took { job.bytes().len() } else { 0 };
                 let at = self.now - self.start + after;
                 self.at.push((
                     at,
@@ -368,7 +405,7 @@ impl World {
                         w.pane.push(shown);
                         w.type_into_composer(&bytes);
                         w.events.push_back(Event::JobEnded {
-                            accepted: bytes.len(),
+                            accepted: whole,
                             ok: true,
                         });
                     }),
@@ -383,13 +420,33 @@ impl World {
                 self.events.push_back(Event::JobStarted);
                 let taken: String = bytes.chars().take(take).collect();
                 self.pane.push(match job {
-                    Job::Line(_) => taken.clone(),
+                    Job::Line(_) | Job::Paste(_) => taken.clone(),
                     _ => shown,
                 });
                 self.type_into_composer(&taken);
                 self.now += self.latency;
                 self.events.push_back(Event::JobEnded {
-                    accepted: taken.len(),
+                    accepted: match job {
+                        Job::Paste(_) => PASTE_START.len() + taken.len(),
+                        _ => taken.len(),
+                    },
+                    ok: false,
+                });
+                self.events.push_back(Event::Frame(self.frame()));
+            }
+            Write::CutPaste(accepted) => {
+                self.events.push_back(Event::JobStarted);
+                let of_text = accepted.saturating_sub(PASTE_START.len());
+                let taken: String = bytes
+                    .char_indices()
+                    .take_while(|(at, _)| *at < of_text)
+                    .map(|(_, c)| c)
+                    .collect();
+                self.pane.push(format!("<PASTE>{taken}"));
+                self.type_into_composer(&taken);
+                self.now += self.latency;
+                self.events.push_back(Event::JobEnded {
+                    accepted,
                     ok: false,
                 });
                 self.events.push_back(Event::Frame(self.frame()));
@@ -400,7 +457,7 @@ impl World {
                 self.type_into_composer(&bytes);
                 self.now += self.latency;
                 self.events.push_back(Event::JobEnded {
-                    accepted: bytes.len(),
+                    accepted: whole,
                     ok: write != Write::FlushError,
                 });
                 self.events.push_back(Event::Frame(self.frame()));
@@ -438,6 +495,7 @@ impl Seam for World {
             job_mark: self.job_mark,
             frame: self.frame(),
             mode: self.mode,
+            paste_mode: self.paste_mode,
             open: self.open,
         })
     }
@@ -464,6 +522,12 @@ fn draws() -> impl FnMut() -> u8 {
 /// Admit an attempt in `world` and run it to its release; returns the outcome
 /// and the line typed.
 fn run(world: &mut World) -> (Result<Outcome, NotTyped>, String) {
+    let (outcome, line, _) = run_leaving(world);
+    (outcome, line)
+}
+
+/// [`run`], and what the attempt left in the box to be taken back.
+fn run_leaving(world: &mut World) -> (Result<Outcome, NotTyped>, String, Option<Leftover>) {
     let admission = world.admission();
     let start = world.now;
     world.start = start;
@@ -485,12 +549,32 @@ fn run(world: &mut World) -> (Result<Outcome, NotTyped>, String) {
         start,
     ) {
         Ok(txn) => txn,
-        Err(why) => return (Err(why), String::new()),
+        Err(why) => return (Err(why), String::new(), None),
     };
     let line = txn.line().to_string();
     if let Some(change) = world.after_admission.take() {
         change(world);
     }
+    let outcome = drive(world, &mut txn);
+    (Ok(outcome), line, txn.leftover())
+}
+
+/// Take back `left` in `world` as the daemon does once the screen shows it;
+/// `None` when it does not show it.
+fn take_back(world: &mut World, left: &Leftover) -> Option<Outcome> {
+    let frame = world.frame();
+    if !left.removable(&frame) || world.job_mark != left.j0() {
+        return None;
+    }
+    world.start = world.now;
+    let cell = Arc::clone(&world.cell);
+    let mut txn = Txn::remove_leftover(&cell, left, &frame, world.watermark, world.now);
+    Some(drive(world, &mut txn))
+}
+
+/// Run `txn` in `world` to its release.
+fn drive(world: &mut World, txn: &mut Txn<'_>) -> Outcome {
+    let start = world.now;
     let mut actions = txn.start(world, start);
     let mut steps = 0;
     loop {
@@ -521,7 +605,7 @@ fn run(world: &mut World) -> (Result<Outcome, NotTyped>, String) {
                     }
                     let human = std::mem::take(&mut world.human);
                     world.pane.extend(human);
-                    return (Ok(outcome), line);
+                    return outcome;
                 }
             }
         }
@@ -583,10 +667,10 @@ fn doorbell_037_a_stale_screen_with_a_draft_in_front_gets_no_enter() {
     assert!(!world.pane.iter().any(|w| w.starts_with("<DEL")));
 }
 
-/// Scenario: The agent draws the line in two frames, a prefix and then the rest. The deck keeps waiting through the prefix and presses Enter only on the whole line. An agent that never draws the line gets no Enter by the end of the echo wait.
+/// Scenario: The agent draws the line in two frames, a prefix and then the rest. The deck keeps waiting through the prefix and presses Enter only on the whole line. An agent that never draws the line gets no Enter, and the deck deletes what it typed; an empty box is no proof that the agent read any of it, so the attempt stays unresolved.
 #[spec("inbox/doorbell/037")]
 #[test]
-fn doorbell_037_a_prefix_keeps_waiting_and_a_missing_echo_sends_nothing() {
+fn doorbell_037_a_prefix_keeps_waiting_and_a_missing_echo_gets_deletes_and_no_enter() {
     let mut world = World::new();
     world.before_job.push((
         0,
@@ -605,7 +689,384 @@ fn doorbell_037_a_prefix_keeps_waiting_and_a_missing_echo_sends_nothing() {
         .push((0, Box::new(|w| w.stale = Some(String::new()))));
     let (outcome, line) = run(&mut silent);
     assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
-    assert_eq!(silent.pane, vec![line], "the line alone, no Enter");
+    let deletes = format!("<DEL×{}>", line.chars().count());
+    assert_eq!(silent.pane, vec![line, deletes], "no Enter");
+}
+
+/// Hold the screen as it is when job `job` is written, and draw the composer
+/// again at `at` from the start.
+fn draws_late(world: &mut World, job: usize, at: Duration) {
+    world.before_job.push((
+        job,
+        Box::new(move |w| {
+            w.stale = Some(w.composer.clone());
+            w.at.push((at, Box::new(|w| w.stale = None)));
+        }),
+    ));
+}
+
+/// Scenario: An agent on a loaded machine draws what the deck typed only seconds later: the token head after 4 s and the rest 5 s after that, or a whole line after 8 s. The deck waits, types each part once, and presses Enter once, after the exact echo; the attempt is Submitted. The same holds for two echoes that are each in time but together use up the ring's three seconds.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_late_echo_is_waited_for_and_submitted_once() {
+    for (staged, echoes) in [
+        (true, vec![4_000, 9_000]),
+        (false, vec![8_000]),
+        (true, vec![1_400, 2_850]),
+    ] {
+        let mut world = World::new();
+        world.caps.staged_head = staged.then_some(8);
+        for (job, at) in echoes.iter().enumerate() {
+            draws_late(&mut world, job, Duration::from_millis(*at));
+        }
+        let (outcome, line) = run(&mut world);
+        assert_eq!(outcome, Ok(Outcome::Submitted), "{echoes:?}");
+        let typed = if staged {
+            vec![line[..8].to_string(), line[8..].to_string()]
+        } else {
+            vec![line]
+        };
+        let expected: Vec<String> = typed.into_iter().chain(["<CR>".to_string()]).collect();
+        assert_eq!(world.pane, expected, "{echoes:?}");
+        let echoed = Duration::from_millis(*echoes.last().unwrap());
+        assert!(*world.job_at.last().unwrap() >= echoed, "{echoes:?}");
+    }
+}
+
+/// Scenario: The agent draws nothing of the deck's line, and the user types. Typed one second in, the ring ends within its three seconds as if no late echo were waited for; typed five seconds in, during the longer wait, it ends within three seconds of the key. The user's key goes in after the line and the deletes that take it back, so it stands alone in the box, with no Enter from the deck. With nobody typing, the wait ends by itself.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_late_echo_never_keeps_the_user_waiting_longer() {
+    for (typed_at, released_by) in [
+        (Some(Duration::from_secs(1)), TXN_MAX),
+        (
+            Some(Duration::from_secs(5)),
+            Duration::from_secs(5) + TXN_MAX,
+        ),
+        (None, LATE_ECHO_MAX + TXN_MAX * 2),
+    ] {
+        let mut world = World::new();
+        world
+            .before_job
+            .push((0, Box::new(|w| w.stale = Some(String::new()))));
+        if let Some(at) = typed_at {
+            world.at.push((at, Box::new(|w| w.human_types("k"))));
+        }
+        let start = world.now;
+        let (outcome, line) = run(&mut world);
+        assert!(
+            matches!(outcome, Ok(Outcome::Unresolved(_))),
+            "typed at {typed_at:?}: {outcome:?}"
+        );
+        let held = world.released_at.unwrap() - start;
+        assert!(held <= released_by, "typed at {typed_at:?}: held {held:?}");
+        let deletes = format!("<DEL×{}>", line.chars().count());
+        let mut expected = vec![line, deletes];
+        expected.extend(typed_at.map(|_| "k".to_string()));
+        assert_eq!(world.pane, expected);
+    }
+}
+
+/// Scenario: The deck waits for a late echo and something other than its line shows in the input box. Shown for one redraw, it does not end the wait, and the line drawn after it is submitted; when it stays, the attempt ends unresolved soon after, with no Enter. A line drawn part-way that stops for six seconds, with the box unreadable for one more, is a late echo, and the line is submitted once it shows.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_wrong_echo_is_not_waited_for_as_a_late_one() {
+    for stays in [false, true] {
+        let mut world = World::new();
+        world.before_job.push((
+            0,
+            Box::new(move |w| {
+                w.stale = Some(String::new());
+                w.at.push((
+                    Duration::from_secs(5),
+                    Box::new(|w| w.stale = Some("something else".to_string())),
+                ));
+                if !stays {
+                    w.at.push((Duration::from_millis(5_100), Box::new(|w| w.stale = None)));
+                }
+            }),
+        ));
+        let start = world.now;
+        let (outcome, _) = run(&mut world);
+        let held = world.released_at.unwrap() - start;
+        if stays {
+            assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
+            assert_eq!(crs(&world), 0);
+            assert!(
+                held <= Duration::from_secs(5) + ECHO_WAIT + TXN_MAX,
+                "{held:?}"
+            );
+        } else {
+            assert_eq!(outcome, Ok(Outcome::Submitted));
+            assert_eq!(crs(&world), 1);
+        }
+    }
+
+    let mut part = World::new();
+    part.before_job.push((
+        0,
+        Box::new(|w| {
+            w.stale = Some("(".to_string());
+            w.at.push((Duration::from_secs(6), Box::new(|w| w.unreadable = true)));
+            w.at.push((
+                Duration::from_secs(7),
+                Box::new(|w| {
+                    w.unreadable = false;
+                    w.stale = None;
+                }),
+            ));
+        }),
+    ));
+    let (outcome, line) = run(&mut part);
+    assert_eq!(outcome, Ok(Outcome::Submitted));
+    assert_eq!(part.pane, vec![line, "<CR>".to_string()]);
+}
+
+/// Scenario: An agent draws the start of the deck's line and no more of it, for longer than the deck waits for a late echo. The deck deletes everything it typed and sees the empty box again: the attempt is Withdrawn, the box is as it was before the ring, with no Enter, and the doorbell is free to ring again. The same with only the token head typed.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_late_echo_that_never_finishes_is_taken_back() {
+    for staged in [false, true] {
+        let mut world = World::new();
+        world.caps.staged_head = staged.then_some(8);
+        world
+            .before_job
+            .push((0, Box::new(|w| w.stale = Some("(".to_string()))));
+        // The agent catches up 2 s after the deletes were typed.
+        world.before_job.push((
+            1,
+            Box::new(|w| {
+                let at = w.now - w.start + Duration::from_secs(2);
+                w.at.push((at, Box::new(|w| w.stale = None)));
+            }),
+        ));
+        let (outcome, line) = run(&mut world);
+        assert_eq!(outcome, Ok(Outcome::Withdrawn), "staged {staged}");
+        let typed: String = if staged {
+            line[..8].to_string()
+        } else {
+            line.clone()
+        };
+        let deletes = format!("<DEL×{}>", typed.chars().count());
+        assert_eq!(world.pane, vec![typed, deletes]);
+        assert_eq!(world.composer, "", "the box is empty again");
+        assert!(!world.cell.load().suspended());
+    }
+}
+
+/// Scenario: An agent draws the start of the deck's line and then nothing more, not even after the deck's deletes, and nobody types. The deck gives the box 15 seconds to show empty again rather than another minute, so the pane is free again well before two minutes, with the line and its deletes in it and no Enter.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_line_taken_back_in_vain_frees_the_pane_soon() {
+    let mut world = World::new();
+    world
+        .before_job
+        .push((0, Box::new(|w| w.stale = Some("(".to_string()))));
+    let start = world.now;
+    let (outcome, line) = run(&mut world);
+    assert!(matches!(outcome, Ok(Outcome::Unresolved(_))), "{outcome:?}");
+    let deletes = format!("<DEL×{}>", line.chars().count());
+    assert_eq!(world.pane, vec![line, deletes]);
+    let held = world.released_at.unwrap() - start;
+    assert!(
+        held > LATE_ECHO_MAX && held <= LATE_ECHO_MAX + LATE_WITHDRAW_MAX + TXN_MAX * 2,
+        "{held:?}"
+    );
+}
+
+/// Scenario: The deck gives up on a line whose agent drew nothing, part of it, or no readable box at all until long after the ring ended. When the box shows again, with what is left of the line or empty, the deck deletes as many characters as it typed, sees the empty box, and the attempt is Withdrawn: the box holds nothing of the deck's, no Enter was pressed, and the doorbell can ring again.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_what_a_ring_that_gave_up_left_is_taken_back() {
+    for (screen, staged, deleted) in [
+        // Drew nothing, and read the line and its deletes after the ring.
+        (Some(""), false, true),
+        // Drew the line's start and stopped.
+        (Some("("), false, true),
+        // Stopped part-way through a redraw at the head: nothing deleted.
+        (None, true, false),
+    ] {
+        let mut world = World::new();
+        world.caps.staged_head = staged.then_some(8);
+        world.before_job.push((
+            0,
+            Box::new(move |w| match screen {
+                Some(shown) => w.stale = Some(shown.to_string()),
+                None => w.unreadable = true,
+            }),
+        ));
+        let (outcome, line, left) = run_leaving(&mut world);
+        assert!(matches!(outcome, Ok(Outcome::Unresolved(_))), "{outcome:?}");
+        assert!(world.cell.load().suspended());
+        assert_eq!(world.pane.len(), 1 + usize::from(deleted), "{screen:?}");
+        let left = left.expect("something may be left");
+
+        world.now += Duration::from_secs(20);
+        world.stale = None;
+        world.unreadable = false;
+        assert_eq!(world.composer.is_empty(), deleted, "{screen:?}");
+        let began = world.now;
+        assert_eq!(
+            take_back(&mut world, &left),
+            Some(Outcome::Withdrawn),
+            "{screen:?}"
+        );
+        assert!(world.released_at.unwrap() - began <= Duration::from_secs(6));
+        let typed = if staged { 8 } else { line.chars().count() };
+        assert_eq!(world.pane.last(), Some(&format!("<DEL×{typed}>")));
+        assert_eq!(world.composer, "");
+        assert_eq!(crs(&world), 0);
+        assert!(!world.cell.load().suspended(), "free to ring again");
+    }
+}
+
+/// Scenario: The deck gave up on its line, and before it can take back what is left, a person types into the pane, or the box shows other text. The deck deletes nothing and the doorbell stays suspended. The same when a person's bytes reach the pane at the last moment before the deletes.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_what_a_ring_left_is_not_taken_back_from_a_persons_text() {
+    let changes: [Change; 3] = [
+        Box::new(|w| w.job_mark += 1),
+        Box::new(|w| w.stale = Some("(something else".to_string())),
+        Box::new(|w| {
+            let next = w.seams;
+            w.before_seam.push((next, Box::new(|w| w.job_mark += 1)));
+        }),
+    ];
+    for (which, change) in changes.into_iter().enumerate() {
+        let mut world = World::new();
+        world.caps.staged_head = Some(8);
+        world
+            .before_job
+            .push((0, Box::new(|w| w.unreadable = true)));
+        let (_, _, left) = run_leaving(&mut world);
+        let left = left.expect("the head is left");
+        world.unreadable = false;
+        let before = world.pane.clone();
+        change(&mut world);
+        let outcome = take_back(&mut world, &left);
+        assert!(
+            matches!(outcome, None | Some(Outcome::Unresolved(_))),
+            "{which}: {outcome:?}"
+        );
+        assert_eq!(world.pane, before, "{which}: nothing deleted");
+        assert!(world.cell.load().suspended(), "{which}");
+    }
+}
+
+/// Scenario: Nothing is taken back after a ring that pressed Enter, that a dialog may have taken, or whose agent has no measured placeholder to prove the box empty.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_ring_whose_box_cannot_be_proved_leaves_nothing_to_take_back() {
+    let mut entered = World::new();
+    entered.enter = Enter::Submit;
+    entered.hook = false;
+    let (outcome, _, left) = run_leaving(&mut entered);
+    assert_eq!(crs(&entered), 1, "{outcome:?}");
+    assert_eq!(left, None);
+
+    let mut dialog = World::new();
+    dialog
+        .before_job
+        .push((0, Box::new(|w| w.dialog = Some("trust"))));
+    let (outcome, _, left) = run_leaving(&mut dialog);
+    assert!(matches!(outcome, Ok(Outcome::Unresolved(_))), "{outcome:?}");
+    assert_eq!(left, None);
+
+    let mut unproved = World::new();
+    unproved.caps.placeholder = false;
+    unproved
+        .before_job
+        .push((0, Box::new(|w| w.stale = Some("(".to_string()))));
+    let (outcome, _, left) = run_leaving(&mut unproved);
+    assert!(matches!(outcome, Ok(Outcome::Unresolved(_))), "{outcome:?}");
+    assert_eq!(left, None);
+}
+
+/// Scenario: An agent shows only the start of the deck's line, with the cursor away from the end of it, for longer than the deck waits for a late echo. The deck deletes nothing while the cursor is elsewhere, since the deletes would remove other characters. Once the cursor is after the text again it takes the line back; if it never is, the attempt ends unresolved with nothing deleted.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_part_drawn_line_is_deleted_only_with_the_cursor_after_it() {
+    let back_at = LATE_ECHO_MAX + Duration::from_secs(4);
+    for comes_back in [true, false] {
+        let mut world = World::new();
+        world.before_job.push((
+            0,
+            Box::new(move |w| {
+                w.stale = Some("(".to_string());
+                w.cursor_at_end = false;
+                if comes_back {
+                    w.at.push((back_at, Box::new(|w| w.cursor_at_end = true)));
+                }
+            }),
+        ));
+        world.before_job.push((1, Box::new(|w| w.stale = None)));
+        let (outcome, line) = run(&mut world);
+        if comes_back {
+            assert_eq!(outcome, Ok(Outcome::Withdrawn));
+            let deletes = format!("<DEL×{}>", line.chars().count());
+            assert_eq!(world.pane, vec![line, deletes]);
+            assert!(world.job_at[1] >= back_at, "{:?}", world.job_at);
+        } else {
+            assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
+            assert_eq!(world.pane, vec![line], "nothing deleted");
+        }
+    }
+}
+
+/// Scenario: An agent shows only the start of the deck's line when bytes a person typed reach the pane's writer. The deck deletes nothing, since the deletes could take the person's text, and the attempt ends unresolved with no Enter.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_part_drawn_line_is_left_once_a_persons_bytes_were_written() {
+    let mut world = World::new();
+    world
+        .before_job
+        .push((0, Box::new(|w| w.stale = Some("(".to_string()))));
+    world.at.push((
+        Duration::from_secs(5),
+        Box::new(|w| {
+            w.watermark += 1;
+            w.job_mark += 1;
+        }),
+    ));
+    let (outcome, line) = run(&mut world);
+    assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
+    assert_eq!(world.pane, vec![line], "nothing deleted, no Enter");
+}
+
+/// Scenario: The agent takes the message while its screen still shows nothing of the deck's line, and draws the line six seconds after it was typed. The deck waits for the line instead of giving up on it, then deletes it: the attempt is Withdrawn, no Enter is pressed, and the doorbell is not suspended.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_message_taken_before_a_late_echo_is_withdrawn() {
+    let mut world = World::new();
+    draws_late(&mut world, 0, Duration::from_secs(6));
+    world.at.push((
+        Duration::from_secs(1),
+        Box::new(|w| w.events.push_back(Event::AdmissionLost)),
+    ));
+    let (outcome, line) = run(&mut world);
+    assert_eq!(outcome, Ok(Outcome::Withdrawn));
+    let deletes = format!("<DEL×{}>", line.chars().count());
+    assert_eq!(world.pane, vec![line, deletes]);
+    assert!(!world.cell.load().suspended());
+}
+
+/// Scenario: An agent draws the deck's line only 6 s after it was typed and acts on the Enter 4 s after that. The deck does not delete the line behind an Enter the agent has not read yet: the pane gets the line and one Enter, and the attempt is Submitted.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_late_agent_gets_as_long_for_the_enter() {
+    let mut world = World::new();
+    draws_late(&mut world, 0, Duration::from_secs(6));
+    world.enter = Enter::Drop;
+    world.at.push((
+        Duration::from_secs(10),
+        Box::new(|w| {
+            w.enter = Enter::Submit;
+            w.type_into_composer("\r");
+        }),
+    ));
+    let (outcome, line) = run(&mut world);
+    assert_eq!(outcome, Ok(Outcome::Submitted));
+    assert_eq!(world.pane, vec![line, "<CR>".to_string()]);
 }
 
 /// Scenario: The echo holds, then the frame changes before the deck's Enter: the composer now shows other text. The synchronous re-check before the Enter refuses it, and no Enter is sent.
@@ -829,6 +1290,224 @@ fn doorbell_042_an_enter_not_taken_is_withdrawn_only_on_the_placeholder() {
     assert_eq!(blank.pane, vec![line, "<CR>".to_string()]);
 }
 
+/// A starting agent that keeps the deck's Enter until it has started.
+fn starting_agent() -> World {
+    let mut world = World::new();
+    world.enter = Enter::Hold;
+    world.starting = true;
+    world
+}
+
+/// Scenario: A Codex that is still starting keeps the deck's Enter and submits the line by itself once it has started, 20 seconds later. A delete before that would make it drop the Enter, so the deck deletes nothing, and the line is submitted once. The same when the screen first shows that the Enter is kept only after the Enter went in.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_an_enter_a_starting_agent_keeps_is_waited_for() {
+    for shown_at_admission in [true, false] {
+        let mut world = starting_agent();
+        world.starting = shown_at_admission;
+        world.before_job.push((
+            1,
+            Box::new(|w| {
+                w.at.push((Duration::from_millis(600), Box::new(|w| w.starting = true)));
+                w.at.push((Duration::from_secs(20), Box::new(World::started)));
+            }),
+        ));
+        let (outcome, line) = run(&mut world);
+        assert_eq!(world.pane, vec![line.clone(), "<CR>".into()]);
+        assert_eq!(outcome, Ok(Outcome::Submitted), "{shown_at_admission}");
+        assert_eq!(world.user_cells, vec![line]);
+    }
+}
+
+/// Scenario: A Codex that is still starting keeps the deck's Enter, and a person starts typing two seconds later. The deck does not make them wait for the start: it takes its own line back within its usual few seconds, and what they typed goes in after that, alone. The same without a person when the agent still has not started a minute after the ring began, and not before. Both hold as well when the agent showed the deck's line only after 10 or 35 seconds.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_a_kept_enter_is_taken_back_for_a_person_and_at_the_bound() {
+    for (echo, person) in [(0, true), (0, false), (10, true), (35, true), (35, false)] {
+        let mut world = starting_agent();
+        if echo > 0 {
+            world.before_job.push((
+                0,
+                Box::new(move |w| {
+                    w.stale = Some("(".to_string());
+                    w.at.push((Duration::from_secs(echo), Box::new(|w| w.stale = None)));
+                }),
+            ));
+        }
+        let types = Duration::from_secs(echo + 2);
+        if person {
+            world.before_job.push((
+                1,
+                Box::new(move |w| w.at.push((types, Box::new(|w| w.human_types("mine"))))),
+            ));
+        }
+        let (outcome, line) = run(&mut world);
+        let what = format!("echo after {echo} s, person: {person}");
+        let mut expected = vec![line.clone(), "<CR>".into()];
+        expected.push(format!("<DEL×{}>", line.chars().count()));
+        expected.extend(person.then(|| "mine".to_string()));
+        assert_eq!(world.pane, expected, "{what}: {outcome:?}");
+        assert_eq!(outcome, Ok(Outcome::Withdrawn), "{what}");
+        let took = world.released_at.unwrap() - world.start;
+        let from = if person { types } else { LATE_ECHO_MAX };
+        assert!(took >= from && took <= from + TXN_MAX, "{what}: {took:?}");
+    }
+}
+
+/// Scenario: A person types while a starting Codex has not yet shown the deck's line, and the line shows at some moment in the few seconds the person's keys then wait. While there is time to take the line back after an Enter, the deck presses it; later than that it takes the line back without one. Whenever the line shows, it is gone before the person's keys go in.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_no_enter_that_could_not_be_taken_back_before_a_persons_keys() {
+    let mut with_enter = 0;
+    let mut without = 0;
+    for step in 0..40 {
+        let types = Duration::from_secs(10);
+        let shows = types + Duration::from_millis(50 + step * 50);
+        let mut world = starting_agent();
+        world.before_job.push((
+            0,
+            Box::new(move |w| {
+                w.stale = Some("(".to_string());
+                w.at.push((types, Box::new(|w| w.human_types("mine"))));
+                w.at.push((shows, Box::new(|w| w.stale = None)));
+            }),
+        ));
+        let (outcome, line) = run(&mut world);
+        assert_eq!(
+            outcome,
+            Ok(Outcome::Withdrawn),
+            "{shows:?}: {:?}",
+            world.pane
+        );
+        let deletes = format!("<DEL×{}>", line.chars().count());
+        if world.pane.len() == 4 {
+            with_enter += 1;
+            assert_eq!(
+                world.pane,
+                vec![line, "<CR>".into(), deletes, "mine".into()]
+            );
+        } else {
+            without += 1;
+            assert_eq!(world.pane, vec![line, deletes, "mine".into()], "{shows:?}");
+        }
+        let took = world.released_at.unwrap() - world.start;
+        assert!(took <= types + TXN_MAX, "{shows:?}: {took:?}");
+    }
+    assert!(with_enter > 0 && without > 0, "{with_enter} {without}");
+}
+
+/// Scenario: An agent drops the deck's Enter and then hides its box to redraw for 4 seconds, as on a loaded machine: just before the deck would delete its line, or at the very moment it looks again before the deletes. The deck deletes nothing while it can't read the box, waits for it to show again, and then takes the line back, so the doorbell is not left suspended.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_a_redraw_before_the_deletes_is_waited_out() {
+    let hides = |w: &mut World| {
+        w.unreadable = true;
+        let back = w.now - w.start + Duration::from_secs(4);
+        w.at.push((back, Box::new(|w| w.unreadable = false)));
+    };
+    for at_the_seam in [false, true] {
+        let mut world = World::new();
+        world.enter = Enter::Drop;
+        world.hook = false;
+        if at_the_seam {
+            // The line's seam, the Enter's, and then the deletes'.
+            world.before_seam.push((2, Box::new(hides)));
+        } else {
+            world.before_job.push((
+                1,
+                Box::new(move |w| {
+                    let at = w.now - w.start + Duration::from_millis(800);
+                    w.at.push((at, Box::new(hides)));
+                }),
+            ));
+        }
+        let (outcome, line) = run(&mut world);
+        assert_eq!(outcome, Ok(Outcome::Withdrawn), "{at_the_seam}");
+        let deletes = format!("<DEL×{}>", line.chars().count());
+        assert_eq!(world.pane, vec![line, "<CR>".into(), deletes]);
+        assert!(!world.unreadable, "deleted only once the box showed");
+        assert!(
+            world.job_at[2] >= Duration::from_secs(4),
+            "{:?}",
+            world.job_at
+        );
+    }
+}
+
+/// Scenario: An agent drops the deck's Enter, and draws the box empty only 8 seconds after it was sent the deletes, as on a machine with no CPU to spare. The deck waits for that and calls the line withdrawn, so its doorbell is not left suspended. When the transcript shows by then that the agent had taken the line after all, the attempt is Submitted instead.
+#[spec("inbox/doorbell/042")]
+#[test]
+fn doorbell_042_a_slow_agent_gets_time_to_show_the_box_empty() {
+    for taken in [false, true] {
+        let mut world = World::new();
+        world.enter = Enter::Drop;
+        world.hook = false;
+        world.before_job.push((
+            2,
+            Box::new(move |w| {
+                let line = w.composer.clone();
+                w.stale = Some(line.clone());
+                let at = w.now - w.start + Duration::from_secs(8);
+                w.at.push((
+                    at,
+                    Box::new(move |w| {
+                        w.stale = None;
+                        w.user_cells.extend(taken.then_some(line));
+                    }),
+                ));
+            }),
+        ));
+        let (outcome, line) = run(&mut world);
+        let expected = if taken {
+            Outcome::Submitted
+        } else {
+            Outcome::Withdrawn
+        };
+        assert_eq!(outcome, Ok(expected));
+        assert!(!world.cell.load().suspended());
+        let deletes = format!("<DEL×{}>", line.chars().count());
+        assert_eq!(world.pane, vec![line, "<CR>".into(), deletes]);
+    }
+}
+
+/// Scenario: The deck can no longer tell how the agent reads its input while its line is going in, so it writes nothing more and gives up with the line, or its head, in the box. Once it can tell again, it takes back what it typed and the doorbell can ring again. While it can't, it deletes nothing.
+#[spec("inbox/doorbell/037")]
+#[test]
+fn doorbell_037_a_line_left_when_the_input_mode_was_lost_is_taken_back() {
+    for staged in [false, true] {
+        let mut world = World::new();
+        world.caps.staged_head = staged.then_some(TOKEN_HEAD_CHARS);
+        world
+            .before_job
+            .push((0, Box::new(|w| w.mode = Err("unread"))));
+        let (outcome, line, left) = run_leaving(&mut world);
+        assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::ModeChanged)));
+        assert_eq!(world.pane.len(), 1, "{:?}", world.pane);
+        let left = left.expect("the line is left in the box");
+
+        world.now += Duration::from_secs(20);
+        assert!(matches!(
+            take_back(&mut world, &left),
+            Some(Outcome::Unresolved(_))
+        ));
+        assert_eq!(world.pane.len(), 1, "nothing deleted: {:?}", world.pane);
+        assert!(world.cell.load().suspended());
+
+        world.now += Duration::from_secs(20);
+        world.mode = Ok(());
+        assert_eq!(take_back(&mut world, &left), Some(Outcome::Withdrawn));
+        let typed = if staged {
+            TOKEN_HEAD_CHARS
+        } else {
+            line.chars().count()
+        };
+        assert_eq!(world.pane.last(), Some(&format!("<DEL×{typed}>")));
+        assert_eq!(world.composer, "");
+        assert_eq!(crs(&world), 0);
+        assert!(!world.cell.load().suspended(), "free to ring again");
+    }
+}
+
 /// Scenario: Three traces the token is there to tell apart: the screen still shows an empty composer while the user's copy of an earlier attempt's exact line sits in the agent; a history recall puts an older attempt's line in the composer instead of the deck's; and an agent whose terminal still echoes (cooked mode). None gets an Enter, and the cooked one gets no byte at all.
 #[spec("inbox/doorbell/043")]
 #[test]
@@ -894,20 +1573,20 @@ fn doorbell_043_a_draw_that_keeps_colliding_gives_up() {
             0
         }
     }
-    let aaaaaa = RingToken::parse("aaaaaa").unwrap();
-    assert_eq!(RingToken::from_draws(|| 0), aaaaaa);
+    let bbbbbb = RingToken::parse("bbbbbb").unwrap();
+    assert_eq!(RingToken::from_draws(|| 0), bbbbbb);
     let calls = std::cell::Cell::new(0);
     let ring = AttemptRing::default();
-    assert_eq!(pick_token(stuck(&calls), "screen aaaaaa text", &ring), None);
+    assert_eq!(pick_token(stuck(&calls), "screen bbbbbb text", &ring), None);
     assert_eq!(calls.get(), REPEATING);
-    ring.record(5, aaaaaa);
+    ring.record(5, bbbbbb);
     let calls = std::cell::Cell::new(0);
     assert_eq!(pick_token(stuck(&calls), "", &ring), None);
     assert_eq!(calls.get(), REPEATING);
 
     let world = World::new();
     let mut admission = world.admission();
-    admission.frame.text = "aaaaaa".to_string();
+    admission.frame.text = "bbbbbb".to_string();
     let (counter, ring, cell) = (
         AttemptCounter::default(),
         AttemptRing::default(),
@@ -926,7 +1605,7 @@ fn doorbell_043_a_draw_that_keeps_colliding_gives_up() {
     );
     assert!(matches!(admitted, Err(NotTyped::NoToken)), "{admitted:?}");
     assert_eq!(counter.allocate(), Some(1), "no attempt number was used");
-    assert_eq!(ring.lookup(aaaaaa), None, "nothing recorded");
+    assert_eq!(ring.lookup(bbbbbb), None, "nothing recorded");
     assert_eq!(cell.load(), Latch::Resolved(0, Resolution::NotTyped));
 }
 
@@ -1054,7 +1733,7 @@ fn doorbell_047_only_a_whole_user_message_of_the_line_is_a_transcript_echo() {
     );
 }
 
-/// Scenario: Staged typing with each write near its cap and a layout edge between the stages that stays dirty a while, then an agent that never draws the whole line. The writer is released by the deadline, Unresolved with the cell suspended, and no byte goes in after it.
+/// Scenario: Staged typing with each write near its cap and a layout edge between the stages that stays dirty a while, then an agent that never draws the whole line, with the user typing meanwhile (with nobody typing, a late echo is waited for longer). The writer is released by the deadline, the deck's text deleted before the user's goes in, Unresolved with the cell suspended, and no Enter goes in.
 #[spec("inbox/doorbell/049")]
 #[test]
 fn doorbell_049_one_deadline_covers_every_phase() {
@@ -1072,15 +1751,24 @@ fn doorbell_049_one_deadline_covers_every_phase() {
         }),
     ));
     // The rest is typed and the agent never draws it.
-    world
-        .before_job
-        .push((1, Box::new(|w| w.stale = Some(w.composer.clone()))));
+    world.before_job.push((
+        1,
+        Box::new(|w| {
+            w.stale = Some(w.composer.clone());
+            w.human_types("k");
+        }),
+    ));
     let start = world.now;
     let (outcome, line) = run(&mut world);
-    assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::Deadline)));
+    assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::EchoMismatch)));
     assert_eq!(
         world.pane,
-        vec![line[..9].to_string(), line[9..].to_string()]
+        vec![
+            line[..9].to_string(),
+            line[9..].to_string(),
+            format!("<DEL×{}>", line.chars().count()),
+            "k".to_string()
+        ]
     );
     assert!(world.released_at.unwrap() <= start + TXN_MAX);
     assert!(world.cell_at_release.unwrap().suspended());
@@ -1294,7 +1982,7 @@ fn doorbell_049_a_later_job_still_queued_is_taken_back_before_the_release() {
     assert_eq!(outcome, Ok(Outcome::Unresolved(Cause::Deadline)));
     assert!(stage.released_at.unwrap() <= start + TXN_MAX);
     assert_eq!(stage.pane, vec![line[..9].to_string()]);
-    assert_eq!(stage.taken_back, vec![Job::Line(line[9..].to_string())]);
+    assert_eq!(stage.taken_back, vec![Job::Paste(line[9..].to_string())]);
     assert_eq!(
         stage.cell_at_release,
         Some(Latch::Suspended(1, Cause::Deadline))
@@ -2114,7 +2802,7 @@ fn doorbell_058_a_dialog_or_a_changed_frame_at_the_head_gets_nothing_more() {
     assert_eq!(other.pane, vec![head_of(&line).to_string()]);
 }
 
-/// Scenario: After the token head is written, the screen never shows it, shows another token's head, or shows only part of the head; then, separately, part of the head first and the whole head 200 ms later. The first three end Unresolved with only the head written and nothing deleted; the last carries on to the rest and is Submitted.
+/// Scenario: After the token head is written, the screen never shows it, shows another token's head, or shows only part of the head; then, separately, part of the head first and the whole head 200 ms later. The first three end Unresolved with only the head written; the deck then deletes the head it typed, unless the screen shows another token's. The last carries on to the rest and is Submitted.
 #[spec("inbox/doorbell/058")]
 #[test]
 fn doorbell_058_a_head_echo_missing_or_not_the_deck_s_types_nothing_more() {
@@ -2130,7 +2818,11 @@ fn doorbell_058_a_head_echo_missing_or_not_the_deck_s_types_nothing_more() {
             Ok(Outcome::Unresolved(Cause::EchoMismatch)),
             "{shown:?}"
         );
-        assert_eq!(world.pane, vec![head_of(&line).to_string()], "{shown:?}");
+        let mut expected = vec![head_of(&line).to_string()];
+        if head_of(&line).starts_with(shown) {
+            expected.push("<DEL×8>".to_string());
+        }
+        assert_eq!(world.pane, expected, "{shown:?}");
     }
 
     let mut arriving = staged();
@@ -2300,7 +2992,7 @@ fn doorbell_058_the_rest_s_claim_at_the_head_boundary() {
     assert_eq!(queued.pane, vec![head_of(&line).to_string()]);
     assert_eq!(
         queued.taken_back,
-        vec![Job::Line(line[TOKEN_HEAD_CHARS..].to_string())]
+        vec![Job::Paste(line[TOKEN_HEAD_CHARS..].to_string())]
     );
     assert_eq!(
         queued.cell_at_release,
@@ -2366,14 +3058,14 @@ fn doorbell_058_the_rest_s_claim_at_the_head_boundary() {
                 t,
             );
             let actions = txn.on(Event::Frame(world.frame()), &mut world, t);
-            let Some(Action::Enqueue(Job::Line(rest), claim)) = actions
+            let Some(Action::Enqueue(Job::Paste(rest), claim)) = actions
                 .into_iter()
                 .find(|a| matches!(a, Action::Enqueue(..)))
             else {
                 panic!("the rest is queued on the head's echo");
             };
             assert!(claim.start(), "the writer takes the rest");
-            let accepted = if took { rest.len() } else { 0 };
+            let accepted = if took { paste_bytes(&rest).len() } else { 0 };
             let at = txn.deadline() + late;
             let actions = txn.on(Event::JobEnded { accepted, ok: took }, &mut world, at);
             assert!(
@@ -2391,5 +3083,106 @@ fn doorbell_058_the_rest_s_claim_at_the_head_boundary() {
             );
             assert_eq!(cell.load(), Latch::Suspended(1, Cause::Deadline));
         }
+    }
+}
+
+// ------------------------------------------------------------------------
+// The rest of a staged line as a paste (issue #2955)
+
+/// Scenario: Ring a staged agent whose bracketed paste is off at admission, then one that turns it off between admission and the head's seam, then one that turns it off after the head's echo. The first two get no byte; the third gets the head and its eight deletes and never the rest (Withdrawn). An unstaged agent with it off is rung as before.
+#[spec("inbox/doorbell/058")]
+#[test]
+fn doorbell_058_no_rest_is_typed_with_bracketed_paste_off() {
+    let mut admission = staged();
+    admission.paste_mode = false;
+    let (outcome, _) = run(&mut admission);
+    assert_eq!(outcome, Err(NotTyped::PasteModeOff));
+    assert!(admission.pane.is_empty());
+
+    let mut first = staged();
+    first
+        .before_seam
+        .push((0, Box::new(|w| w.paste_mode = false)));
+    let (outcome, _) = run(&mut first);
+    assert_eq!(outcome, Ok(Outcome::NothingWritten(NotTyped::PasteModeOff)));
+    assert!(first.pane.is_empty());
+
+    let mut second = staged();
+    second
+        .before_seam
+        .push((1, Box::new(|w| w.paste_mode = false)));
+    let (outcome, line) = run(&mut second);
+    assert_eq!(outcome, Ok(Outcome::Withdrawn));
+    assert_eq!(
+        second.pane,
+        vec![head_of(&line).to_string(), "<DEL×8>".to_string()]
+    );
+
+    let mut keys = World::new();
+    keys.paste_mode = false;
+    assert_eq!(run(&mut keys).0, Ok(Outcome::Submitted));
+}
+
+/// Scenario: The writer takes the head whole and then only the first bytes of the rest's paste, for every number of them. No Enter is sent, and whenever the deck takes its text back it presses delete once per character the agent shows, never for a marker's bytes.
+#[spec("inbox/doorbell/058")]
+#[test]
+fn doorbell_058_a_cut_paste_counts_its_text_and_not_its_markers() {
+    let (_, line) = run(&mut staged());
+    let rest = &line[TOKEN_HEAD_CHARS..];
+    let whole = paste_bytes(rest).len();
+    assert_eq!(whole, rest.len() + 12);
+    for cut in 0..whole {
+        let mut world = staged();
+        world.writes.extend([Write::Whole, Write::CutPaste(cut)]);
+        let (outcome, line) = run(&mut world);
+        assert!(
+            !world.pane.iter().any(|w| w == "<CR>"),
+            "{cut}: {:?}",
+            world.pane
+        );
+        let text = cut.saturating_sub(PASTE_START.len()).min(rest.len());
+        let shown = TOKEN_HEAD_CHARS + text;
+        assert_eq!(world.pane[0], head_of(&line), "{cut}");
+        assert_eq!(outcome, Ok(Outcome::Withdrawn), "{cut}: {:?}", world.pane);
+        assert_eq!(world.pane[2..], [format!("<DEL×{shown}>")], "{cut}");
+    }
+}
+
+/// Scenario: Admit a staged ring whose fetch command is long enough that Codex would fold the paste, and one whose command holds an escape character. Neither is admitted; a paste of exactly the limit is, and the unstaged line with the long command is admitted as before.
+#[spec("inbox/doorbell/058")]
+#[test]
+fn doorbell_058_a_rest_that_cannot_be_one_paste_is_refused_before_the_head() {
+    let admitted = |world: &World, command: String| {
+        let mut admission = world.admission();
+        admission.command = command;
+        admit(
+            &admission,
+            &AttemptCounter::default(),
+            &AttemptRing::default(),
+            &LatchCell::default(),
+            draws(),
+            &id(),
+            world.caps,
+            world.now,
+        )
+        .map(|_| ())
+    };
+    let room = PASTE_MAX_CHARS
+        - dot_agent_deck::doorbell::doorbell_line_naming(id().as_str(), "")
+            .chars()
+            .count();
+    let world = staged();
+    assert_eq!(admitted(&world, "x".repeat(room)), Ok(()));
+    assert_eq!(
+        admitted(&world, "x".repeat(room + 1)),
+        Err(NotTyped::CannotType("paste_too_long"))
+    );
+    assert_eq!(
+        admitted(&world, "deck\u{1b}[201~".into()),
+        Err(NotTyped::CannotType("paste_control_byte"))
+    );
+    assert_eq!(admitted(&World::new(), "x".repeat(room + 1)), Ok(()));
+    for control in (0u8..0x20).chain([0x7f]) {
+        assert!(paste_refusal(&format!("a{}b", char::from(control))).is_some());
     }
 }

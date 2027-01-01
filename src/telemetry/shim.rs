@@ -1,5 +1,5 @@
-//! The `PATH` shim that switches on Codex's and Devin's own telemetry at the
-//! moment they really start, however they are started.
+//! The `PATH` shim that switches on Codex's own telemetry at the moment it
+//! really starts, however it is started.
 //!
 //! With telemetry on, the daemon writes a small `sh` script per agent —
 //! each of [`PROGRAMS`] — into a directory of its own ([`install`]) and puts
@@ -83,14 +83,28 @@
 //! reach the shim, and neither does a command run before the agent by the
 //! same launch. Two more things it does not see: a task piped or redirected
 //! into the agent's standard input, and what a program it does run starts
-//! later. There is no shim on Windows.
+//! later.
+//!
+//! On Windows the shim is the deck's own program under the agent's name
+//! (`windows`, PRD #2828), and it stays until the agent has ended.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-#[cfg(unix)]
 use super::config::EnvMap;
+
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod command_line;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::install;
+#[cfg(windows)]
+pub(crate) use windows::{NpmLauncher, no_node, npm_launcher, npm_starts};
+#[cfg(windows)]
+use windows::{is_shim, launcher_is_certain, resolve, run};
 
 /// The deck's hidden subcommand the shim scripts run. Never in the help: it
 /// is handled before the command line is parsed.
@@ -99,7 +113,19 @@ pub const SUBCOMMAND: &str = "__telemetry-shim";
 /// The programs the shim stands in front of. OpenCode and Pi only for a
 /// Start over's fresh-start check (audit B3), and Antigravity's `agy` only
 /// for a restore's resume (#2629): the shim adds nothing to them otherwise.
-pub const PROGRAMS: [&str; 6] = ["agy", "claude", "codex", "devin", "opencode", "pi"];
+pub const PROGRAMS: [&str; 5] = ["agy", "claude", "codex", "opencode", "pi"];
+
+/// Programs an earlier deck's shim stood in front of. Devin support is gone
+/// (issue #2641), but a pane started before the upgrade keeps that deck's
+/// `devin` shim on its `PATH`, and it runs whichever deck is installed now. So
+/// the entrypoint still takes these names and runs the real program with
+/// nothing added, and [`install`] removes their shims.
+const RETIRED_PROGRAMS: [&str; 1] = ["devin"];
+
+/// Every name a shim, this deck's or an earlier one's, may have been made for.
+pub fn shimmed_programs() -> impl Iterator<Item = &'static str> {
+    PROGRAMS.into_iter().chain(RETIRED_PROGRAMS)
+}
 
 /// PRD #1790 stage 3: the program a restore spawn asks to resume, by the
 /// name the shim stands in front of ([`crate::agent_registry::ResumeSpec`]).
@@ -153,6 +179,10 @@ pub const REFUSED_AGENT_CANNOT_RESUME: &str = "agent-cannot-resume";
 /// A refusal's reason, of an automatic restore's request only: the agent's
 /// own arguments give it a task or run it without a person (review R1).
 pub const REFUSED_COMMAND_PROMPT: &str = "command-prompt";
+/// A refusal's reason: the program was not started at all, because it is not
+/// on `PATH` or the system would not run it (PRD #2828). The conversation is
+/// as it was, so the restore can be tried again.
+pub const REFUSED_PROGRAM_NOT_STARTED: &str = "program-not-started";
 
 /// The suffix of a token's claim: the one exclusive reservation a resume
 /// and a refusal share (audit S2).
@@ -166,7 +196,6 @@ pub const LOG_SUFFIX: &str = ".log";
 
 /// #2492: the most bytes of an acknowledgement [`ack_witness`] reads: a
 /// program name, a path and a length.
-#[cfg(unix)]
 const MAX_ACK_BODY: u64 = 8 * 1024;
 
 /// The longest resume token the shim accepts.
@@ -185,7 +214,6 @@ pub const MAX_TOKEN_LIFETIME_SECS: u64 = 60 * 60;
 pub const ACK_RETIRE_GRACE_SECS: u64 = 60 * 60;
 
 /// The most names one [`retire_expired`] call looks at.
-#[cfg(unix)]
 const MAX_RETIRE_LISTED: usize = 4 * MAX_ACK_ENTRIES;
 
 /// The resume acknowledgements' directory for the shim directory `shim_dir`
@@ -208,9 +236,8 @@ pub fn is_resume_token(token: &str) -> bool {
 pub const DIR_NAME: &str = "bin";
 
 /// The deck's run id, in the environment of every agent the deck started a
-/// run for, shim or not: what a Devin's per-run configuration is named for, so
-/// the daemon removes it when the run ends, and what a tool the agent runs
-/// joins its spans to the run by when `OTEL_RESOURCE_ATTRIBUTES` was removed
+/// run for, shim or not: what a tool the agent runs joins its spans to the run
+/// by when `OTEL_RESOURCE_ATTRIBUTES` was removed
 /// on the way (issue #1893). Blank for an agent the deck started no run for,
 /// so one inherited from another deck's agent does not pass through (#1902).
 pub const RUN_ID_ENV: &str = "DOT_AGENT_DECK_TELEMETRY_RUN_ID";
@@ -266,6 +293,12 @@ pub fn install(config_dir: &Path, deck: &str) -> std::io::Result<PathBuf> {
         file.sync_all()?;
         std::fs::rename(&staged, dir.join(name))?;
     }
+    for name in RETIRED_PROGRAMS {
+        let retired = dir.join(name);
+        if is_shim_file(&retired) {
+            let _ = std::fs::remove_file(&retired);
+        }
+    }
     Ok(dir)
 }
 
@@ -282,6 +315,69 @@ pub fn record_installed(dir: PathBuf) {
 /// when no installation succeeded: a restore then resumes nothing.
 pub fn installed_dir() -> Option<PathBuf> {
     INSTALLED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether the last [`install`] failed ([`record_missing`]).
+static MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Remember that the shim could not be installed, so that the user is told that
+/// an agent will not come back ([`is_missing`]).
+pub fn record_missing() {
+    MISSING.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether this daemon has no shim because it could not install one.
+pub fn could_not_install() -> bool {
+    MISSING.load(std::sync::atomic::Ordering::Relaxed) && installed_dir().is_none()
+}
+
+/// Whether there is no shim for `program` although this daemon installs one: it
+/// could not be written, or something took it away since.
+pub fn is_missing(program: &str) -> bool {
+    match installed_dir() {
+        Some(dir) => !dir.join(file_name(program)).is_file(),
+        None => could_not_install(),
+    }
+}
+
+/// The file the shim for `program` is, in its directory.
+pub fn file_name(program: &str) -> String {
+    format!("{program}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// What stands between the directories of a `PATH`.
+pub(crate) const SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
+/// Whether `entry`, one of a `PATH`, is the shim directory `shim`. Windows
+/// tells no two paths apart by case.
+fn is_entry(entry: &str, shim: &str) -> bool {
+    entry == shim || (cfg!(windows) && entry.to_lowercase() == shim.to_lowercase())
+}
+
+/// Whether `path` is a `PATH` that starts with the shim directory `shim`.
+pub(crate) fn leads(shim: &str, path: &str) -> bool {
+    path.split(SEPARATOR)
+        .next()
+        .is_some_and(|first| is_entry(first, shim))
+}
+
+/// `path` with the shim directory `shim` in front. An empty Unix `PATH` is the
+/// current directory, and stays so after the shim: `<shim>:` ends in an empty
+/// entry.
+pub(crate) fn in_front(shim: &str, path: &str) -> String {
+    format!("{shim}{SEPARATOR}{path}")
+}
+
+/// The `PATH` `current`, whose directories `separator` divides, with the shim
+/// directory `shim` in front and nowhere else. An absent or empty one gives
+/// `shim` alone.
+pub(crate) fn path_behind(shim: &str, current: Option<&OsStr>, separator: char) -> Option<String> {
+    let current = current.unwrap_or_default().to_str()?;
+    let rest = current
+        .split(separator)
+        .filter(|entry| !current.is_empty() && !is_entry(entry, shim));
+    let entries: Vec<&str> = std::iter::once(shim).chain(rest).collect();
+    Some(entries.join(&separator.to_string()))
 }
 
 /// The start of every shim script's second line, this build's and the
@@ -340,6 +436,10 @@ fn script(deck: &str, dir: &str, name: &str) -> String {
 /// holds the agent's arguments, not the deck's. `None` for any other
 /// invocation. Returns only when the program could not be run.
 pub fn run_if_invoked() -> Option<ExitCode> {
+    #[cfg(windows)]
+    if let Some((name, dir)) = windows::invoked_as() {
+        return Some(run(name, &dir, std::env::args_os().skip(1).collect()));
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(SUBCOMMAND)) {
         return None;
@@ -349,7 +449,7 @@ pub fn run_if_invoked() -> Option<ExitCode> {
         return Some(ExitCode::from(2));
     };
     let name = name.to_string_lossy().into_owned();
-    if dashes != "--" || !PROGRAMS.contains(&name.as_str()) {
+    if dashes != "--" || !shimmed_programs().any(|program| program == name) {
         eprintln!("dot-agent-deck: {SUBCOMMAND}: expected <program> <dir> -- <args>");
         return Some(ExitCode::from(2));
     }
@@ -358,7 +458,6 @@ pub fn run_if_invoked() -> Option<ExitCode> {
 
 /// What the shim runs: the real program, its arguments, and the variables
 /// removed from and set on its environment.
-#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
     program: PathBuf,
@@ -367,11 +466,15 @@ struct Plan {
     /// PRD #1858: variables set on the program, for the run it holds or the
     /// nested run it was given ([`super::nested::plan`]).
     set_env: Vec<(String, String)>,
+    /// PRD #2828: how many of `args` stand in front of the program's own, and
+    /// how many of its own in front of the other added ones. Windows hands the
+    /// own ones on as they were written ([`command_line`]).
+    #[cfg(windows)]
+    added: (usize, usize),
 }
 
 /// A restore spawn's one-shot resume request, as the shim's environment
 /// carries it: `None` fields are unset.
-#[cfg(unix)]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct ResumeRequest {
     agent: Option<String>,
@@ -382,7 +485,6 @@ struct ResumeRequest {
     automatic: bool,
 }
 
-#[cfg(unix)]
 impl ResumeRequest {
     fn from_env(env: &EnvMap) -> Self {
         Self {
@@ -416,91 +518,188 @@ impl ResumeRequest {
     }
 }
 
-#[cfg(unix)]
-fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
-    use std::os::unix::process::CommandExt;
-    let path = std::env::var_os("PATH");
-    let guard = std::env::var_os(GUARD_ENV);
-    let env = super::config::process_env();
-    // The request is read whether or not the telemetry decision can read the
-    // whole environment exactly: its own values are plain ASCII.
-    let resume = ResumeRequest::from_env(&env);
-    let fresh = ResumeRequest::fresh_from_env(&env);
-    // PRD #1790 PR C: this launch's mark, read from the program's own
-    // arguments before the plan adds to them.
-    let mark = crate::launch_mark::shim_mark(
-        name,
-        &args,
-        crate::hook_provenance::token_from_env().as_deref(),
-        std::env::var(crate::launch_mark::LAUNCH_MARK_ENV)
-            .ok()
-            .as_deref(),
-    );
-    let plan = match plan_with(
-        name,
-        dir,
-        args,
-        path.as_deref(),
-        guard.as_deref(),
-        exact_env().then_some(&env),
-        &Requests {
-            resume: &resume,
-            fresh: &fresh,
-        },
-        std::process::id(),
-    ) {
-        Ok(plan) => plan,
-        Err(Refused::NotFound) => {
-            eprintln!("{name}: command not found");
-            return ExitCode::from(127);
+/// What [`run`] starts, or the code to end with when it starts nothing.
+struct Decided {
+    plan: Plan,
+    /// [`GUARD_ENV`]'s value for the program.
+    guard: OsString,
+    /// The launch mark to leave on it.
+    mark: Option<String>,
+    /// The requests this call is the first to act on, for
+    /// [`Self::did_not_start`].
+    unsettled: Vec<String>,
+}
+
+impl Decided {
+    /// Decide what to run as `name`, called with `args`, from this process's
+    /// environment. Says why when that is nothing.
+    fn of(name: &str, dir: &Path, args: Vec<OsString>) -> Result<Self, ExitCode> {
+        let path = std::env::var_os("PATH");
+        let guard = std::env::var_os(GUARD_ENV);
+        let env = super::config::process_env();
+        // The request is read whether or not the telemetry decision can read the
+        // whole environment exactly: its own values are plain ASCII.
+        let resume = ResumeRequest::from_env(&env);
+        let fresh = ResumeRequest::fresh_from_env(&env);
+        let unsettled = unsettled_tokens(name, dir, [&resume, &fresh]);
+        // PRD #1790 PR C: this launch's mark, read from the program's own
+        // arguments before the plan adds to them.
+        let mark = crate::launch_mark::shim_mark(
+            name,
+            &args,
+            crate::hook_provenance::token_from_env().as_deref(),
+            std::env::var(crate::launch_mark::LAUNCH_MARK_ENV)
+                .ok()
+                .as_deref(),
+        );
+        let plan = plan_with(
+            name,
+            dir,
+            args,
+            path.as_deref(),
+            guard.as_deref(),
+            exact_env().then_some(&env),
+            &Requests {
+                resume: &resume,
+                fresh: &fresh,
+            },
+        );
+        let (why, code) = match plan {
+            Ok(plan) => {
+                return Ok(Self {
+                    plan,
+                    guard: guarded(guard.as_deref(), name),
+                    mark,
+                    unsettled,
+                });
+            }
+            Err(Refused::NotFound) => {
+                settle_not_started(dir, &unsettled);
+                ("command not found".to_string(), 127)
+            }
+            Err(Refused::Withheld) => (
+                format!(
+                    "not started: the deck restarted and did not bring this agent back on its own, because its command gives it a task or runs it without you, or because the deck could not check that it does not; restore it yourself from Interrupted work, or start {name} in a new pane"
+                ),
+                1,
+            ),
+            Err(Refused::TooManyHops) => (
+                format!(
+                    "not started: dot-agent-deck's telemetry shim was reached {MAX_HOPS} times in this process tree, so something keeps running it again instead of {name}; check the {name} entries on PATH"
+                ),
+                126,
+            ),
+        };
+        eprintln!("{name}: {why}");
+        Err(ExitCode::from(code))
+    }
+
+    /// The system did not start the program: say so in the acknowledgement of
+    /// the request this call acted on, which may read as applied by now.
+    fn did_not_start(&self, dir: &Path) {
+        settle_not_started(dir, &self.unsettled);
+    }
+
+    /// Give `command`, which starts the program, its environment.
+    fn prepare(&self, command: &mut std::process::Command) {
+        command.env(GUARD_ENV, &self.guard);
+        for key in &self.plan.remove_env {
+            command.env_remove(key);
         }
-        Err(Refused::Withheld) => {
-            eprintln!(
-                "{name}: not started: the deck restarted and did not bring this agent back on its own, because its command gives it a task or runs it without you, or because the deck could not check that it does not; restore it yourself from Interrupted work, or start {name} in a new pane"
-            );
-            return ExitCode::from(1);
+        for (key, value) in &self.plan.set_env {
+            command.env(key, value);
         }
-        Err(Refused::TooManyHops) => {
-            eprintln!(
-                "{name}: not started: dot-agent-deck's telemetry shim was reached {MAX_HOPS} times in this process tree, so something keeps running it again instead of {name}; check the {name} entries on PATH"
-            );
-            return ExitCode::from(126);
+        if let Some(mark) = &self.mark {
+            command.env(crate::launch_mark::LAUNCH_MARK_ENV, mark);
         }
+    }
+}
+
+/// The tokens of the `requests` for the program `name` that no call has acted
+/// on yet. A request that was applied to an earlier call in the same pane is
+/// not this one's to answer for.
+fn unsettled_tokens(name: &str, dir: &Path, requests: [&ResumeRequest; 2]) -> Vec<String> {
+    let tokens = requests
+        .into_iter()
+        .filter(|request| request.agent.as_deref() == Some(name))
+        .filter_map(|request| request.token.clone())
+        .filter(|token| is_resume_token(token) && token_usable(token, now_secs()));
+    let tokens: Vec<String> = tokens.collect();
+    if tokens.is_empty() {
+        return tokens;
+    }
+    let Ok(acks) = open_acks(dir, true) else {
+        return Vec::new();
     };
-    let mut command = std::process::Command::new(&plan.program);
-    command
-        .arg0(name)
-        .args(&plan.args)
-        .env(GUARD_ENV, guarded(guard.as_deref(), name));
-    for key in &plan.remove_env {
-        command.env_remove(key);
+    tokens
+        .into_iter()
+        .filter(|token| ack_state(&acks, token) == AckState::Unclaimed)
+        .collect()
+}
+
+/// PRD #2828: refuse each request of `tokens` as [`REFUSED_PROGRAM_NOT_STARTED`],
+/// because the program it was for never ran. A request the shim had applied
+/// before the system refused the program is refused after all:
+/// [`ack_state`] reads a refusal first. One already refused keeps its reason,
+/// and one another call claimed is left to that call.
+fn settle_not_started(dir: &Path, tokens: &[String]) {
+    if tokens.is_empty() {
+        return;
     }
-    for (key, value) in &plan.set_env {
-        command.env(key, value);
+    let Ok(acks) = open_acks(dir, true) else {
+        return;
+    };
+    for token in tokens {
+        let settles = match ack_state(&acks, token) {
+            AckState::Unclaimed => {
+                count_entries(&acks, MAX_ACK_ENTRIES) < MAX_ACK_ENTRIES
+                    && acks
+                        .create_new_owner_only(&format!("{token}{CLAIM_SUFFIX}"))
+                        .is_ok()
+            }
+            AckState::Resumed => true,
+            AckState::Pending | AckState::Refused => false,
+        };
+        if settles {
+            let _ = publish(
+                &acks,
+                token,
+                &format!("{token}{REFUSED_SUFFIX}"),
+                REFUSED_PROGRAM_NOT_STARTED,
+            );
+        }
     }
-    if let Some(mark) = mark {
-        command.env(crate::launch_mark::LAUNCH_MARK_ENV, mark);
-    }
-    let e = command.exec();
-    eprintln!("{name}: {e}");
-    ExitCode::from(if e.kind() == std::io::ErrorKind::NotFound {
+}
+
+/// Say that the program `name` could not be started, and how the shim ends.
+fn not_started(name: &str, error: &std::io::Error) -> ExitCode {
+    eprintln!("{name}: {error}");
+    ExitCode::from(if error.kind() == std::io::ErrorKind::NotFound {
         127
     } else {
         126
     })
 }
 
-#[cfg(not(unix))]
-fn run(name: &str, _dir: &Path, _args: Vec<OsString>) -> ExitCode {
-    eprintln!("{name}: the telemetry shim runs on Unix only");
-    ExitCode::from(127)
+#[cfg(unix)]
+fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    let decided = match Decided::of(name, dir, args) {
+        Ok(decided) => decided,
+        Err(code) => return code,
+    };
+    let mut command = std::process::Command::new(&decided.plan.program);
+    command.arg0(name).args(&decided.plan.args);
+    decided.prepare(&mut command);
+    let error = command.exec();
+    decided.did_not_start(dir);
+    not_started(name, &error)
 }
 
 /// Whether the decision can read every variable it uses exactly as the agent
 /// will: [`super::config::process_env`] leaves out a value that is not UTF-8,
 /// which for a configuration home or an `OTEL_*` variable would have the
 /// decision read another configuration than the agent's.
-#[cfg(unix)]
 fn exact_env() -> bool {
     std::env::vars_os().all(|(key, value)| {
         value.to_str().is_some()
@@ -511,7 +710,6 @@ fn exact_env() -> bool {
 }
 
 /// Why the shim runs no program.
-#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 enum Refused {
     /// No real program of that name on `PATH`.
@@ -527,10 +725,8 @@ enum Refused {
 
 /// The shim's plan for `name` called with `args`, with `PATH` = `path`,
 /// [`GUARD_ENV`] = `guard` and the environment `env` — `None` when it cannot
-/// be read exactly, which adds nothing; the program will have process id
-/// `pid`. A resume request is read from `env` ([`plan_with`]).
-#[cfg(unix)]
-#[cfg_attr(not(test), allow(dead_code))]
+/// be read exactly, which adds nothing. A resume request is read from `env` ([`plan_with`]).
+#[cfg(all(unix, test))]
 fn plan(
     name: &str,
     dir: &Path,
@@ -538,7 +734,6 @@ fn plan(
     path: Option<&OsStr>,
     guard: Option<&OsStr>,
     env: Option<&EnvMap>,
-    pid: u32,
 ) -> Result<Plan, Refused> {
     let resume = env.map(ResumeRequest::from_env).unwrap_or_default();
     let fresh = env.map(ResumeRequest::fresh_from_env).unwrap_or_default();
@@ -553,13 +748,11 @@ fn plan(
             resume: &resume,
             fresh: &fresh,
         },
-        pid,
     )
 }
 
 /// The one-shot requests a spawn's environment may carry: a restore's
 /// resume, a Start over's fresh start.
-#[cfg(unix)]
 struct Requests<'a> {
     resume: &'a ResumeRequest,
     fresh: &'a ResumeRequest,
@@ -567,7 +760,6 @@ struct Requests<'a> {
 
 /// [`plan`], with the resume request `resume` read separately from the
 /// environment the telemetry decision reads.
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn plan_with(
     name: &str,
@@ -577,7 +769,6 @@ fn plan_with(
     guard: Option<&OsStr>,
     env: Option<&EnvMap>,
     requests: &Requests<'_>,
-    pid: u32,
 ) -> Result<Plan, Refused> {
     let resume = requests.resume;
     let shimmed = guard.map(|g| g.to_string_lossy().into_owned());
@@ -644,7 +835,7 @@ fn plan_with(
                 && !is_passthrough(env)
                 && is_certain() =>
         {
-            additions(name, dir, &args, env, pid)
+            additions(name, &args, env)
         }
         _ => Vec::new(),
     };
@@ -661,6 +852,8 @@ fn plan_with(
     // PRD #1790 stage 3: the resume arguments go first of all, in front of
     // the embedded-mode pair too: Codex's `resume` is a subcommand.
     Ok(Plan {
+        #[cfg(windows)]
+        added: (resumed.len(), args.len()),
         program,
         args: resumed
             .into_iter()
@@ -676,7 +869,6 @@ fn plan_with(
 /// PRD #1858: make nested run `run`'s usage file in the deck's usage
 /// directory beside the shim directory `dir`, named for the daemon's lease
 /// in `env` ([`super::nested::USAGE_LEASE_ENV`]). Its path, or `None`.
-#[cfg(unix)]
 fn nested_usage_file(dir: &Path, env: &EnvMap, run: &str) -> Option<String> {
     let lease = super::config::non_empty(env, super::nested::USAGE_LEASE_ENV)?;
     super::nested::make_usage_file(dir.parent()?, run, lease)
@@ -686,7 +878,6 @@ fn nested_usage_file(dir: &Path, env: &EnvMap, run: &str) -> Option<String> {
 /// add nothing ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]): with telemetry
 /// off the shim is on its `PATH` only to resume a restore and to leave its
 /// launch mark.
-#[cfg(unix)]
 fn is_passthrough(env: &EnvMap) -> bool {
     env.get(crate::launch_mark::SHIM_PASSTHROUGH_ENV)
         .is_some_and(|v| v == "1")
@@ -695,7 +886,6 @@ fn is_passthrough(env: &EnvMap) -> bool {
 /// What a refused `request` makes of the program: run unchanged for a
 /// person's, and not run at all for the daemon's own automatic restore's
 /// (review R1).
-#[cfg(unix)]
 fn refused(request: &ResumeRequest) -> Result<Vec<OsString>, Refused> {
     if request.automatic {
         Err(Refused::Withheld)
@@ -709,7 +899,6 @@ fn refused(request: &ResumeRequest) -> Result<Vec<OsString>, Refused> {
 /// it unchanged; an automatic one is refused, except for a call without a
 /// task after the request was already applied (`applied`), which is not the
 /// launch the request was for.
-#[cfg(unix)]
 fn unable(
     request: &ResumeRequest,
     prompts: bool,
@@ -735,7 +924,6 @@ fn unable(
 /// counts as a task is refused, an inspection or not (B4-N1), and anything
 /// that keeps the request from being checked or applied is a refusal too
 /// ([`unable`]).
-#[cfg(unix)]
 fn resume_args(
     name: &str,
     dir: &Path,
@@ -774,7 +962,6 @@ fn resume_args(
 }
 
 /// How `name`'s conversations are resumed, if they can be.
-#[cfg(unix)]
 fn resume_spec(name: &str) -> Option<&'static crate::agent_registry::ResumeSpec> {
     crate::agent_registry::ALL
         .iter()
@@ -783,7 +970,6 @@ fn resume_spec(name: &str) -> Option<&'static crate::agent_registry::ResumeSpec>
 }
 
 /// How `name` is started over, if the shim knows.
-#[cfg(unix)]
 fn fresh_spec(name: &str) -> Option<&'static crate::agent_registry::FreshSpec> {
     crate::agent_registry::ALL
         .iter()
@@ -793,7 +979,6 @@ fn fresh_spec(name: &str) -> Option<&'static crate::agent_registry::FreshSpec> {
 
 /// Why a claimed resume `request` is refused for the agent's own `args`
 /// (`prompts`: they give it a task), or `None` when it is applied.
-#[cfg(unix)]
 fn resume_refusal(
     spec: Option<&crate::agent_registry::ResumeSpec>,
     request: &ResumeRequest,
@@ -810,7 +995,6 @@ fn resume_refusal(
 }
 
 /// [`resume_refusal`] for a claimed fresh-start `request`.
-#[cfg(unix)]
 fn fresh_refusal(
     spec: &crate::agent_registry::FreshSpec,
     request: &ResumeRequest,
@@ -834,7 +1018,6 @@ fn fresh_refusal(
 /// fresh-start `request` for a later one: the daemon's automatic request
 /// believes that only of a first argument that says so
 /// ([`crate::agent_registry::FreshSpec::opens_inspecting`]).
-#[cfg(unix)]
 fn fresh_inspects(
     spec: &crate::agent_registry::FreshSpec,
     request: &ResumeRequest,
@@ -848,14 +1031,12 @@ fn fresh_inspects(
 }
 
 /// Whether `token`'s request was applied already.
-#[cfg(unix)]
 fn was_applied(acks: &crate::platform::trusted_dir::TrustedDir, token: &str) -> bool {
     ack_state(acks, token) == AckState::Resumed
 }
 
 /// The shim refused a request: it published `<token>.refused`, or, for an
 /// automatic restore's, could not check or apply it ([`unable`]).
-#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 struct RequestRefused;
 
@@ -879,7 +1060,6 @@ struct RequestRefused;
 /// program found on `PATH` (it may be a script of the user's named after the
 /// agent): arguments such a script adds before it starts the agent by
 /// another path are not seen here (round-4 F3/B1).
-#[cfg(unix)]
 fn fresh_args(
     name: &str,
     dir: &Path,
@@ -971,7 +1151,6 @@ fn settle(
 /// other check of them, and a request that could not be claimed or whose
 /// acknowledgement could not be published is refused too ([`unable`]).
 /// `Err` when the request was refused.
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn settle_request(
     acks: &crate::platform::trusted_dir::TrustedDir,
@@ -1023,7 +1202,6 @@ fn settle_request(
 /// What [`applied`] reads: an applied resume of `name` (`spec`) into
 /// conversation `session`, the agent's own `args` and environment `env`,
 /// the request's `token`, and where the acknowledgements are.
-#[cfg(unix)]
 struct Applied<'a> {
     name: &'a str,
     spec: Option<&'a crate::agent_registry::ResumeSpec>,
@@ -1057,13 +1235,11 @@ struct Applied<'a> {
 /// witness ([`crate::agent_registry::WitnessSource::LogOption`]), which an
 /// automatic restore does not run without (PR #2646 audit A2); a log path
 /// is checked before anything is written to it.
-#[cfg(unix)]
 fn applied(
     resume: Applied<'_>,
     acks: &crate::platform::trusted_dir::TrustedDir,
 ) -> (String, Vec<OsString>, bool) {
     use crate::agent_registry::WitnessSource;
-    use std::os::unix::fs::MetadataExt as _;
     let name = resume.name;
     let plain = || (name.to_string(), Vec::new());
     let Some(witness) = resume.spec.and_then(|spec| spec.witness) else {
@@ -1109,8 +1285,7 @@ fn applied(
                     let path = resume.acks_path?.join(&file);
                     let text = one_line(&path).filter(|_| path.is_absolute())?;
                     let log = acks.create_new_owner_only(&file).ok()?;
-                    let meta = log.metadata().ok()?;
-                    let (dev, ino) = (meta.dev(), meta.ino());
+                    let (dev, ino) = crate::platform::trusted_dir::identity_of(&log).ok()?;
                     Some((format!("{name}\n{text}\n0 {dev} {ino}"), path))
                 };
                 match mark() {
@@ -1128,7 +1303,6 @@ fn applied(
 
 /// #2629: `file`, the log the agent's own arguments name, as an absolute
 /// path: relative to this process's directory, which the agent inherits.
-#[cfg(unix)]
 fn absolute_log_path(file: &Path) -> Option<PathBuf> {
     if file.is_absolute() {
         Some(file.to_path_buf())
@@ -1174,11 +1348,38 @@ fn empty_user_log(path: &Path) -> Option<(u64, u64)> {
     Some((meta.dev(), meta.ino()))
 }
 
+/// The Windows half, by owner and access list.
+#[cfg(windows)]
+fn empty_user_log(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    let open = |options: &mut std::fs::OpenOptions| {
+        let log = options
+            .read(true)
+            // A link itself, not what it leads to.
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if crate::platform::fsperm::only_this_user_writes(&log) {
+            Ok(log)
+        } else {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        }
+    };
+    match open(&mut std::fs::OpenOptions::new()) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let log = open(std::fs::OpenOptions::new().write(true).create(true)).ok()?;
+    log.set_len(0).ok()?;
+    crate::platform::trusted_dir::identity_of(&log).ok()
+}
+
 /// #2492: the witness file and its length at the agent's start, as the
 /// applied acknowledgement of `token` names them ([`applied`]); `None`
 /// for one that names none, or that cannot be read (a regular file, at most
 /// [`MAX_ACK_BODY`] bytes, never through a link).
-#[cfg(unix)]
 pub(crate) fn ack_witness(
     acks: &crate::platform::trusted_dir::TrustedDir,
     token: &str,
@@ -1214,7 +1415,6 @@ pub(crate) fn ack_witness(
 /// Write `body` and a newline to a staging file beside `name` in `acks`,
 /// owner-only and synced, then link it to `name`, which fails when `name`
 /// exists: a reader sees no file or the whole one, never part of one.
-#[cfg(unix)]
 fn publish(
     acks: &crate::platform::trusted_dir::TrustedDir,
     token: &str,
@@ -1223,7 +1423,7 @@ fn publish(
 ) -> std::io::Result<()> {
     use std::io::Write;
     let staged = format!(".{token}.tmp");
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     if test_seams::fail_publish() {
         return Err(std::io::Error::other("publish failure (test seam)"));
     }
@@ -1241,7 +1441,6 @@ fn publish(
 
 /// How many entries `acks` holds, counting at most `limit` (and `limit` when
 /// it cannot be listed, so a directory that cannot be read admits nothing).
-#[cfg(unix)]
 fn count_entries(acks: &crate::platform::trusted_dir::TrustedDir, limit: usize) -> usize {
     let Ok(mut stream) = acks.stream() else {
         return limit;
@@ -1263,7 +1462,6 @@ fn count_entries(acks: &crate::platform::trusted_dir::TrustedDir, limit: usize) 
 /// `create`, opened without following a link and verified owner-only. Every
 /// later operation is relative to the held descriptor, so a directory renamed
 /// or replaced by a link after this cannot redirect one.
-#[cfg(unix)]
 pub(crate) fn open_acks(
     shim_dir: &Path,
     create: bool,
@@ -1295,7 +1493,6 @@ pub enum AckState {
 
 /// Where `token` stands in the held acknowledgements directory `acks`: each
 /// name looked at without following a link, and only a regular file counts.
-#[cfg(unix)]
 pub(crate) fn ack_state(acks: &crate::platform::trusted_dir::TrustedDir, token: &str) -> AckState {
     use crate::platform::trusted_dir::EntryKind;
     let is_file = |name: &str| {
@@ -1317,7 +1514,6 @@ pub(crate) fn ack_state(acks: &crate::platform::trusted_dir::TrustedDir, token: 
 /// that did not take ([`crate::work_journal::ShimOutcome`]): [`ack_state`],
 /// with a refusal's reason read from its acknowledgement (a regular file, at
 /// most a line's worth, never through a link).
-#[cfg(unix)]
 pub(crate) fn ack_outcome(
     acks: &crate::platform::trusted_dir::TrustedDir,
     token: &str,
@@ -1338,6 +1534,7 @@ pub(crate) fn ack_outcome(
                 Ok(REFUSED_SESSION_ID_INVALID) => ShimOutcome::SessionIdInvalid,
                 Ok(REFUSED_AGENT_CANNOT_RESUME) => ShimOutcome::AgentCannotResume,
                 Ok(REFUSED_COMMAND_PROMPT) => ShimOutcome::CommandPrompt,
+                Ok(REFUSED_PROGRAM_NOT_STARTED) => ShimOutcome::ProgramNotStarted,
                 _ => ShimOutcome::Refused,
             }
         }
@@ -1369,14 +1566,12 @@ pub fn token_expiry(token: &str) -> Option<u64> {
 /// only until it, and only when that expiry is within
 /// [`MAX_TOKEN_LIFETIME_SECS`] of `now`. A token of another form has no time
 /// bound; the admission bound ([`MAX_ACK_ENTRIES`]) is what limits those.
-#[cfg(unix)]
 fn token_usable(token: &str, now: u64) -> bool {
     token_expiry(token)
         .is_none_or(|expiry| expiry >= now && expiry <= now.saturating_add(MAX_TOKEN_LIFETIME_SECS))
 }
 
 /// Seconds since the Unix epoch, now.
-#[cfg(unix)]
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1390,7 +1585,6 @@ fn now_secs() -> u64 {
 /// ([`token_usable`]), so its files are no longer what stops a replay.
 /// Files of a token of another form are never removed. Looks at most
 /// [`MAX_RETIRE_LISTED`] names per call. Answers how many entries remain.
-#[cfg(unix)]
 pub(crate) fn retire_expired(acks: &crate::platform::trusted_dir::TrustedDir, now: u64) -> usize {
     let Ok(mut stream) = acks.stream() else {
         return MAX_ACK_ENTRIES;
@@ -1438,25 +1632,9 @@ pub(crate) mod test_seams {
 
 /// The arguments the deck puts in front of `name`'s own `args`, or none —
 /// whatever goes wrong deciding them, a panic included, is "none".
-#[cfg(unix)]
-fn additions(name: &str, dir: &Path, args: &[OsString], env: &EnvMap, pid: u32) -> Vec<String> {
+fn additions(name: &str, args: &[OsString], env: &EnvMap) -> Vec<String> {
     let decide = || match name {
         "codex" => super::launch::codex_args(args, env),
-        "devin" => {
-            // A nested Devin's file is named for the run it was started
-            // from, whose end removes it (PRD #1858).
-            let run_id = super::config::non_empty(env, super::nested::PARENT_RUN_ID_ENV)
-                .or_else(|| super::config::non_empty(env, RUN_ID_ENV));
-            let (Some(run_id), Some(config_dir)) = (run_id, dir.parent()) else {
-                return Vec::new();
-            };
-            let run = super::launch::DevinRun {
-                run_id,
-                config_dir,
-                pid,
-            };
-            super::launch::devin_args(args, env, &run).unwrap_or_default()
-        }
         _ => Vec::new(),
     };
     let quiet = std::panic::take_hook();
@@ -1467,7 +1645,6 @@ fn additions(name: &str, dir: &Path, args: &[OsString], env: &EnvMap, pid: u32) 
 }
 
 /// `guard` with `name` added.
-#[cfg(unix)]
 fn guarded(guard: Option<&OsStr>, name: &str) -> OsString {
     match guard.filter(|g| !g.is_empty()) {
         Some(g) => {
@@ -1510,13 +1687,31 @@ fn resolve(name: &str, path: Option<&OsStr>, dir: &Path) -> Option<PathBuf> {
 /// from a `PATH` a deck put its shim directory on asks this too, or it runs
 /// the shim as the agent.
 pub fn is_shim_file(path: &Path) -> bool {
+    #[cfg(windows)]
+    if is_shim(path) {
+        return true;
+    }
     head(path).is_some_and(|h| is_shim_script(&h))
+}
+
+/// PRD #2828: whether a process that runs `program` is a shim waiting for the
+/// agent it started, and so not that agent, although it has its name. Only on
+/// Windows: elsewhere the shim becomes the agent.
+pub(crate) fn waits_for_an_agent(program: &Path) -> bool {
+    cfg!(windows) && is_shim_file(program)
+}
+
+/// PRD #2828: the program process `pid` runs, for whoever tells an agent by
+/// its program's name. `None` also for a shim that waits for its agent
+/// ([`waits_for_an_agent`]).
+pub(crate) fn agent_program_of(pid: u32) -> Option<PathBuf> {
+    crate::platform::proc::executable_of(pid).filter(|program| !waits_for_an_agent(program))
 }
 
 /// What a file says of itself to [`read_script`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Script {
-    /// A deck's shim script, for this program of [`PROGRAMS`].
+    /// A deck's shim script, for this program of [`shimmed_programs`].
     Shim(&'static str),
     /// Not a shim script.
     Other,
@@ -1542,8 +1737,7 @@ pub fn read_script(path: &Path) -> Script {
             .is_some_and(|line| line.starts_with(MARKER.as_bytes()));
     match (is_shim_script(&head), marked) {
         (false, false) => Script::Other,
-        (true, true) => PROGRAMS
-            .into_iter()
+        (true, true) => shimmed_programs()
             .find(|name| {
                 let call = format!(" {SUBCOMMAND} {name} ");
                 head.split(|b| *b == b'\n').any(|line| {
@@ -1711,8 +1905,8 @@ fn is_nix_store_path(canonical: &Path) -> bool {
     canonical.starts_with("/nix/store/")
 }
 
-/// Whether `text`, a script, names neither `HOME` (which `CODEX_HOME` and
-/// `XDG_CONFIG_HOME` contain) nor an `OTEL_` variable, the configuration the
+/// Whether `text`, a script, names neither `HOME` (which `CODEX_HOME`
+/// contains) nor an `OTEL_` variable, the configuration the
 /// decision reads. A check of the text, not of what the script does: a name
 /// the script computes or splits, and a script that runs another one that
 /// sets them, are not caught.
@@ -1736,6 +1930,35 @@ fn is_executable_file(path: &Path) -> bool {
     };
     // SAFETY: `c_path` is a NUL-terminated path that outlives the call.
     unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn the_shim_leads_a_path_once() {
+        let behind = |path: &str, separator| path_behind("shim", Some(path.as_ref()), separator);
+        assert_eq!(path_behind("shim", None, ';').as_deref(), Some("shim"));
+        assert_eq!(behind("", ';').as_deref(), Some("shim"));
+        assert_eq!(behind("shim", ';').as_deref(), Some("shim"));
+        assert_eq!(
+            behind("shim;one;shim;two", ';').as_deref(),
+            Some("shim;one;two")
+        );
+        // A Windows path holds a colon.
+        assert_eq!(
+            behind(r"C:\one;D:\two", ';').as_deref(),
+            Some(r"shim;C:\one;D:\two")
+        );
+        // An empty entry is kept as it was: it means something on Unix.
+        assert_eq!(behind("one::two", ':').as_deref(), Some("shim:one::two"));
+
+        let path = in_front("shim", "one");
+        assert!(leads("shim", &path) && leads("shim", "shim"));
+        assert!(!leads("shim", "one") && !leads("shim", "shimmy") && !leads("shim", ""));
+        assert_eq!(leads("shim", "SHIM"), cfg!(windows));
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -2301,6 +2524,64 @@ mod tests {
         );
     }
 
+    /// PRD #2828: a request whose program never ran is refused
+    /// `program-not-started`, whether nothing had acted on it yet (the program
+    /// is missing) or the shim had just applied it (the system refused the
+    /// program). A request an earlier call acted on, and a refusal with
+    /// another reason, are left as they are.
+    #[test]
+    fn a_program_that_did_not_start_refuses_its_request() {
+        use crate::work_journal::ShimOutcome;
+        let f = fixture();
+        let acks = open_acks(&f.shim, true).unwrap();
+        let request = || ResumeRequest {
+            agent: Some("claude".into()),
+            session: Some(RESUME_ID.to_string()),
+            token: mint_token(now_secs(), 60),
+            automatic: false,
+        };
+        let none = ResumeRequest::default();
+        let token = |request: &ResumeRequest| request.token.clone().unwrap();
+
+        let missing = request();
+        let own = unsettled_tokens("claude", &f.shim, [&missing, &none]);
+        assert_eq!(own, vec![token(&missing)]);
+        assert!(
+            unsettled_tokens("codex", &f.shim, [&missing, &none]).is_empty(),
+            "another program's request is not this one's"
+        );
+        settle_not_started(&f.shim, &own);
+        assert_eq!(
+            ack_outcome(&acks, &token(&missing)),
+            ShimOutcome::ProgramNotStarted
+        );
+
+        let blocked = request();
+        let own = unsettled_tokens("claude", &f.shim, [&none, &blocked]);
+        let applied = resume_args("claude", &f.shim, &[], &blocked, None);
+        assert_eq!(applied, Ok(os(&["--resume", RESUME_ID])));
+        assert_eq!(ack_state(&acks, &token(&blocked)), AckState::Resumed);
+        assert!(
+            unsettled_tokens("claude", &f.shim, [&blocked, &none]).is_empty(),
+            "a later call in the pane does not answer for it"
+        );
+        settle_not_started(&f.shim, &own);
+        assert_eq!(
+            ack_outcome(&acks, &token(&blocked)),
+            ShimOutcome::ProgramNotStarted
+        );
+
+        let conflicting = request();
+        let own = unsettled_tokens("claude", &f.shim, [&conflicting, &none]);
+        let args = os(&["--resume", "another"]);
+        let _ = resume_args("claude", &f.shim, &args, &conflicting, None);
+        settle_not_started(&f.shim, &own);
+        assert_eq!(
+            ack_outcome(&acks, &token(&conflicting)),
+            ShimOutcome::ResumeArgsConflict
+        );
+    }
+
     /// B4-N1: an automatic request is held to the prompt check before anything
     /// reads its arguments as an inspection, so an option's value that names a
     /// managing subcommand (`pi --name list ... '<task>'`) does not run the
@@ -2522,7 +2803,6 @@ mod tests {
                 vec!["--agent", "debug", "--prompt", "x"],
             ),
             ("pi-option", "pi", vec!["--prompt=do it"]),
-            ("devin-option", "devin", vec!["--model", "x"]),
             ("claude-print", "claude", vec!["-p", "do it"]),
         ] {
             assert_eq!(
@@ -3031,16 +3311,15 @@ mod tests {
                 Some(&self.path()),
                 None,
                 Some(env),
-                42,
             )
         }
     }
 
-    /// Scenario: Install the launch shim and inspect its directory and scripts. Claude, Codex and Devin scripts are present with owner-only permissions.
+    /// Scenario: Install the launch shim and inspect its directory and scripts. Claude and Codex scripts are present with owner-only permissions.
     #[test]
     fn the_shim_directory_and_its_scripts_are_owner_only() {
         let f = fixture();
-        for name in ["claude", "codex", "devin"] {
+        for name in ["claude", "codex"] {
             assert!(f.shim.join(name).is_file(), "missing {name} shim");
         }
         assert_eq!(f.shim, f.telemetry.join(DIR_NAME));
@@ -3166,8 +3445,7 @@ mod tests {
                 Vec::new(),
                 Some(&only_shim),
                 None,
-                Some(&f.env(&[])),
-                1
+                Some(&f.env(&[]))
             ),
             Err(Refused::NotFound)
         );
@@ -3265,6 +3543,32 @@ mod tests {
         assert_eq!(args[4..], ["--model", "m", c, set]);
     }
 
+    /// Issue #2641: a pane started before Devin support went keeps an earlier
+    /// deck's `devin` script on its `PATH`. The script still runs the real
+    /// program with its arguments as they came, a restart's install takes the
+    /// script away, and a file of that name which is no deck's shim stays.
+    #[test]
+    fn a_retired_programs_shim_runs_it_unchanged_and_is_removed_by_an_install() {
+        let f = fixture();
+        assert!(!f.shim.join("devin").exists(), "none is written any more");
+        executable(&f.real.join("devin"));
+        let old = script("/deck", f.shim.to_str().unwrap(), "devin");
+        crate::test_isolation::write_script(f.shim.join("devin"), &old).unwrap();
+        std::fs::set_permissions(f.shim.join("devin"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        assert_eq!(read_script(&f.shim.join("devin")), Script::Shim("devin"));
+        let plan = f.plan("devin", &["--yolo", "a b"], &f.env(&[])).unwrap();
+        assert_eq!(plan.program, f.real.join("devin"));
+        assert_eq!(plan.args, os(&["--yolo", "a b"]));
+        assert!(plan.remove_env.is_empty());
+
+        install(&f.telemetry, "/deck").unwrap();
+        assert!(!f.shim.join("devin").exists());
+        std::fs::write(f.shim.join("devin"), "#!/bin/sh\nexit 0\n").unwrap();
+        install(&f.telemetry, "/deck").unwrap();
+        assert!(f.shim.join("devin").exists(), "not a deck's shim");
+    }
+
     /// Every way the decision declines runs the program with its own
     /// arguments, unchanged.
     #[test]
@@ -3301,16 +3605,8 @@ mod tests {
         ] {
             unchanged("codex", f.plan("codex", &args, &f.env(pairs)));
         }
-        for pairs in [
-            &[("OTEL_SDK_DISABLED", "true")][..],
-            &[(RUN_ID_ENV, "")][..],
-            &[(RUN_ID_ENV, "../../etc")][..],
-            &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c?token=1")][..],
-        ] {
-            unchanged("devin", f.plan("devin", &args, &f.env(pairs)));
-        }
         // The guard: this program was shimmed further up its process tree.
-        let guard = OsString::from("devin:codex");
+        let guard = OsString::from("claude:codex");
         assert_eq!(
             without_set_env(plan(
                 "codex",
@@ -3318,8 +3614,7 @@ mod tests {
                 os(&args),
                 Some(&f.path()),
                 Some(&guard),
-                Some(&f.env(&[])),
-                1
+                Some(&f.env(&[]))
             )),
             Ok(Plan {
                 program: f.real.join("codex"),
@@ -3328,49 +3623,16 @@ mod tests {
                 set_env: Vec::new(),
             })
         );
-        // A failure inside the decision: Devin's file cannot be written.
-        std::fs::write(f.telemetry.join(format!("devin-{RUN}-42.json")), "taken").unwrap();
-        unchanged("devin", f.plan("devin", &args, &f.env(&[])));
     }
 
     #[test]
     fn the_guard_names_only_what_was_shimmed() {
-        let f = fixture();
         let codex_shimmed = OsString::from("codex");
-        let devin = plan(
-            "devin",
-            &f.shim,
-            Vec::new(),
-            Some(&f.path()),
-            Some(&codex_shimmed),
-            Some(&f.env(&[])),
-            1,
-        )
-        .unwrap();
-        assert_eq!(devin.args[0], "--config", "a Devin run by Codex is shimmed");
         assert_eq!(guarded(None, "codex"), "codex");
         assert_eq!(guarded(Some(OsStr::new("")), "codex"), "codex");
-        assert_eq!(guarded(Some(&codex_shimmed), "devin"), "codex:devin");
+        assert_eq!(guarded(Some(&codex_shimmed), "claude"), "codex:claude");
     }
 
-    #[test]
-    fn devin_gets_a_config_named_for_the_run_and_the_process() {
-        let f = fixture();
-        let plan = f.plan("devin", &["--yolo"], &f.env(&[])).unwrap();
-        let config = f.telemetry.join(format!("devin-{RUN}-42.json"));
-        assert_eq!(
-            plan.args,
-            [
-                OsString::from("--config"),
-                config.clone().into_os_string(),
-                OsString::from("--yolo")
-            ]
-        );
-        assert!(config.is_file());
-        super::super::launch::remove_run_config_files(&f.telemetry, RUN);
-        assert!(!config.exists(), "the daemon removes it with the run");
-        assert!(f.shim.join("devin").exists(), "and leaves the shim alone");
-    }
     /// Two deck installations on one `PATH`, and a shim script copied or
     /// hard-linked outside its directory: each is passed over, so the real
     /// program is found and nothing runs the shim again.
@@ -3400,7 +3662,7 @@ mod tests {
             resolve("codex", Some(&path), &f.shim),
             Some(f.real.join("codex"))
         );
-        assert!(is_shim_script(script("/d", "/x", "devin").as_bytes()));
+        assert!(is_shim_script(script("/d", "/x", "pi").as_bytes()));
         assert!(!is_shim_script(b"#!/bin/sh\nexec codex \"$@\"\n"));
     }
 
@@ -3515,7 +3777,6 @@ mod tests {
                         Some(&path),
                         None,
                         Some(&env),
-                        1,
                     )
                     .map(|plan| plan.args)
                 };
@@ -3609,7 +3870,6 @@ mod tests {
                 Some(&f.path()),
                 Some(guard),
                 Some(&f.env(&[])),
-                1,
             )
         };
         assert!(run(&hops(MAX_HOPS - 1)).is_ok());
@@ -3712,7 +3972,6 @@ mod tests {
         let args = ["exec"];
         let gets = |name: &str| f.plan(name, &args, &f.env(&[])).unwrap().args.len() > args.len();
         assert!(gets("codex"), "a native program");
-        assert!(gets("devin"), "Devin's too");
         let wrapper = f.real.join("codex");
         npm_codex(root, &wrapper);
         assert!(gets("codex"), "npm's Codex launcher");
@@ -3745,15 +4004,13 @@ mod tests {
             std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(!gets("codex"), "{what}");
         }
-        npm_codex(root, &f.real.join("devin"));
-        assert!(!gets("devin"), "npm's Codex launcher is Codex's only");
         executable(&wrapper);
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o111)).unwrap();
         if std::fs::File::open(&wrapper).is_err() {
             assert!(!gets("codex"), "unreadable");
         }
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let inexact = plan("codex", &f.shim, os(&args), Some(&f.path()), None, None, 1);
+        let inexact = plan("codex", &f.shim, os(&args), Some(&f.path()), None, None);
         assert_eq!(
             inexact,
             Ok(Plan {
@@ -3840,7 +4097,6 @@ mod tests {
             ("opencode", vec!["--continue"]),
             ("opencode", vec!["--session", "ses_1"]),
             ("pi", vec!["--resume"]),
-            ("devin", vec!["-r", NEW_ID]),
         ] {
             let f = fixture();
             let planned = f.plan(program, &args, &fresh(program, "fresh-3")).unwrap();
@@ -3871,8 +4127,8 @@ mod tests {
             .plan("codex", &["--model", "x"], &fresh("codex", "fresh-4"))
             .unwrap();
         assert_eq!(again.args, os(&["--model", "x"]));
-        // Codex, OpenCode, Pi and Devin: applied with no new arguments.
-        for program in ["codex", "opencode", "pi", "devin"] {
+        // Codex, OpenCode and Pi: applied with no new arguments.
+        for program in ["codex", "opencode", "pi"] {
             let f = fixture();
             let planned = f.plan(program, &[], &fresh(program, "fresh-5")).unwrap();
             assert!(planned.args.is_empty(), "{program}: {planned:?}");

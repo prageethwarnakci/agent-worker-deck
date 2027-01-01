@@ -120,13 +120,14 @@ codex = true
 question_after_minutes = 10
 ```
 
-`config set` rewrites the keys above and keeps the rest of the file, such as the [agent cards' `[catalog]`](desktop/agent-cards-catalog.md); a comment inside one of their tables, such as `[bell]`, can be lost.
+`config set` rewrites the keys above and keeps the rest of the file; a comment inside one of their tables, such as `[bell]`, can be lost.
 
 **When the file cannot be used.** A file that does not parse, or gives a key above a value of the wrong type, is read as the defaults: the TUI and `config` print `Invalid config at <path>: <error>`, and `config set` refuses to save over a parse error (`Not saving config at <path>: it is not valid TOML …`). Fix the file by hand first. Meanwhile the daemon holds the doorbell off for Claude Code and Codex ([`turned_off`](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)).
 
 - **A link whose target is missing** (`config.toml` or the config folder) prints `Failed to read config at <path>: it is a link whose target is missing`, and `config get` then shows the default, not what the daemon uses. Restore the target before running `config set`.
 - **A config folder on a drive that is not mounted** looks like a first run, and `config set` writes a file the drive hides once mounted: mount it first.
-- **`Not saving config at <path>: another program was saving it …; try again`** means the Card actions editor was saving at the same time; run it again ([When a save is refused](desktop/agent-cards-catalog.md#when-a-save-is-refused)).
+- **`Not saving config at <path>: another program was saving it …; try again`** means another `config set` was saving at the same time; run it again.
+- **A `[catalog]` table left from a release with agent cards** is ignored. You can delete it.
 
 ## Create a project configuration
 
@@ -178,7 +179,7 @@ When the project already has the file, the control reads **Update** (**Update co
 | `worker_response_timeout_minutes` | integer | `120` | How long a delegated worker may go without `work-done` before its orchestrator is told. `1`–`10080`; `0` turns it off; a larger value is ignored and `120` used ([Idle Workers & Notifications](idle-workers-and-notifications.md)). |
 | `[[orchestrations]]` | array of tables | none | Orchestration definitions ([configuration reference](orchestration-config.md#configuration-reference)). |
 | `[features]` | table | | `experimental = true` or `false` (default). See [Turn on experimental features](#turn-on-experimental-features). |
-| `[fleet_view]` | table | | `guidance` for [Fleet view](fleet-view.md) dispatchers. See [Tell dispatchers what to show in Fleet](#tell-dispatchers-what-to-show-in-fleet). |
+| `[fleet_view]` | table | | `guidance` for the [Brief](brief.md) agents compose. See [Tell agents what to show in their Brief](#tell-agents-what-to-show-in-their-brief). |
 | `[[modes]]` | | | Ignored. `validate` warns `workspace modes were removed (#1199); this block is ignored and can be deleted`: delete the block. |
 
 Unknown keys are ignored without a warning, so a misspelled key keeps its default. The deck starts an orchestration only after you approve its roles, and asks again when a role changes ([Approving Project Commands](project-trust.md)).
@@ -195,19 +196,19 @@ name = "team"
 
 Scheduled tasks live in `schedules.toml`, not here ([Schedules](scheduled-tasks.md)).
 
-### Tell dispatchers what to show in Fleet
+### Tell agents what to show in their Brief
 
-`[fleet_view]` holds one key, `guidance`: text telling the dispatchers that compose a [Fleet view](fleet-view.md) in this repository what their views should hold. `dot-agent-deck fleet catalog` prints it under **Guidance for this repository**.
+`[fleet_view]` holds one key, `guidance`: text telling the agents in this repository what their [Brief](brief.md), the page each composes for you in the desktop app, should hold. `dot-agent-deck brief catalog` prints it under **Guidance for this repository**.
 
 ```toml
 [fleet_view]
 guidance = """
-For each issue the view shows, say whether it is ready to start and, if not, why.
+For each issue the page shows, say whether it is ready to start and, if not, why.
 Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
 """
 ```
 
-Put it at the end of the file, after every top-level key; `validate` and `fleet catalog` warn when a key ends up under it or the table holds anything but text `guidance`. It is plain text up to 8000 characters, read each time from the folder `fleet catalog` runs in. A view that breaks the catalog's rules is refused whatever the guidance says. **Review a repository's guidance before you trust it**: it can sway the dispatcher.
+Put it at the end of the file, after every top-level key; `validate` and `brief catalog` warn when a key ends up under it or the table holds anything but text `guidance`. It is plain text up to 8000 characters, read each time from the folder `brief catalog` runs in. A Brief that breaks the catalog's rules is refused whatever the guidance says. **Review a repository's guidance before you trust it**: it can sway the agent.
 
 ### Subscribe to announcements and job pools
 
@@ -245,7 +246,7 @@ Names are 1–64 lowercase letters, digits or hyphens, starting with a letter or
 
 ## Turn on experimental features
 
-Some new surfaces ship behind one switch, `experimental`, off by default. In the desktop app it adds the Dashboard's [Fleet view](fleet-view.md); in the TUI, an `experimental: on` label on the bottom row.
+A feature that is still being tried out can ship behind one switch, `experimental`, off by default. In this release the switch adds an `experimental: on` label on the TUI's bottom row, and nothing in the desktop app.
 
 For the TUI and the daemon, set it in the project's `.dot-agent-deck.toml`:
 
@@ -324,7 +325,11 @@ For other problems, see [Troubleshooting](troubleshooting.md).
 
 ## Sections that moved to other pages
 
-These headings moved to other pages; each keeps a pointer here so older links still land.
+These headings moved or were renamed; each keeps a pointer here so older links still land.
+
+### Tell dispatchers what to show in Fleet
+
+Renamed to [Tell agents what to show in their Brief](configuration.md#tell-agents-what-to-show-in-their-brief).
 
 ### Paths and endpoints
 

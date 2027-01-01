@@ -1032,8 +1032,13 @@ impl Fixture {
     pub fn flag(&self, suffix: &str) {
         fs::write(self.path(suffix), "").unwrap();
     }
+    /// Write `value` for the stand-in to read. It polls for these files, so
+    /// each appears whole, by a rename: one created and then filled can be
+    /// read, and taken away, while it is still empty.
     pub fn setting(&self, suffix: &str, value: &str) {
-        fs::write(self.path(suffix), value).unwrap();
+        let whole = self.path(&format!("{suffix}.writing"));
+        fs::write(&whole, value).unwrap();
+        fs::rename(&whole, self.path(suffix)).unwrap();
     }
     pub fn remove(&self, suffix: &str) {
         let _ = fs::remove_file(self.path(suffix));
@@ -1714,6 +1719,9 @@ pub fn native_entry() {
                 _ => Command::new(&target),
             };
             command.envs(env.clone());
+            // No test here is about the helper running out of time, and on a
+            // starved box its 2 s exchange and 1 s report did.
+            command.env("DOT_AGENT_DECK_E2E_HELPER_BUDGET_SCALE", "10");
             for (suffix, variable) in [
                 ("helper-report-pad", "DOT_AGENT_DECK_E2E_HELPER_PAD"),
                 ("helper-report-sndbuf", "DOT_AGENT_DECK_E2E_HELPER_SNDBUF"),

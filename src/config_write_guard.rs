@@ -2,7 +2,7 @@
 //!
 //! The deck writes into configuration files that belong to other programs:
 //! Codex's `hooks.json` and `config.toml`, Claude Code's `settings.json`,
-//! Devin's `config.json`, the OpenCode plugin and the Pi extension. In
+//! the OpenCode plugin and the Pi extension. In
 //! production those live under the user's real home, which is the point. In a
 //! test they must not: on 2026-10-03 fast-tier fixtures that spawned Codex
 //! stand-ins without isolating `HOME` let the wrapper's automatic install
@@ -129,17 +129,20 @@ fn is_default_debug_log(log: &Path) -> bool {
 /// resolved is compared as spelled.
 fn same_log(log: &Path, other: &Path) -> bool {
     let resolved_other = resolve_for_containment(other).unwrap_or_else(|_| other.to_path_buf());
-    if resolve_for_containment(log).is_ok_and(|log| log == resolved_other) {
-        return true;
-    }
+    let same_path = resolve_for_containment(log).is_ok_and(|log| log == resolved_other);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(log), std::fs::metadata(other)) {
-            return (a.dev(), a.ino()) == (b.dev(), b.ino());
-        }
+        same_path
+            || matches!(
+                (std::fs::metadata(log), std::fs::metadata(other)),
+                (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino())
+            )
     }
-    false
+    #[cfg(not(unix))]
+    {
+        same_path
+    }
 }
 
 /// [`ensure_config_write_allowed`] without the log line.
@@ -452,7 +455,7 @@ fn under_a_volumes_deleted_dir(path: &Path) -> bool {
 /// those prefixes is therefore not retried, and the containment check judges
 /// the path as resolved. `Prefix` is a plain enum, so a test on any platform
 /// covers this.
-fn names_a_local_volume(prefix: Prefix<'_>) -> bool {
+pub(crate) fn names_a_local_volume(prefix: Prefix<'_>) -> bool {
     match prefix {
         Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
         Prefix::Verbatim(name) => name.to_str().is_some_and(|name| {

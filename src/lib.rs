@@ -23,7 +23,7 @@ compile_error!(
 );
 
 // Shared by the per-agent hook-config adapters (`codex_hooks_manage`,
-// `devin_hooks_manage`, `antigravity_hooks_manage`); nothing outside the
+// `antigravity_hooks_manage`) and `retired_devin`; nothing outside the
 // crate calls it.
 mod agent_hook_config;
 pub mod agent_notice;
@@ -40,19 +40,22 @@ pub mod antigravity_notice;
 pub mod attach_recovery;
 pub mod authoring_seeds;
 pub mod bounded_read;
-// PRD #2374: the agent-card catalog (defaults + the user's `[catalog]`).
-pub mod card_catalog;
-// PRD #2374: agent cards — the report an agent publishes and the entry the daemon computes.
-pub mod agent_cards;
-// PRD #2374: the `card` command group.
-pub mod agent_cards_cli;
+// An agent's word that it waits for the user, and the `waiting` command that says it.
+pub mod agent_waiting;
+// What the commands an agent runs in its own pane share.
+pub mod pane_cli;
+pub mod waiting_cli;
+// Posting the deck's own messages to an agent's inbox, and their delivery states.
 pub mod build_id;
 pub mod build_version_handshake;
+pub(crate) mod deck_message;
 // PRD #385: a pane selection copied to the native clipboard and OSC 52.
 pub mod clipboard;
 pub mod copy_mode;
 // PRD #1589: the daemon side of `close` — resolve, authorize, refuse or close.
 pub mod close_agents;
+// PRD #2828: the daemon's reader of a Windows pane's input mode.
+pub mod console_mode;
 pub mod control_plane;
 // PRD #1589: the `close` command's request building and report rendering.
 pub mod claude_interrupt;
@@ -86,7 +89,6 @@ pub mod deck_list;
 pub mod e2e_controls;
 // PRD #1666: the deck's persistent id, carried in inbox addresses and message ids.
 pub mod deck_identity;
-pub mod devin_hooks_manage;
 // PRD #1223 M1: the daemon's one-level, bounded directory listing that backs
 // the desktop's new-agent directory step.
 pub mod directory_listing;
@@ -215,11 +217,14 @@ pub mod orchestrator_ext;
 // Issue #15: the names on orchestrator cards and the letters they hold.
 mod orchestrator_names;
 pub mod osc52;
+pub mod page_libraries;
+pub mod painted_cursor;
 pub mod palette;
 pub mod pane;
 pub mod pane_input;
 pub mod pane_screen_text;
 pub mod platform;
+pub mod plugin_errors;
 // PRD #819 M4: the short-lived preparation token that bridges the gap between
 // the launch verb and the `StartAgent` sequence that actually spawns.
 pub mod prep_token;
@@ -258,6 +263,8 @@ pub mod request_origin;
 // Issue #2492: a restore confirmed from the agent's own conversation store.
 pub(crate) mod resume_witness;
 pub mod retained_store;
+// Issue #2641: taking an earlier deck's hooks back out of Devin's config.
+pub mod retired_devin;
 // Issue #2110: spacing between orchestration workers' agent starts.
 pub mod role_start_pacing;
 pub mod roles_cli;
@@ -289,6 +296,8 @@ pub mod work_done_text;
 // PRD #1741: agent-run telemetry over OTLP, off unless an endpoint is set.
 pub mod telemetry;
 pub mod terminal_hangup;
+// PRD #2828: the TUI's events, with a Windows paste put back together.
+pub mod terminal_input;
 // Issue #1537: the DEC private-mode parser shared by the TUI's mouse-mode scan
 // and the daemon's output ring, which restores those modes on replay.
 pub(crate) mod terminal_modes;
@@ -298,6 +307,9 @@ pub mod terminal_widget;
 // space in the OS temp dir — the RAM-backed `/tmp` the issue is about.
 #[cfg(test)]
 mod test_temp;
+// Test-only, like `test_temp`.
+#[cfg(test)]
+mod test_links;
 // Issue #666 follow-up: test-only, for the same reason as `test_temp` above.
 // Unit tests do not link `tests/common/`, so `init_test_env`'s scrub of the deck
 // endpoint variables never ran for them and a fixture that spawned an emitter
@@ -324,6 +336,7 @@ pub mod trust_cli;
 pub mod trust_diff;
 pub mod trust_prompt;
 pub mod trust_requests;
+pub mod trust_usage;
 pub mod typed_delivery;
 pub mod typed_delivery_daemon;
 pub mod ui;

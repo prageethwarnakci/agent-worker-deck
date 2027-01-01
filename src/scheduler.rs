@@ -21,8 +21,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Local, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Local, LocalResult, NaiveDateTime, TimeZone, Timelike};
 use cron::Schedule as CronSchedule;
+use tokio::sync::oneshot;
 
 use crate::config::ScheduledTask;
 
@@ -154,11 +155,30 @@ fn normalize_cron_expr(expr: &str) -> String {
 /// 5-field POSIX form or the 6/7-field form (see [`normalize_cron_expr`]).
 pub fn parse_cron(expr: &str) -> Result<CronSchedule, SchedulerError> {
     let normalized = normalize_cron_expr(expr);
-    CronSchedule::from_str(&normalized).map_err(|e| SchedulerError::InvalidCron {
+    let invalid = |message: String| SchedulerError::InvalidCron {
         expr: expr.to_string(),
-        message: e.to_string(),
-    })
+        message,
+    };
+    let schedule = CronSchedule::from_str(&normalized).map_err(|e| invalid(e.to_string()))?;
+    // The crate accepts years up to 3000. Every other field's numbers stop at
+    // 59, so in an expression that parsed, a larger number than `LAST_YEAR` is
+    // in the year field.
+    let too_late = normalized
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|digits| digits.parse::<i32>().ok())
+        .find(|&number| number > LAST_YEAR);
+    match too_late {
+        Some(year) => Err(invalid(format!(
+            "the year field takes numbers up to {LAST_YEAR} ('{year}' specified)"
+        ))),
+        None => Ok(schedule),
+    }
 }
+
+/// The last year an expression can name and a schedule can fire in. The `cron`
+/// crate's own limit was 2100 up to 0.17 and is 3000 since; keeping it here
+/// keeps the accepted expressions independent of the crate's version.
+const LAST_YEAR: i32 = 2100;
 
 /// Validation helper reused by the CLI (`schedule add`, M1.5): returns `Ok(())`
 /// for a well-formed cron expression, `Err` with a human-readable message
@@ -173,16 +193,83 @@ pub fn validate_cron(expr: &str) -> Result<(), String> {
 /// wall-clock waits; the production loop uses the same predicate via
 /// [`Scheduler::tick_at`].
 pub fn fires_at<Z: TimeZone>(schedule: &CronSchedule, instant: DateTime<Z>) -> bool {
-    schedule.includes(instant)
+    let local = instant.naive_local();
+    local.year() <= LAST_YEAR && schedule.includes(&wall_clock(local))
+}
+
+/// The next time `schedule` fires strictly after `after`, in the time zone of
+/// `after`, or `None` when it never fires again.
+///
+/// `chrono` decides which instants a local time stands for, here as in the
+/// firing loop. The `cron` crate only steps through local times: its own
+/// time-zone search would read the host's zone a second way, through `jiff`.
+///
+/// A local time that a clock change skips is passed over. One that a clock
+/// change repeats is reported in the pass `chrono` lists first, then in the
+/// other if that is still to come; for `chrono::Local` on Unix the first listed
+/// is the later pass, and `cron` 0.17 answered the same.
+pub fn next_fire<Z: TimeZone>(schedule: &CronSchedule, after: DateTime<Z>) -> Option<DateTime<Z>> {
+    let zone = after.timezone();
+    let mut start = after.naive_local();
+    // In the earlier pass of a repeated hour, the later pass of its first
+    // minutes is still to come, so begin just before the hour.
+    if let LocalResult::Ambiguous(a, b) = zone.from_local_datetime(&start)
+        && after == a.min(b)
+    {
+        let into_hour = start.minute() * 60 + start.second();
+        start -= chrono::Duration::seconds(i64::from(into_hour) + 1);
+    }
+
+    // An instant of a repeated local time, kept while a later local time can
+    // still turn out to come sooner.
+    let mut kept: Option<DateTime<Z>> = None;
+    let sooner = |kept: Option<DateTime<Z>>, found: DateTime<Z>| match kept {
+        Some(kept) if kept < found => kept,
+        _ => found,
+    };
+    for fire in schedule.after(wall_clock(start)) {
+        let local = DateTime::from_timestamp(fire.timestamp().as_second(), 0)?.naive_utc();
+        if local.year() > LAST_YEAR {
+            break;
+        }
+        match zone.from_local_datetime(&local) {
+            LocalResult::Single(only) if only > after => return Some(sooner(kept, only)),
+            LocalResult::Ambiguous(first, _) if first > after => return Some(sooner(kept, first)),
+            LocalResult::Ambiguous(_, second) if second > after => {
+                kept = Some(sooner(kept, second));
+            }
+            _ => {}
+        }
+    }
+    kept
+}
+
+/// A local date and time as the `cron` crate takes it, to the second. It is
+/// labelled UTC, which has no daylight-saving changes, so the crate matches and
+/// steps through the wall-clock fields and nothing else. A year outside `jiff`'s
+/// range becomes the nearest one in it, which is as far from a schedule's years.
+fn wall_clock(local: NaiveDateTime) -> jiff::ZonedDateTime {
+    let seconds = local.and_utc().timestamp();
+    let nearest = if seconds < 0 {
+        jiff::Timestamp::MIN
+    } else {
+        jiff::Timestamp::MAX
+    };
+    jiff::Timestamp::from_second(seconds)
+        .unwrap_or(nearest)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
 }
 
 // ---------------------------------------------------------------------------
 // Callbacks and registered tasks
 // ---------------------------------------------------------------------------
 
+/// How one fire went: `Err` with why, when it started nothing.
+pub type FireResult = Result<(), String>;
+
 /// The future returned by a task callback. `'static + Send` so it can be moved
 /// onto a `tokio::spawn`.
-pub type CallbackFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+pub type CallbackFuture = Pin<Box<dyn Future<Output = FireResult> + Send + 'static>>;
 
 /// A registered task's body. Invoked on each fire (cron tick or run-now). For
 /// the static-prompt case (M2.3) this calls `spawn` once.
@@ -471,13 +558,13 @@ impl Scheduler {
             let tasks = self.tasks.lock().expect("scheduler task map poisoned");
             tasks
                 .values()
-                .filter(|t| t.schedule.includes(now))
+                .filter(|t| fires_at(&t.schedule, now))
                 .cloned()
                 .collect()
         };
         let mut fired = Vec::new();
         for task in due {
-            if self.fire(&task) {
+            if self.fire(&task).is_some() {
                 fired.push(task.name.clone());
             }
         }
@@ -488,6 +575,16 @@ impl Scheduler {
     /// as a cron tick. Returns `Ok(true)` if the run started, `Ok(false)` if it
     /// was skipped because the prior run is still active, `Err` if no such task.
     pub fn run_now(&self, name: &str) -> Result<bool, SchedulerError> {
+        self.run_now_reporting(name).map(|fired| fired.is_some())
+    }
+
+    /// [`Self::run_now`], answering for a run that started where its result
+    /// will arrive, so the caller can say that nothing was started and why.
+    /// A run that ended without one (it panicked) drops the sender.
+    pub fn run_now_reporting(
+        &self,
+        name: &str,
+    ) -> Result<Option<oneshot::Receiver<FireResult>>, SchedulerError> {
         let task = {
             let tasks = self.tasks.lock().expect("scheduler task map poisoned");
             tasks.get(name).cloned()
@@ -498,20 +595,22 @@ impl Scheduler {
         }
     }
 
-    /// Start a task's callback if the prior run has finished. Returns whether
-    /// the run actually started. Requires a tokio runtime (the callback future
-    /// is spawned); the daemon loop and `#[tokio::test]` both provide one.
-    fn fire(&self, task: &Arc<RegisteredTask>) -> bool {
+    /// Start a task's callback if the prior run has finished. Returns where the
+    /// run's result will arrive, or `None` when it was skipped. Requires a
+    /// tokio runtime (the callback future is spawned); the daemon loop and
+    /// `#[tokio::test]` both provide one.
+    fn fire(&self, task: &Arc<RegisteredTask>) -> Option<oneshot::Receiver<FireResult>> {
         // Atomically claim the running slot: swap returns the *previous* value,
         // so `true` means a prior run is still active → skip and notify.
         if task.running.swap(true, Ordering::SeqCst) {
             self.notifier.notify(NotifyEvent::SkippedStillRunning {
                 task: task.name.clone(),
             });
-            return false;
+            return None;
         }
         let callback = task.callback.clone();
         let running = task.running.clone();
+        let (report, reported) = oneshot::channel();
         tokio::spawn(async move {
             // PRD #127 B2: clear the running flag on scope exit via a drop
             // guard, so a callback PANIC (which would otherwise skip the
@@ -523,10 +622,14 @@ impl Scheduler {
                     self.0.store(false, Ordering::SeqCst);
                 }
             }
-            let _guard = RunningGuard(running);
-            callback().await;
+            let guard = RunningGuard(running);
+            let result = callback().await;
+            // Before the result is out, so a run asked for in answer to it is
+            // not skipped.
+            drop(guard);
+            let _ = report.send(result);
         });
-        true
+        Some(reported)
     }
 
     /// Replace the registered task set to match `desired` (a freshly-loaded
@@ -680,7 +783,7 @@ fn catchup_seconds(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::{FixedOffset, NaiveDate};
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::Notify;
 
@@ -694,6 +797,7 @@ mod tests {
             let counter = counter.clone();
             Box::pin(async move {
                 counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
             })
         })
     }
@@ -713,6 +817,212 @@ mod tests {
         assert!(fires_at(&schedule, monday_0900), "should fire Mon 09:00");
         assert!(!fires_at(&schedule, monday_0901), "should not fire 09:01");
         assert!(!fires_at(&schedule, saturday_0900), "should not fire Sat");
+    }
+
+    /// New York's clock in 2026: forward an hour at 2026-03-08T07:00Z, back an
+    /// hour at 2026-11-01T06:00Z. `LATER_FIRST` is the order it lists the two
+    /// passes of the repeated hour in; `chrono::Local` on Unix lists the later
+    /// one first. A type of its own, so that no test depends on the host's zone.
+    #[derive(Debug, Clone, Copy)]
+    struct NewYork2026<const LATER_FIRST: bool>;
+
+    impl<const LATER_FIRST: bool> TimeZone for NewYork2026<LATER_FIRST> {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Self
+        }
+        fn offset_from_local_date(&self, date: &NaiveDate) -> LocalResult<FixedOffset> {
+            self.offset_from_local_datetime(&date.and_time(chrono::NaiveTime::MIN))
+        }
+        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<FixedOffset> {
+            let stands = |hours: i32| {
+                let offset = FixedOffset::west_opt(hours * 3600).unwrap();
+                (self.offset_from_utc_datetime(&(*local - offset)) == offset).then_some(offset)
+            };
+            match (stands(4), stands(5)) {
+                (Some(summer), Some(winter)) if LATER_FIRST => {
+                    LocalResult::Ambiguous(winter, summer)
+                }
+                (Some(summer), Some(winter)) => LocalResult::Ambiguous(summer, winter),
+                (Some(only), None) | (None, Some(only)) => LocalResult::Single(only),
+                (None, None) => LocalResult::None,
+            }
+        }
+        fn offset_from_utc_date(&self, date: &NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&date.and_time(chrono::NaiveTime::MIN))
+        }
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            let change = |month, day, hour| {
+                NaiveDate::from_ymd_opt(2026, month, day)
+                    .and_then(|date| date.and_hms_opt(hour, 0, 0))
+                    .unwrap()
+            };
+            let summer = (change(3, 8, 7)..change(11, 1, 6)).contains(utc);
+            FixedOffset::west_opt(if summer { 4 } else { 5 } * 3600).unwrap()
+        }
+    }
+
+    fn next_in<Z: TimeZone<Offset = FixedOffset>>(zone: Z, cron: &str, after: &str) -> String {
+        let after = DateTime::parse_from_rfc3339(after)
+            .unwrap()
+            .with_timezone(&zone);
+        match next_fire(&parse_cron(cron).unwrap(), after) {
+            Some(next) => next.to_rfc3339(),
+            None => "never".to_string(),
+        }
+    }
+
+    // The expected times are the answers `cron` 0.17.1 gave, so an update of
+    // the crate cannot move a user's schedule unnoticed.
+    #[test]
+    fn next_fire_keeps_its_answers_across_cron_crate_versions() {
+        for (cron, after, expected) in [
+            (
+                "0 9 * * MON-FRI",
+                "2026-06-05T09:00:00-04:00",
+                "2026-06-08T09:00:00-04:00",
+            ),
+            // Day-of-month and day-of-week must both match.
+            (
+                "0 9 1 * MON",
+                "2026-01-01T00:00:00-05:00",
+                "2026-06-01T09:00:00-04:00",
+            ),
+            ("0 9 31 2 *", "2026-01-01T00:00:00-05:00", "never"),
+            (
+                "0 0 29 2 *",
+                "2026-01-01T00:00:00-05:00",
+                "2028-02-29T00:00:00-05:00",
+            ),
+            (
+                "@weekly",
+                "2026-06-05T09:00:00-04:00",
+                "2026-06-07T00:00:00-04:00",
+            ),
+            (
+                "0 0 9 1 1 ? 2030/4",
+                "2026-01-01T00:00:00-05:00",
+                "2030-01-01T09:00:00-05:00",
+            ),
+            // The same local time on either side of a clock change.
+            (
+                "0 9 * * *",
+                "2026-03-07T15:00:00-05:00",
+                "2026-03-08T09:00:00-04:00",
+            ),
+            (
+                "0 9 * * *",
+                "2026-10-31T16:00:00-04:00",
+                "2026-11-01T09:00:00-05:00",
+            ),
+            // 02:00 to 03:00 does not exist on 2026-03-08.
+            (
+                "30 2 * * *",
+                "2026-03-08T00:00:00-05:00",
+                "2026-03-09T02:30:00-04:00",
+            ),
+            (
+                "*/30 * * * *",
+                "2026-03-08T01:30:00-05:00",
+                "2026-03-08T03:00:00-04:00",
+            ),
+            // 01:00 to 02:00 happens twice on 2026-11-01.
+            (
+                "30 1 * * *",
+                "2026-11-01T01:30:00-04:00",
+                "2026-11-01T01:30:00-05:00",
+            ),
+            (
+                "0,30 * * * *",
+                "2026-11-01T01:30:00-04:00",
+                "2026-11-01T01:00:00-05:00",
+            ),
+            (
+                "30 1 * * *",
+                "2026-11-01T01:30:00-05:00",
+                "2026-11-02T01:30:00-05:00",
+            ),
+        ] {
+            let case = format!("{cron:?} after {after}");
+            assert_eq!(
+                next_in(NewYork2026::<false>, cron, after),
+                expected,
+                "{case}"
+            );
+            assert_eq!(
+                next_in(NewYork2026::<true>, cron, after),
+                expected,
+                "{case}, later pass listed first"
+            );
+        }
+
+        // Before the repeated hour, the pass the zone lists first is the answer.
+        let before = "2026-11-01T00:00:00-04:00";
+        assert_eq!(
+            next_in(NewYork2026::<false>, "30 1 * * *", before),
+            "2026-11-01T01:30:00-04:00"
+        );
+        assert_eq!(
+            next_in(NewYork2026::<true>, "30 1 * * *", before),
+            "2026-11-01T01:30:00-05:00"
+        );
+    }
+
+    #[test]
+    fn fires_at_matches_local_time_in_both_passes_of_a_repeated_hour() {
+        let schedule = parse_cron("30 1 * * *").unwrap();
+        let at = |instant: &str| {
+            DateTime::parse_from_rfc3339(instant)
+                .unwrap()
+                .with_timezone(&NewYork2026::<true>)
+        };
+        assert!(fires_at(&schedule, at("2026-11-01T01:30:00-04:00")));
+        assert!(fires_at(&schedule, at("2026-11-01T01:30:00-05:00")));
+        assert!(!fires_at(&schedule, at("2026-11-01T02:30:00-05:00")));
+        // A fraction of a second does not stop it.
+        assert!(fires_at(&schedule, at("2026-06-08T01:30:00.4-04:00")));
+    }
+
+    // `cron` 0.18 raised its own last year from 2100 to 3000.
+    #[test]
+    fn schedules_still_end_with_the_year_2100() {
+        for accepted in [
+            "0 0 0 1 1 ? 2100",
+            "0 0 0 1 1 ? 2024/4",
+            "0 0 0 1 1 ? 1970-2100",
+        ] {
+            assert!(validate_cron(accepted).is_ok(), "{accepted}");
+        }
+        for refused in [
+            "0 0 0 1 1 ? 2101",
+            "0 0 0 1 1 ? 2050,2150",
+            "0 0 0 1 1 ? 2024-2150/4",
+            "0 0 0 1 1 ? */2500",
+            // Fields need no space between them.
+            "0 0 0 1 1 *2150",
+        ] {
+            let error = validate_cron(refused).expect_err(refused);
+            assert!(error.contains("up to 2100"), "{refused}: {error}");
+        }
+
+        assert_eq!(
+            next_in(
+                NewYork2026::<false>,
+                "0 0 0 1 1 ? 2099/2",
+                "2099-01-02T00:00:00-05:00"
+            ),
+            "never"
+        );
+        let daily = parse_cron("0 0 * * *").unwrap();
+        // The first date `chrono` can hold lies before the first of `jiff`'s.
+        assert_eq!(
+            next_fire(&daily, DateTime::<chrono::Utc>::MIN_UTC),
+            DateTime::from_timestamp(0, 0)
+        );
+        let midnight = |year| local_at(year, 1, 1, 0, 0, 0);
+        assert!(fires_at(&daily, midnight(2100)));
+        assert!(!fires_at(&daily, midnight(2101)));
     }
 
     // scheduler/cron/002 — an overrunning callback causes the next fire to be
@@ -750,6 +1060,7 @@ mod tests {
                     fire_count.fetch_add(1, Ordering::SeqCst);
                     started.notify_one();
                     release.notified().await;
+                    Ok(())
                 })
             })
         };
@@ -826,6 +1137,26 @@ mod tests {
             1,
             "run-now fired the callback"
         );
+    }
+
+    /// PRD #2828: a run that starts nothing says why to whoever asked for it,
+    /// and by then the task may run again.
+    #[tokio::test]
+    async fn run_now_reports_a_run_that_started_nothing() {
+        let scheduler = Scheduler::with_stderr_notifier();
+        let refused: Callback =
+            Arc::new(|| Box::pin(async { Err("the folder is on the network".to_string()) }));
+        scheduler.register("refused", "0 0 1 1 *", refused).unwrap();
+        for _ in 0..2 {
+            let report = scheduler
+                .run_now_reporting("refused")
+                .unwrap()
+                .expect("not skipped");
+            assert_eq!(
+                report.await.unwrap(),
+                Err("the folder is on the network".to_string())
+            );
+        }
     }
 
     #[test]
@@ -979,7 +1310,7 @@ mod tests {
         // harnesses and tests use, and it replaces any same-named task — so it
         // bumps unconditionally rather than on a count change.
         let after_remove = scheduler.revision();
-        let noop: Callback = Arc::new(|| Box::pin(async {}));
+        let noop: Callback = Arc::new(|| Box::pin(async { Ok(()) }));
         scheduler
             .register("direct", "0 9 * * *", noop.clone())
             .expect("valid cron");
@@ -1063,9 +1394,7 @@ mod tests {
     async fn panicking_callback_does_not_permanently_skip() {
         let scheduler = Scheduler::with_stderr_notifier();
         let cb: Callback = Arc::new(|| {
-            Box::pin(async {
-                panic!("intentional test panic inside scheduled callback");
-            })
+            Box::pin(async { panic!("intentional test panic inside scheduled callback") })
         });
         scheduler.register("boom", "0 0 1 1 *", cb).unwrap();
 
@@ -1105,6 +1434,7 @@ mod tests {
                 Box::pin(async move {
                     started.notify_one();
                     release.notified().await;
+                    Ok(())
                 })
             })
         };
@@ -1125,7 +1455,7 @@ mod tests {
             enabled: true,
             shape: None,
         };
-        let noop: Callback = Arc::new(|| Box::pin(async {}));
+        let noop: Callback = Arc::new(|| Box::pin(async { Ok(()) }));
         scheduler.reload_apply(&[desired], |_| noop.clone());
 
         // The running flag survived the re-register → a fresh fire is skipped.

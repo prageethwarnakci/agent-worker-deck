@@ -51,12 +51,13 @@ pub enum EventType {
     /// session's current `last_activity`, so even that reader's activity clock
     /// does not move.
     PullRequest,
-    /// PRD #2374: the DAEMON's doorbell that an agent card changed — created,
-    /// updated or removed. Synthesized only by [`crate::agent_cards`] and
-    /// broadcast straight onto the fan-out; the hook socket drops a producer's
-    /// copy. A **doorbell, not a payload**: its metadata names the card
-    /// ([`crate::agent_cards::AGENT_CARD_KEY_METADATA_KEY`]), its new revision
-    /// and whether it was removed, and a client re-reads `list-agent-cards`.
+    /// PRD #2557: the DAEMON's doorbell that a dispatcher's Fleet view row
+    /// changed. Synthesized only by [`crate::fleet_view_store`] and broadcast
+    /// straight onto the fan-out; the hook socket drops a producer's copy. A
+    /// **doorbell, not a payload**: its metadata names the dispatcher's pane
+    /// ([`crate::fleet_view_store::DOORBELL_DISPATCHER_METADATA_KEY`]), and a
+    /// client re-reads `list-fleet-views`. Named for the agent cards that
+    /// first rang it (removed in issue #3013); the name is on the wire.
     ///
     /// Status-neutral: [`crate::state::AppState::apply_event`] ignores it. An
     /// older reader decodes it as [`EventType::Unknown`], the `PullRequest`
@@ -87,17 +88,8 @@ pub enum AgentType {
     /// Serializes to `"codex"` (snake_case); resolved from the `codex` binary
     /// basename through the registry ([`crate::agent_registry`]).
     Codex,
-    /// Devin CLI — Cognition's local terminal agent. Like Codex, it ships a
-    /// Claude-Code-compatible hooks engine, so its native command hooks post the
-    /// SAME stdin JSON shape Claude does and are ingested by the existing
-    /// [`crate::hook`] `"devin"` arm. Unlike Codex it needs no wrapper and no
-    /// hook-trust ceremony, so it is a pure `NativeHooks` agent
-    /// ([`crate::devin_hooks_manage`]). Serializes to `"devin"` (snake_case);
-    /// resolved from the `devin` binary basename through the registry
-    /// ([`crate::agent_registry`]).
-    Devin,
-    /// Google's Antigravity CLI (`agy`, PRD #211) — a `NativeHooks` agent
-    /// like Devin. Serializes to `"antigravity"` (snake_case); resolved from
+    /// Google's Antigravity CLI (`agy`, PRD #211) — a `NativeHooks` agent.
+    /// Serializes to `"antigravity"` (snake_case); resolved from
     /// the `agy` binary basename through the registry
     /// ([`crate::agent_registry`]). A reader older than this variant decodes
     /// `"antigravity"` to [`AgentType::None`] through the `#[serde(other)]`
@@ -2124,7 +2116,7 @@ pub enum DaemonMessage {
     #[serde(rename = "inbox_wait")]
     InboxWait(InboxWaitRequest),
     /// PRD #1666: a one-shot "this agent has an inbox component" from a hook
-    /// that does not hold a connection (Claude's `SessionStart`, Codex, Devin).
+    /// that does not hold a connection (Claude's `SessionStart`, Codex).
     /// Answered with a [`SignalAck`].
     #[serde(rename = "inbox_announce")]
     InboxAnnounce(InboxAnnounceRequest),
@@ -2208,7 +2200,7 @@ pub enum DaemonMessage {
     /// and answers nothing.
     #[serde(rename = "composer_invocation")]
     ComposerInvocation(ComposerInvocationRequest),
-    /// PRD #2374: an agent publishes its card's report. **Withheld unless
+    /// An agent tells the deck whether it waits for the user. **Withheld unless
     /// the daemon answered the same connection's [`HookCapabilitiesRequest`]
     /// with [`AGENT_CARD`]** ([`crate::hook::confirms_agent_card`]). Answered
     /// with one [`CardPublishReply`]. Additive on the unversioned hook socket,
@@ -2344,7 +2336,7 @@ impl DaemonMessage {
             // (`hook_provenance::classify_event`), so a refusal carries the
             // provenance gate's own codes.
             DaemonMessage::CardPublish(_) => false,
-            // PRD #2557: checked in its own arm, as a card publish is.
+            // PRD #2557: checked in its own arm, as `CardPublish` is.
             DaemonMessage::FleetViewSend(_) => false,
             DaemonMessage::Delegate(_)
             | DaemonMessage::WorkDone(_)
@@ -3935,7 +3927,8 @@ pub struct InboxNotice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_hold: Option<crate::inbox_display::WakeHold>,
     /// PRD #1666 part 3 (Q35, OQ1): with [`Self::wake_hold`] `cannot_check`,
-    /// why; sent and cleared with it, so a later hold never inherits an
+    /// or `cannot_type` for a Codex the deck can't safely type into (issue
+    /// #2956), why; sent and cleared with it, so a later hold never inherits an
     /// earlier one's path. Additive: a client that does not know it ignores
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4179,7 +4172,6 @@ pub enum InboxComponent {
     OpenCodeMini,
     PiExtension,
     CodexHooks,
-    DevinHooks,
     /// PRD #211: the deck's Antigravity CLI (`agy`) hook. Its `SessionStart`
     /// announces it with turn-end wake; its `PreInvocation` answers a doorbell
     /// line and its `Stop` hands over at a turn's end, both as one-shot
@@ -4210,7 +4202,6 @@ impl InboxComponent {
             InboxComponent::OpenCodePlugin
             | InboxComponent::OpenCodeMini
             | InboxComponent::PiExtension
-            | InboxComponent::DevinHooks
             | InboxComponent::Other => InboxBudget::Chars(64 * 1024),
         }
     }
@@ -4625,6 +4616,12 @@ pub struct InboxFetchRequest {
     /// The shape of the prompt that carried [`Self::doorbell_ring`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doorbell_prompt: Option<PromptShape>,
+    /// Issue #2971: the [`crate::injected_prompt::submitted_prompt_key`] of
+    /// the prompt a Claude Code with no waiter fetches for, so the deck can
+    /// tell one the agent scheduled for itself, which takes no messages, from
+    /// the user's. Additive: an older daemon ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_key: Option<String>,
     /// PRD #1666 §11: the integration of the component that runs the fetch
     /// (OpenCode's doorbell substitution), as on [`InboxWaitRequest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5135,7 +5132,7 @@ pub struct HookCapabilitiesReply {
     /// named it, so a daemon that would ignore them gets no dispatch at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_launch: Option<u32>,
-    /// PRD #2374: this daemon stores agent cards
+    /// This daemon takes an agent's word that it waits for the user
     /// ([`DaemonMessage::CardPublish`]) at this version ([`AGENT_CARD`]). The
     /// CLI sends a publish only on the connection whose answer named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5194,8 +5191,8 @@ pub const AGENT_CARD: u32 = 1;
 /// never `>=`.
 pub const FLEET_VIEW: u32 = 1;
 
-/// PRD #2737: the version of [`FleetViewSendKind`]'s section updates,
-/// replies and reads this build speaks. A sender requires equality
+/// PRD #2737: the version of [`FleetViewSendKind`]'s section updates and
+/// reads this build speaks. A sender requires equality
 /// ([`HookCapabilitiesReply::fleet_view_updates`]), never `>=`.
 pub const FLEET_VIEW_UPDATES: u32 = 1;
 
@@ -5293,8 +5290,8 @@ impl InstanceReply {
     }
 }
 
-/// PRD #2557: a dispatcher sends its fleet view — `dot-agent-deck fleet
-/// send`. Sent only on a connection whose [`HookCapabilitiesReply`] named
+/// PRD #2557: an agent sends its Brief — `dot-agent-deck brief send` (`fleet
+/// send` before PRD #3014). Sent only on a connection whose [`HookCapabilitiesReply`] named
 /// [`FLEET_VIEW`]; answered with one [`FleetViewSendReply`]. Sends nothing to
 /// any agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5310,8 +5307,7 @@ pub struct FleetViewSendRequest {
     /// as text, so the daemon checks the bytes it was sent
     /// ([`crate::fleet_view::validate_view`]). Withheld from the daemon's log
     /// like a card report. PRD #2737: for [`FleetViewSendKind::Sections`] the
-    /// HTML of the sections, for [`FleetViewSendKind::Reply`] the reply's
-    /// text, and empty for [`FleetViewSendKind::Get`].
+    /// HTML of the sections, and empty for [`FleetViewSendKind::Get`].
     pub fleet_view: String,
     pub timestamp: DateTime<Utc>,
     /// PRD #2737: what is sent; a whole view when absent. Any other kind is
@@ -5320,25 +5316,23 @@ pub struct FleetViewSendRequest {
     /// is never sent one.
     #[serde(default, skip_serializing_if = "FleetViewSendKind::is_view")]
     pub kind: FleetViewSendKind,
-    /// PRD #2737: for a reply, the id of the press or message it answers
-    /// (a delivery's `request_id`), when the dispatcher names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<String>,
 }
 
 /// PRD #2737: what a [`FleetViewSendRequest`] carries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FleetViewSendKind {
-    /// A whole view, replacing the last one (`fleet send --file`).
+    /// A whole view, replacing the last one (`brief send --file`).
     #[default]
     View,
     /// Sections of the stored page, each replacing the element with its
-    /// `id` (`fleet send --sections`).
+    /// `id` (`brief send --sections`).
     Sections,
-    /// A reply to the user, kept beside the view (`fleet send --reply`).
+    /// A reply to the user (`send --reply`), which this build never sends.
+    /// Kept so that one from an earlier release's command line is refused
+    /// with a sentence rather than not understood (PRD #3014).
     Reply,
-    /// Read the view the deck holds for the sender (`fleet get`); answered
+    /// Read the view the deck holds for the sender (`brief get`); answered
     /// with [`FleetViewSendReply::view`].
     Get,
 }
@@ -5384,8 +5378,9 @@ impl FleetViewSendReply {
     }
 }
 
-/// PRD #2374: an agent publishes (or replaces) its card's report —
-/// `dot-agent-deck card publish`. Sent only on a connection whose
+/// An agent says whether it waits for the user — `dot-agent-deck waiting`
+/// ([`crate::agent_waiting`]). Named for the agent cards that first carried
+/// it (removed in issue #3013); the name is on the wire. Sent only on a connection whose
 /// [`HookCapabilitiesReply`] named [`AGENT_CARD`]; answered with one
 /// [`CardPublishReply`]. Touches neither the inbox nor the work-done update
 /// budget.
@@ -5398,7 +5393,7 @@ pub struct CardPublishRequest {
     pub agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    pub report: crate::agent_cards::AgentReport,
+    pub report: crate::agent_waiting::AgentReport,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -5406,10 +5401,10 @@ pub struct CardPublishRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardPublishReply {
     pub accepted: bool,
-    /// The card's key, `<pane>/<agent>`.
+    /// The agent that reported, `<pane>/<agent>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// The card's revision after the publish.
+    /// The report's number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6023,6 +6018,21 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<AgentType>("\"claude_code\"").unwrap(),
             AgentType::ClaudeCode
+        );
+    }
+
+    /// An older deck wrote `devin` as an agent type and `devin_hooks` as an
+    /// inbox component (support removed in issue #2641). Saved records and
+    /// older peers that still name them keep decoding, as no agent.
+    #[test]
+    fn the_retired_devin_names_still_decode() {
+        assert_eq!(
+            serde_json::from_str::<AgentType>("\"devin\"").unwrap(),
+            AgentType::None
+        );
+        assert_eq!(
+            serde_json::from_str::<InboxComponent>("\"devin_hooks\"").unwrap(),
+            InboxComponent::Other
         );
     }
 

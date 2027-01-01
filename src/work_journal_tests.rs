@@ -934,6 +934,45 @@ fn recovery_leaves_a_live_run_alone() {
     drop(a);
 }
 
+/// Several readers ask at once whether a dead run lives: at a start, the
+/// compaction and the automatic restore do. None of them may be taken for the
+/// run itself, or its agents are not brought back.
+#[test]
+fn a_dead_run_is_dead_to_everyone_who_asks_at_once() {
+    const ASKERS: usize = 4;
+    let state = state();
+    drop(open(state.path(), "dead"));
+    let journal = open(state.path(), "own");
+    let alive = open(state.path(), "alive");
+    let together = std::sync::Barrier::new(ASKERS);
+    let ask = |asker: usize| {
+        let mut wrong = 0;
+        for _ in 0..500 {
+            together.wait();
+            let live = if asker.is_multiple_of(2) {
+                journal.run_is_live("dead")
+            } else {
+                run_is_live_in(state.path(), "dead")
+            };
+            wrong += usize::from(live);
+            // Asking takes nothing from a run that does live.
+            wrong += usize::from(!journal.run_is_live("alive"));
+        }
+        wrong
+    };
+    let wrong: usize = std::thread::scope(|scope| {
+        let askers: Vec<_> = (0..ASKERS)
+            .map(|n| {
+                let ask = &ask;
+                scope.spawn(move || ask(n))
+            })
+            .collect();
+        askers.into_iter().map(|a| a.join().unwrap()).sum()
+    });
+    assert_eq!(wrong, 0, "wrong answers");
+    drop(alive);
+}
+
 // ---------------------------------------------------------------------------
 // Compaction and retention
 // ---------------------------------------------------------------------------
@@ -1020,6 +1059,53 @@ fn compaction_keeps_a_closed_work_whose_attempt_never_ended() {
     let report = journal.compact_with(NOW_MS, Retention::default()).unwrap();
     assert_eq!(report.dropped_works, 0);
     assert_eq!(report.kept_lines, 3);
+}
+
+/// Issue #3025: the works a kept agent was brought back from lead to the
+/// dispatch its saved task is filed under, so they are kept with it.
+#[test]
+fn compaction_keeps_the_works_a_kept_agent_was_brought_back_from() {
+    let state = state();
+    let old = NOW_MS - 40 * DAY_MS;
+    let recent = NOW_MS - DAY_MS;
+    let back = |from: u64| Event::AttemptRestored {
+        work: work(from),
+        from: attempt("dead", from),
+        to: attempt("dead", from + 1),
+        how: crate::work_journal::RestoredHow::Resumed,
+        session: None,
+        auto: true,
+        task_held: false,
+    };
+    let mut lines = Vec::new();
+    // 1 is a dispatch, brought back as 2, then 3; 8 a plain pane, as 9.
+    for (n, ts) in [(1, old), (2, old), (3, recent), (8, old), (9, recent)] {
+        let mut open = opened(work(n), None);
+        if let Event::Opened { launch, .. } = &mut open
+            && n == 1
+        {
+            *launch = Launch::Dispatch;
+        }
+        for event in [open, started(work(n), "dead", n), ended(work(n), "dead", n)] {
+            lines.push((ts, event));
+        }
+        if [1, 2, 8].contains(&n) {
+            lines.push((ts, back(n)));
+        }
+    }
+    let encoded: Vec<_> = lines
+        .into_iter()
+        .zip(1..)
+        .map(|((ts, event), seq)| encoded(&line("dead", seq, ts, event)))
+        .collect();
+    plant(state.path(), "run-dead.jsonl", &encoded, "");
+    let journal = open(state.path(), "me");
+    let report = journal.compact_with(NOW_MS, Retention::default()).unwrap();
+    assert_eq!(report.dropped_works, 1, "only the plain pane's old work");
+    let kept = read_journal(state.path()).unwrap();
+    for n in [1, 2, 3, 9] {
+        assert!(kept.lines.iter().any(|l| *l.event.work() == work(n)));
+    }
 }
 
 #[test]

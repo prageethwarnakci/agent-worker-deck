@@ -25,7 +25,7 @@ description = "Choose a DOT Deck client (the desktop app, the terminal UI or bot
 [[page]]
 slug = "agent-hooks"
 title = "Agent Hooks"
-description = "The hooks and plugins DOT Deck installs into AI agents (Claude Code, OpenCode, Codex, Devin, Antigravity) to read their status: hooks install, refresh and uninstall, which copy of the binary they run, the notice when hooks run an older copy, OpenCode 2's --standalone, and setting up the Antigravity CLI (agy)."
+description = "The hooks and plugins DOT Deck installs into AI agents (Claude Code, OpenCode, Codex, Antigravity) to read their status: hooks install, refresh and uninstall, which copy of the binary they run, the notice when hooks run an older copy, OpenCode 2's --standalone, and setting up the Antigravity CLI (agy)."
 
 [[page]]
 slug = "upgrading"
@@ -83,9 +83,9 @@ title = "Dispatcher Mode"
 description = "Start background units of AI agents (one agent or a team) from a DOT Deck dispatcher pane, check they started, and clean up afterwards."
 
 [[page]]
-slug = "fleet-view"
-title = "Fleet View"
-description = "The desktop Dashboard's experimental Fleet view: your dispatcher agent's picture of its work and what needs you, the deck's own checks, acting on it in place, what it costs, the commands a dispatcher composes it with, and the TUI gap."
+slug = "brief"
+title = "Brief"
+description = "The Brief tab in an agent's pane in the desktop app: the page any agent composes about its work and what needs you, its buttons, forms, diagrams and charts, how a press reaches the agent, which agents show Needs you, the deck's own checks, what it costs, the dot-agent-deck brief commands (fleet is an alias), and the TUI gap."
 
 [[page]]
 slug = "closing-agents"
@@ -171,16 +171,6 @@ description = "What DOT Deck's desktop app for AI coding agents is, how it gets 
 slug = "desktop/dashboard"
 title = "Dashboard"
 description = "The desktop app's main screen: agents per daemon, their statuses, the agent pane, and closing agents and orchestrations."
-
-[[page]]
-slug = "desktop/agent-cards"
-title = "Agent Cards"
-description = "The desktop Dashboard's Cards view of your AI agents: status, reports, questions and actions on each card, the tree of cards, Needs you only, pull request and issue badges, the Card tab, sending one action to many agents, and card list / card act from a shell."
-
-[[page]]
-slug = "desktop/agent-cards-catalog"
-title = "Card Fields and Actions"
-description = "Change the fields and actions agents put on their cards: the default catalog, the desktop app's Card actions editor (add, edit, hide, remove, why a save is refused), and the [catalog] table in config.toml."
 
 [[page]]
 slug = "desktop/new-agent"

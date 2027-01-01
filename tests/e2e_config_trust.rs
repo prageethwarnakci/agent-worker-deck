@@ -14,6 +14,8 @@
 //!   pins that a forged `.git` file borrows no approval, and
 //!   `config-trust/schedule/005` that a real linked worktree shares an
 //!   unnamed orchestration's approval.
+//! - `config-trust/versions/001`: two worktrees run on two approved versions of
+//!   one orchestration, each listed with its team and revoked on its own.
 //! - `config-trust/rearm/001` and `config-trust/escape/001`: a warm reattach
 //!   re-arms no unapproved instructions, and refusals print no raw terminal
 //!   controls from project-chosen names.
@@ -2747,6 +2749,168 @@ fn daemon_agent_verb(
         .expect("run the agent verb")
 }
 
+/// Scenario: Approve a repository's orchestration, cut a linked worktree whose file has another coder command, and approve that version too. Run-now schedules open a team in each. A `delegate` from each team's orchestrator must reach its coder, and `trust list` must show two versions, each with the team using it. Revoking the worktree's version with `trust revoke --version` must then refuse that team's next `delegate` and leave the main checkout's team able to delegate.
+#[spec("config-trust/versions/001")]
+#[test]
+fn versions_001_two_worktrees_run_on_two_approved_versions() {
+    let scratch = common::race_safe_tempdir();
+    let root = scratch.path().to_path_buf();
+    let repo = root.join("versions-repo");
+    let worktree = root.join("versions-repo-wt");
+    std::fs::create_dir_all(&repo).expect("create repo");
+    write_trust_config(&repo, CODER_COMMAND, false);
+    for args in [
+        &["-c", "init.defaultBranch=main", "init", "-q"][..],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "init"],
+    ] {
+        let status = common::fixture_git(&repo, &root)
+            .args(args)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?} failed in the repository");
+    }
+    let added = common::fixture_git(&repo, &root)
+        .args(["worktree", "add", "-q", "-b", "wt"])
+        .arg(&worktree)
+        .status()
+        .expect("git worktree add");
+    assert!(added.success(), "git worktree add failed");
+    write_trust_config(&worktree, CODER_COMMAND_EDITED, false);
+
+    let toml: String = [("main-sched", &repo), ("wt-sched", &worktree)]
+        .iter()
+        .map(|(name, dir)| {
+            format!(
+                "[[scheduled_tasks]]\n\
+                 name = \"{name}\"\n\
+                 cron = \"0 0 1 1 *\"\n\
+                 working_dir = \"{}\"\n\
+                 command = \"cat\"\n\
+                 prompt = \"TRUST-VERSIONS-PROMPT\"\n\
+                 enabled = true\n\n",
+                toml_str(&dir.to_string_lossy())
+            )
+        })
+        .collect();
+    let daemon = common::spawn_daemon_serve_untrusted(
+        Some(&toml),
+        "0",
+        &[(
+            dot_agent_deck::hook_provenance::DOT_AGENT_DECK_HOOK_PROVENANCE,
+            "warn",
+        )],
+    );
+    daemon.approve_project_trust(&repo);
+    daemon.approve_project_trust(&worktree);
+
+    let role_in = |dir: &Path, role: &str| {
+        let (dir, role) = (canonical(dir), role.to_string());
+        daemon
+            .wait_for_agent_where(
+                move |r| {
+                    matches!(
+                        &r.tab_membership,
+                        Some(TabMembership::Orchestration { role_name, .. }) if *role_name == role
+                    ) && r.cwd.as_deref().is_some_and(|cwd| {
+                        std::fs::canonicalize(cwd).is_ok_and(|c| c.to_string_lossy() == dir)
+                    })
+                },
+                common::load_scaled(Duration::from_secs(15)),
+            )
+            .unwrap_or_else(|| panic!("the team in its directory opens its role"))
+    };
+    let delegate = |dir: &Path, pane: &str| {
+        let ask = || {
+            daemon_agent_verb(
+                &daemon,
+                dir,
+                pane,
+                // The stand-in coder never answers an earlier task.
+                &[
+                    "delegate",
+                    "--to",
+                    "coder",
+                    "--supersede",
+                    "--task",
+                    "TRUST-VERSIONS-TASK",
+                ],
+            )
+        };
+        // A coder not registered for routing yet answers "reached no worker".
+        let out = std::cell::RefCell::new(ask());
+        common::wait_until(common::load_scaled(Duration::from_secs(15)), || {
+            if !text(&out.borrow()).contains("reached no worker") {
+                return true;
+            }
+            *out.borrow_mut() = ask();
+            false
+        });
+        out.into_inner()
+    };
+    let mut leads = Vec::new();
+    for (sched, dir) in [("main-sched", &repo), ("wt-sched", &worktree)] {
+        daemon.run_now(sched).expect("run-now");
+        let lead = role_in(dir, "orchestrator")
+            .pane_id_env
+            .expect("the orchestrator has a pane id");
+        role_in(dir, "coder");
+        leads.push(lead);
+    }
+    for (dir, lead) in [(&repo, &leads[0]), (&worktree, &leads[1])] {
+        let out = delegate(dir, lead);
+        assert!(
+            out.status.success(),
+            "a team on an approved version delegates in {}: {}",
+            dir.display(),
+            describe(&out)
+        );
+    }
+
+    let trust = |args: &[&str]| {
+        let mut all = vec!["trust"];
+        all.extend(args);
+        daemon.run_deck_cli(&repo, &all)
+    };
+    let used_in = |dir: &Path| format!("in {}", canonical(dir));
+    let listed = std::cell::RefCell::new(String::new());
+    let both_used = common::wait_until(common::load_scaled(Duration::from_secs(30)), || {
+        *listed.borrow_mut() = text(&trust(&["list"]));
+        let listed = listed.borrow();
+        listed.lines().any(|l| l.ends_with(&used_in(&repo)))
+            && listed.lines().any(|l| l.ends_with(&used_in(&worktree)))
+    });
+    let listed = listed.into_inner();
+    assert!(both_used, "each version names its team:\n{listed}");
+    // The version line stands right above the line of the team that uses it.
+    let lines: Vec<&str> = listed.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.ends_with(&used_in(&worktree)))
+        .expect("listed");
+    assert_eq!(state_word(lines[at - 1]), Some("changed"), "{listed}");
+    let version = lines[at - 1]
+        .split_whitespace()
+        .skip_while(|w| *w != "version")
+        .nth(1)
+        .expect("the line names its version");
+
+    let revoked = trust(&["revoke", "--version", version]);
+    assert!(revoked.status.success(), "{}", describe(&revoked));
+    let refused = delegate(&worktree, &leads[1]);
+    assert!(
+        !refused.status.success() && text(&refused).contains("changed since you approved it"),
+        "a revoked version is refused: {}",
+        describe(&refused)
+    );
+    let still = delegate(&repo, &leads[0]);
+    assert!(
+        still.status.success(),
+        "revoking one version leaves the other team working: {}",
+        describe(&still)
+    );
+}
+
 /// Scenario: A project names its orchestration with an ESC clear-screen
 /// sequence and a bidi override; a run-now refusal must leave no raw ESC or
 /// bidi character in the daemon's stderr or log. A second, approved and open
@@ -2953,8 +3117,8 @@ fn assert_told_once(attach: &Path, pane: &str, needle: &str) {
 /// on its own, saying the deck asked and that `dispatch` asked, with `a
 /// approve · Esc deny`; the refusal in the caller's inbox says the approval was
 /// requested in the deck and that a notice will follow. A retry while it is
-/// open raises no second request. Pressing `a` approves (the status line says
-/// so, `trust list` reads it current, the daemon lists no request), the
+/// open raises no second request. Pressing `a` approves (the review closes with
+/// no message, `trust list` reads it current, the daemon lists no request), the
 /// caller's inbox gets one deck notice saying it was approved and to retry, and
 /// the retried dispatch starts the orchestration in the unit's worktree.
 #[spec("config-trust/request/001")]
@@ -3034,7 +3198,6 @@ fn request_001_a_refused_dispatch_is_approved_inside_the_deck_and_the_retry_star
 
     let_the_request_arm(&deck);
     deck.send_keys(b"a");
-    deck.wait_for_string("Approved orchestration 'trust-orch'");
     deck.wait_for_absence(REQUEST_FOOTER);
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
@@ -3049,6 +3212,11 @@ fn request_001_a_refused_dispatch_is_approved_inside_the_deck_and_the_retry_star
             .lines()
             .any(|l| l.contains(ORCH) && state_word(l) == Some("current")),
         "the approval made in the deck is the stored one:\n{listed}"
+    );
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("Approved orchestration"),
+        "approving says nothing (issue #3052).\nGrid:\n{grid}"
     );
     // Issue #2348: the refused caller is told, once, and only then retries.
     assert_told_once(attach, &caller, APPROVED_NOTICE);

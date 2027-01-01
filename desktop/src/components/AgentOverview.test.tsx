@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect } from "react";
 /*
   The shipped stylesheet, loaded so the assertions below can read COMPUTED
   declarations rather than only class names. Vitest's `css: true` hands it to
@@ -17,7 +18,7 @@ import "../styles.css";
 import stylesheetSource from "../styles.css?raw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_PENDING_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, PENDING_DECK_MESSAGE, fixtureDesktopFeatures, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, PENDING_DECK_MESSAGE, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
 import { tuiStatusWords } from "../test/tuiStatusWords";
 import { DISPLAY_LIMITS } from "../lib/displayText";
 import { ENDED_ROLE_WORDS } from "../lib/endedRoles";
@@ -33,7 +34,7 @@ import type { AgentSession, DeckRuntimeState, DeckSnapshot, DeckView } from "../
 const terminalMounted = vi.fn();
 vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId }: { agentId: string }) => {
-    terminalMounted(agentId);
+    useEffect(() => { terminalMounted(agentId); }, [agentId]);
     return <pre data-testid={`terminal-${agentId}`}>terminal</pre>;
   },
 }));
@@ -42,7 +43,7 @@ import { DeckShell } from "../App";
 import logoUrl from "../assets/logo.svg";
 import { agentDomKey, agentKey, AgentOverview, ALL_OVERVIEW_COLUMNS, countByStatus, OVERVIEW_CLOCK_TICK_MS, anonymousOrchestrationKey, DEFAULT_OVERVIEW_COLUMNS, gridTemplateFor, groupAgents, groupKey, hoistedCwdOf, orderedColumns, OVERVIEW_COLUMNS_STORAGE_KEY, PERMANENT_COLUMN, readStoredColumns, type OverviewAgent, type OverviewGroupKind, overviewFilterFacts, toOverviewAgent } from "./AgentOverview";
 import { filterDashboardAgents } from "../lib/dashboardFilter";
-import { OpenPullRequest } from "../lib/prBrowser";
+import { OpenPullRequest } from "../lib/githubLinks";
 
 // Existing overview/deck navigation cases exercise the experimental surface.
 // Each shipped-default case below removes this query parameter explicitly.
@@ -111,7 +112,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     // overview itself reads no setting; these only have to resolve.
     getSettings: vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS) })),
     saveSettings: vi.fn(async (settings: DesktopSettingsDto) => structuredClone(settings)),
-    ...{ desktopFeatures: fixtureDesktopFeatures() },
     ...overrides,
     /*
       PRD #742 M4: the fleet, derived from whatever `snapshot` this test asked
@@ -141,7 +141,7 @@ describe("disconnected daemon actions (issue #1490)", () => {
       ...snapshot.connection, deckKind,
       disconnectedReason: { kind, action: kind === "not-running" ? "start-daemon" : "reconnect", message, host },
     };
-    render(<AgentOverview runtime={runtime({ mode: "live", snapshot, desktopFeatures: fixtureDesktopFeatures("") })} onNavigate={vi.fn()} />);
+    render(<AgentOverview runtime={runtime({ mode: "live", snapshot })} onNavigate={vi.fn()} />);
     const note = screen.getByTestId("overview-disconnected");
     const buttons = within(note).getAllByRole("button");
     expect(buttons).toHaveLength(1);
@@ -193,7 +193,7 @@ describe("failed starts and connection errors per deck (PR #1623 review)", () =>
       throw new StartDaemonError(`Could not start the daemon on ${deckId}.`, "start-failed", `ssh said no to ${deckId}`);
     });
     const reconnect = vi.fn(async () => undefined);
-    const live = (fleet: DeckSnapshot[]) => runtime({ mode: "live", snapshot: fleet[0], fleet, runAction, reconnect, desktopFeatures: fixtureDesktopFeatures("") });
+    const live = (fleet: DeckSnapshot[]) => runtime({ mode: "live", snapshot: fleet[0], fleet, runAction, reconnect });
     window.history.replaceState({}, "", "/");
     const { rerender } = render(<AgentOverview runtime={live([first, second])} onNavigate={vi.fn()} />);
 
@@ -239,7 +239,7 @@ describe("failed starts and connection errors per deck (PR #1623 review)", () =>
       detail: "handshake refused: untrusted socket owner",
       disconnectedReason: { ...deck.connection.disconnectedReason!, detail: "daemon probe: nothing at /run/deck.sock" },
     };
-    render(<AgentOverview runtime={runtime({ mode: "live", snapshot: deck, desktopFeatures: fixtureDesktopFeatures("") })} onNavigate={vi.fn()} />);
+    render(<AgentOverview runtime={runtime({ mode: "live", snapshot: deck })} onNavigate={vi.fn()} />);
     const group = card("deck-00000000000000c3");
     expect(within(group).getByTestId("overview-disconnected")).toHaveTextContent("No daemon is running on deploy@gamma.");
     expect(within(group).getByTestId("daemon-state")).toHaveTextContent("ssh tunnel to deploy@gamma failed: Connection refused");
@@ -1826,11 +1826,11 @@ describe("AgentOverview", () => {
   });
 
   /**
-   * Scenario: click the badge on an overview row. The pull request opens in
-   * the in-app browser for that agent on its own deck, and the agent's pane
-   * does not also open; without an in-app browser the badge is plain text.
+   * Scenario: click the badge on an overview row. The app is asked to
+   * open that agent's pull request on its own deck, and the agent's pane does
+   * not also open; where nothing can open it the badge is plain text.
    */
-  it("opens the pull request in the app from the row's badge, without opening the pane (PRD #1401)", () => {
+  it("opens the pull request from the row's badge, without opening the pane (PRD #1401)", () => {
     const onNavigate = vi.fn();
     const openPullRequest = vi.fn();
     const snapshot = createFixtureSnapshot("connected");
@@ -2478,7 +2478,7 @@ describe("DeckShell", () => {
    */
   it("keeps the shipped rail when the feature answer is missing", async () => {
     window.history.replaceState({}, "", "/?fixture=1&experimental=1");
-    const state = runtime({ snapshot: createFixtureSnapshot("connected"), ...{ desktopFeatures: undefined } });
+    const state = runtime({ snapshot: createFixtureSnapshot("connected") });
     render(<DeckShell runtime={state} />);
 
     await waitFor(() => expect(railEntries()).toEqual(["Dashboard", "Settings"]));

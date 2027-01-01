@@ -7,6 +7,13 @@
 # Normal tests read this fixture and the checkout; they never run git.
 # PRD #2875 removed the desktop/voice page and the two by-voice sections with the
 # feature they described; their anchors were dropped from this baseline on purpose.
+# Issue #3013 did the same for the desktop/agent-cards page, and issue #3015 for the
+# sections on the pull request page the desktop app had and its GitHub sign-in.
+# Issue #2641 did the same for the Devin section of the telemetry page.
+# PRD #3014 renamed the fleet-view page to brief: its anchors are listed under the
+# new slug, and RETIRED_PAGES redirects the old one, which keeps the fragment.
+# The headings that page and dispatcher-mode gained after f58b56c1 and PRD #3014
+# renamed or folded are listed too.
 getting-started#getting-started
 getting-started#how-it-runs
 getting-started#how-the-pieces-fit
@@ -173,6 +180,7 @@ dispatcher-mode#continue-work-in-an-existing-directory
 dispatcher-mode#dispatch-reference
 dispatcher-mode#dispatcher-mode
 dispatcher-mode#finish-up
+dispatcher-mode#get-an-overview-in-fleet
 dispatcher-mode#hand-your-work-to-a-team
 dispatcher-mode#hearing-back-from-a-unit
 dispatcher-mode#see-also
@@ -182,18 +190,22 @@ dispatcher-mode#when-a-report-does-not-arrive
 dispatcher-mode#when-a-unit-stays-quiet
 dispatcher-mode#when-something-goes-wrong
 dispatcher-mode#write-the-request-so-the-unit-can-act-on-it
-fleet-view#act-on-it
-fleet-view#fleet-view
-fleet-view#how-a-dispatcher-composes-its-view
-fleet-view#how-a-press-reaches-the-dispatcher
-fleet-view#in-the-tui
-fleet-view#items-one-thing-that-needs-you-in-one-place
-fleet-view#message-the-dispatcher
-fleet-view#tell-dispatchers-in-this-repository-what-to-show
-fleet-view#turn-it-on
-fleet-view#what-it-costs
-fleet-view#what-the-deck-checks-itself
-fleet-view#what-you-see
+brief#a-page-designed-for-the-situation
+brief#act-on-it
+brief#fleet-view
+brief#how-a-dispatcher-composes-its-view
+brief#how-a-press-reaches-the-dispatcher
+brief#in-the-tui
+brief#items-one-thing-that-needs-you-in-one-place
+brief#message-the-dispatcher
+brief#tell-dispatchers-in-this-repository-what-to-show
+brief#the-same-text-is-not-sent-twice
+brief#turn-it-on
+brief#what-it-costs
+brief#what-the-deck-checks-itself
+brief#what-you-see
+brief#when-a-press-is-not-confirmed
+brief#when-the-dispatcher-stops-first
 closing-agents#choosing-what-to-close
 closing-agents#close-from-a-dispatcher-agent
 closing-agents#close-from-a-shell
@@ -279,7 +291,6 @@ telemetry#connections
 telemetry#count-detached-work-exactly-linux
 telemetry#cpu-memory-and-disk-per-run
 telemetry#daemonhealth
-telemetry#devin
 telemetry#example-honeycombs-free-plan
 telemetry#install-the-collector
 telemetry#macos
@@ -430,30 +441,11 @@ desktop/dashboard#in-the-tui
 desktop/dashboard#message-delivery-and-handoffs
 desktop/dashboard#one-section-per-daemon
 desktop/dashboard#pull-requests
-desktop/dashboard#read-a-pull-request-in-the-app
 desktop/dashboard#rows-and-columns
 desktop/dashboard#show-only-the-agents-that-need-you
-desktop/dashboard#signing-in-to-github-in-the-app
 desktop/dashboard#statuses
 desktop/dashboard#the-agent-pane
 desktop/dashboard#when-a-daemon-is-not-there
-desktop/agent-cards#a-daemon-from-an-older-release
-desktop/agent-cards#agent-cards
-desktop/agent-cards#choose-the-fields-and-actions-agents-use
-desktop/agent-cards#in-the-file
-desktop/agent-cards#in-the-tui
-desktop/agent-cards#needs-you-only
-desktop/agent-cards#pull-requests-and-issues-on-a-card
-desktop/agent-cards#review-before-sending
-desktop/agent-cards#send-one-action-to-many-agents
-desktop/agent-cards#switch-between-the-table-and-the-cards
-desktop/agent-cards#the-card-actions-editor
-desktop/agent-cards#the-card-tab
-desktop/agent-cards#the-dashboards-filter
-desktop/agent-cards#the-tree-of-cards
-desktop/agent-cards#what-a-card-shows
-desktop/agent-cards#what-is-on-a-card
-desktop/agent-cards#which-agents-publish-a-card
 desktop/new-agent#closing-and-discarding
 desktop/new-agent#daemon
 desktop/new-agent#directory
@@ -479,7 +471,6 @@ desktop/daemons#what-a-remote-daemon-must-already-have
 desktop/daemons#when-start-daemon-fails
 desktop/settings#appearance
 desktop/settings#editing-and-pasting-in-an-agents-prompt
-desktop/settings#github
 desktop/settings#keyboard-shortcuts
 desktop/settings#keys-typed-into-an-agents-terminal
 desktop/settings#settings

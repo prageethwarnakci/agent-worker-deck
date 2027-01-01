@@ -138,7 +138,7 @@ pub(super) struct TurnClock {
 /// The receiver slot a component registers in (§4; part 2 §2.1): a stream
 /// for OpenCode and Pi, a once-waiter for Claude's `asyncRewake` waiter, a
 /// hook for Claude's prompt hook and, since part 3's H4, for Codex's hooks and
-/// for a model-run `inbox fetch` in a Codex, Devin or other agent's pane, and
+/// for a model-run `inbox fetch` in a Codex or other agent's pane, and
 /// since PRD #211 for Antigravity's hooks. A
 /// hook is registered by its own fetch and is handed what that fetch asked
 /// for, once: no component's hook is a native wake.
@@ -150,7 +150,6 @@ pub(super) fn slot_for(component: InboxComponent) -> Option<Slot> {
         InboxComponent::ClaudeWaiter => Some(Slot::OnceWaiter),
         InboxComponent::ClaudeHooks
         | InboxComponent::CodexHooks
-        | InboxComponent::DevinHooks
         | InboxComponent::AntigravityHooks
         | InboxComponent::Other => Some(Slot::Hook),
     }
@@ -2499,6 +2498,7 @@ const CLAP_USAGE_EXIT: i32 = 2;
 /// process still holds open is left behind, and lives until that process
 /// closes it.
 pub fn probe_cli(binary: &std::path::Path, deadline: Duration) -> ProbeVerdict {
+    use crate::platform::helper::HelperCommand as _;
     use std::io::Read;
     use std::process::{Command, Stdio};
     let integration = super::ADAPTER_INTEGRATION_FLOOR.to_string();
@@ -2514,6 +2514,7 @@ pub fn probe_cli(binary: &std::path::Path, deadline: Duration) -> ProbeVerdict {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .as_helper()
         .spawn()
     else {
         return ProbeVerdict::Unknown;

@@ -1,4 +1,4 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureFleet, briefScene, fixtureBrief, FIXTURE_BRIEF_AGENT, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_CANNOT_RESUME, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { crowdedNewAgentDirectory, crowdedNewAgentOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
@@ -18,13 +18,11 @@ import { pullRequestFromDto } from "./pullRequest";
 import type { ProjectTrust, ProjectTrustTarget } from "./projectTrust";
 import { STAR_THANKS, type StarChoice } from "./starPrompt";
 import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
-import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { startupNoticeFrom, type NoticeBlock, type NoticeRun, type StartupNoticeLaunch } from "./startupNotice";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
 import { askFrom, launchFrom, notesFrom, type WhatsNewAsk, type WhatsNewLaunch, type WhatsNewNotes, type WhatsNewRelease } from "./whatsNew";
-import { fleetMessageLine, fleetPressLine } from "./fleetViewLines";
-import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
+import { UNREPORTED } from "../types";
 import type { HandoffEdge,
   AgentBackground,
   EndedRole,
@@ -47,22 +45,12 @@ import type { HandoffEdge,
   DeckFleet,
   DeckListingOptions,
   DeckSnapshot,
-  DesktopFeatures,
-  AgentCardEntry,
-  AgentCardsSnapshot,
+  BriefChange,
   FleetControlRequest,
   FleetDelivery,
-  FleetViewMessageRequest,
+  FleetDispatcher,
   FleetViewRequestAnswer,
   FleetViews,
-  AgentCardTarget,
-  CardActionOptions,
-  CardActionResult,
-  CardBatchOptions,
-  CardBatchOutcome,
-  CardBatchResult,
-  CardCatalogEdit,
-  EditableCardCatalog,
   DisconnectedReason,
   EvidenceItem,
   HostMetricsReport,
@@ -184,8 +172,8 @@ export interface DesktopSnapshotDto {
     newAgentReason?: string;
     /** Issue #1240: the deck honours the directory browser's listing options. */
     listingOptions?: boolean;
-    /** PRD #2557: the deck advertises `fleet-view`. */
-    fleetView?: boolean;
+    /** PRD #3014: the deck advertises `brief`. */
+    brief?: boolean;
     error?: string;
     /** The technical half of `error` — break names, protocol numbers, builds — for a disclosure, never the sentence. */
     errorDetail?: string;
@@ -355,7 +343,7 @@ export interface DesktopAgentDto {
   agentType: AgentTypeId;
   /**
    * The binary the agent registry says this type runs — `claude`, `opencode`,
-   * `pi`, `codex`, `devin` (PRD #745). `agentType` above is the wire IDENTITY
+   * `pi`, `codex`, `agy` (PRD #745). `agentType` above is the wire IDENTITY
    * and is not a name anybody types: rendering it showed Claude Code as
    * `claude_code`, OpenCode as `open_code`, and `codex` correctly only by
    * coincidence.
@@ -1422,18 +1410,16 @@ export interface DeckBridge {
   openInstallDocs?(): Promise<string | undefined>;
   /**
    * PRD #2737 — open an `http` or `https` address in the user's browser, for
-   * a button of a dispatcher's Fleet page. Resolves the sentence to show when
+   * a button of an agent's Brief page. Resolves the sentence to show when
    * the browser did not open.
    */
   openWebPage?(url: string): Promise<string | undefined>;
   /**
-   * Issue #1198 — which of the app's experimental surfaces to show: the
-   * desktop process's own flag, read through its `features::show_desktop_*`
-   * wrappers. The runtime asks ONCE at startup (`useDeckRuntime`), and the
-   * crate resolves the flag once too, so restarting the app is how it changes.
-   * Fixture mode answers all OFF unless `?experimental=1`.
+   * Issue #3015 — open a pull request, issue or commit page on github.com in
+   * the user's browser; the crate refuses any other address. Resolves the
+   * sentence to show when nothing opened.
    */
-  desktopFeatures(): Promise<DesktopFeatures>;
+  openGithubPage?(url: string): Promise<string | undefined>;
   /**
    * PRD #1487 M5 — upgrade the daemon of the deck `deckId` names (Upgrade on a
    * remote deck, Replace daemon on the local one) through
@@ -1478,67 +1464,32 @@ export interface DeckBridge {
    */
   agentOpened?(deckId: string, agentId: string, paneId: string, incarnation?: string): Promise<void>;
   /**
-   * PRD #2374 — tell the app's backend that this webview consumes agent cards
-   * (`agent_cards_consume`), called once, by the surface that renders them.
-   * Until it is called the backend subscribes to no card doorbell,
-   * pushes no cards and `agentCards` answers `null`. Optional: a bridge
-   * without it (the browser preview) needs no request.
+   * PRD #3014 — read the Brief of agent `agentId` in pane `paneId`
+   * (`get_brief`): its page, the deck's facts for it and its presses. Sends
+   * nothing to the agent. Rejects when that agent is no longer in the pane,
+   * and when its daemon has no Brief. With no `deckId`, on the selected deck.
+   * `incarnation` is the daemon process that listed the agent: a process that
+   * replaced it is not asked, and an absent one is refused by the backend.
    */
-  consumeAgentCards?(): Promise<void>;
+  getBrief?(paneId: string, agentId: string, deckId?: string, incarnation?: string): Promise<FleetDispatcher>;
   /**
-   * PRD #2374 — one deck's agent cards (`agent_cards_list`), or `null` when
-   * its daemon does not support cards (show that deck's table only) or the
-   * webview has not called `consumeAgentCards`.
-   * Optional: a bridge without it shows no cards.
+   * PRD #3014 — ask that agent for a fresh page (`request_brief`); `force` is
+   * the user's Refresh. The daemon asks it only when forced, when there is no
+   * page or the page is old, and never while a request is unanswered.
+   * `incarnation` as for {@link getBrief}.
    */
-  agentCards?(deckId: string): Promise<AgentCardsSnapshot | null>;
+  requestBrief?(paneId: string, agentId: string, force: boolean, deckId?: string, incarnation?: string): Promise<FleetViewRequestAnswer>;
+  /** PRD #3014 — whose Brief changed, as each deck's daemon says so (`desktop://brief`). Carries no page: the ones held are read again. */
+  subscribeBriefs?(listener: (change: BriefChange) => void): Promise<Unsubscribe>;
   /**
-   * PRD #2374 — every deck's cards as each changes (`desktop://agent-cards`),
-   * pushed on connect, on a card's doorbell and every few seconds.
-   */
-  subscribeAgentCards?(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe>;
-  /**
-   * PRD #2557 — one deck's fleet views (`fleet_views_list`): its dispatchers,
-   * each one's latest view, and the agents that belong to none. Rejects when
-   * its daemon has no fleet views. Read-only: no agent is sent anything. With
-   * no `deckId`, the deck the app has selected.
-   */
-  listFleetViews?(deckId?: string): Promise<FleetViews>;
-  /** PRD #2557 — every deck's fleet views as each changes (`desktop://fleet-views`), pushed on a fleet-view doorbell. */
-  subscribeFleetViews?(listener: (views: FleetViews) => void): Promise<Unsubscribe>;
-  /**
-   * PRD #2557 — tell the app's backend whether the dashboard shows Fleet
-   * (`fleet_view_open`). While it does not, the backend re-reads a deck's
-   * fleet views only on a fleet-view doorbell, never when an agent starts or
-   * ends or on its reconciliation tick. Asks no daemon anything. Optional: a
-   * bridge without it (the browser preview) has no such reads.
-   */
-  fleetViewOpen?(open: boolean): Promise<void>;
-  /**
-   * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh view
-   * (`fleet_view_request`); `force` is the user's Refresh. The daemon asks it
-   * only when forced, when there is no view or the view is old, and never
-   * while a request is unanswered. With no `deckId`, the selected deck.
-   */
-  requestFleetView?(dispatcherPaneId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer>;
-  /**
-   * PRD #2557 — send a pressed control's exact text to its dispatcher
+   * PRD #2557 — send a pressed control's exact text to the agent that composed it
    * (`fleet_view_control`); a repeated `requestId` sends nothing again.
    * Rejects with the daemon's reason when it refuses.
    */
   sendFleetControl?(request: FleetControlRequest, deckId?: string): Promise<{ messageId: string }>;
   /**
-   * Issue #2616 — send what the user typed in a dispatcher's "Message the
-   * dispatcher" field to that dispatcher (`send_fleet_view_message`); a
-   * repeated `requestId` sends nothing again. Rejects with the daemon's
-   * reason when it refuses, and with {@link FleetControlUnanswered} when its
-   * answer was not read.
-   */
-  sendFleetViewMessage?(request: FleetViewMessageRequest, deckId?: string): Promise<{ messageId: string }>;
-  /**
    * Issue #2620 — cancel a press the deck has not typed yet
-   * (`cancel_typed_press`): a Fleet press or message, or a card action, by
-   * the delivery id its listing shows. Rejects with the deck's reason when it
+   * (`cancel_typed_press`), by the delivery id its Brief shows. Rejects with the deck's reason when it
    * was already typed or ended. With no `deckId`, the selected deck.
    */
   cancelTypedPress?(deliveryId: string, deckId?: string): Promise<void>;
@@ -1549,45 +1500,6 @@ export interface DeckBridge {
    * be asked.
    */
   typedPressStatus?(requestId: string, deckId?: string, incarnation?: string): Promise<TypedPressStatus>;
-  /**
-   * PRD #2374 — invoke one action of one card (`agent_card_invoke`). The
-   * daemon resolves, refuses and performs it; `actionToken` is the version of
-   * the action the user was shown, and the daemon refuses a changed one
-   * (`stale_action`); `confirm` only after the user confirmed an action whose
-   * `confirm` is set, `text` only for `reply`. `requestId` names the press
-   * (one is minted when absent), so repeating it sends nothing again. The
-   * call is bound to the daemon process that listed the card
-   * (`target.instanceId`): a successor is sent nothing (`daemon_replaced`).
-   */
-  invokeCardAction?(target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult>;
-  /**
-   * Issue #2399 — preview or execute one action on many cards of deck
-   * `deckId` in one request (`agent_card_invoke_batch`). A preview sends
-   * nothing and answers, per card, the exact text it would get or why it is
-   * skipped; an execution sends to the confirmed entries, each carrying the
-   * token and instance its preview answered, and the daemon checks each as a
-   * single press. Bound to `options.instanceId`, like {@link invokeCardAction}.
-   */
-  invokeCardActionBatch?(deckId: string, actionId: string, options: CardBatchOptions): Promise<CardBatchResult>;
-  /**
-   * PRD #2374 decision 2026-11-24 — the card actions editor: read deck
-   * `deckId`'s card actions with where each came from
-   * (`agent_card_catalog_edit` with no edit). The daemon reads its own user
-   * config; a daemon without the editor is sent nothing and the call rejects.
-   * Only daemon process `instanceId` is read (PR #2491 review, Qodo 4): a
-   * daemon that replaced it is sent nothing and the call rejects, and so does
-   * a call naming no process (PR #2491 audit, A1).
-   */
-  readCardCatalog?(deckId: string, instanceId: string | undefined): Promise<EditableCardCatalog>;
-  /**
-   * PRD #2374 decision 2026-11-24 — ask deck `deckId`'s daemon to apply one
-   * edit to its own user config's card actions; answers them after the edit.
-   * A refusal rejects with the daemon's reason, and nothing was written.
-   * `instanceId` is the daemon process whose card actions the user was shown:
-   * a daemon that replaced it is sent nothing and the call rejects (PR #2491
-   * review, Qodo 4), and so does a call naming no process (PR #2491 audit, A1).
-   */
-  editCardCatalog?(deckId: string, edit: CardCatalogEdit, instanceId: string | undefined): Promise<EditableCardCatalog>;
   /**
    * PRD #1790 stage 2 — one deck's interrupted work (`interrupted_work_list`):
    * what a restart of its daemon left behind, from daemon process
@@ -1619,9 +1531,6 @@ export interface DeckBridge {
   dismissRestartNotice?(target: InterruptedTarget): Promise<void>;
   dispose(): Promise<void>;
 }
-
-/** PRD #2557 — why a deck's fleet views cannot be listed: its daemon predates them. */
-export const FLEET_VIEWS_UNSUPPORTED = "this deck's daemon does not support fleet views; upgrade it to use Fleet";
 
 /**
  * PRD #2557 — what a control press's error starts with when its answer was
@@ -1704,16 +1613,15 @@ export function fleetRefusalCode(error: unknown): string | undefined {
 }
 
 /**
- * Issue #2620 — a press as the fixture's deck takes it: typed into the
- * dispatcher's input box, waiting while it is busy and delivered at once
- * while it is idle. `line` is what the deck adds under it, a press's or a
- * message's.
+ * Issue #2620 — a press as the fixture's deck takes it: exactly its text,
+ * typed into the agent's input box, waiting while it is busy and delivered at
+ * once while it is idle.
  */
-function fixtureTyped(status: string, text: string, line: string): Pick<FleetDelivery, "state" | "route" | "typedState" | "waitReason" | "typedText"> {
+function fixtureTyped(status: string, text: string): Pick<FleetDelivery, "state" | "route" | "typedState" | "waitReason" | "typedText"> {
   const busy = status === "working" || status === "thinking" || status === "compacting";
   return busy
-    ? { state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", typedText: `${text}\n${line}` }
-    : { state: "delivered", route: "typed", typedState: "delivered", typedText: `${text}\n${line}` };
+    ? { state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", typedText: text }
+    : { state: "delivered", route: "typed", typedState: "delivered", typedText: text };
 }
 
 /** Issue #2620 (review D1) — the backend's `TypedPressStatusDto`, checked: an outcome this build does not know reads `unknown`. */
@@ -1747,33 +1655,34 @@ export function newFleetRequestId(): string {
   return `fleet-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
+/** A deck's Briefs as read from the wire: the daemon process that answered, and whether it types its presses, beside the rows both are stamped on. */
+type AdmittedFleetViews = FleetViews & { incarnation?: string; typedPresses?: boolean };
+
 /**
- * PRD #2557 — read a `fleet_views_list` / `desktop://fleet-views` payload, or
- * `null` when it is not one. The envelope is checked and bounded (review of
- * 2026-11-28, finding 8: at most `FLEET_LIMITS.dispatchers` dispatchers, the
- * latest `FLEET_LIMITS.deliveries` deliveries of each, a view's first
- * `FLEET_LIMITS.messages` messages, `FLEET_LIMITS.unownedAgents` unowned
- * agents); each dispatcher's view is the dispatcher's, drawn by the
- * renderer, which bounds its own walk and draws nothing it does not know.
+ * PRD #2557 — read one deck's rows, or `null` when the payload has none. The
+ * envelope is checked and bounded (review of 2026-11-28, finding 8: at most
+ * `FLEET_LIMITS.dispatchers` rows, the latest `FLEET_LIMITS.deliveries`
+ * deliveries of each, a page's first `FLEET_LIMITS.messages` messages); each
+ * page is its agent's, drawn by the renderer, which bounds its own walk and
+ * draws nothing it does not know.
  */
-export function normalizeFleetViews(value: unknown): FleetViews | null {
+export function normalizeFleetViews(value: unknown): AdmittedFleetViews | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
-  if (!Array.isArray(record.dispatchers) || !Array.isArray(record.unownedAgents)) return null;
-  /* Issue #2616 (audit round 2, N1) — the daemon process that answered this listing, stamped on every row it lists: a row's message field is keyed and sent by it. */
+  if (!Array.isArray(record.dispatchers)) return null;
   const incarnation = typeof record.incarnation === "string" && record.incarnation !== "" ? record.incarnation : undefined;
   /* Issue #2620 (PR #2639 review) — the daemon types its presses: stamped on every row, whose buttons then refuse a leading `/`, `!` or `#`. */
   const typedPresses = record.typedPresses === true;
-  const dispatchers = record.dispatchers.slice(0, FLEET_LIMITS.dispatchers).filter((row): row is FleetViews["dispatchers"][number] => {
+  const dispatchers = record.dispatchers.slice(0, FLEET_LIMITS.dispatchers).filter((row): row is FleetDispatcher => {
     if (typeof row !== "object" || row === null) return false;
     const entry = row as Record<string, unknown>;
     return typeof entry.dispatcherPaneId === "string" && typeof entry.agentId === "string" && Array.isArray(entry.deliveries);
-  }).map(({ incarnation: _listed, typedPresses: _typed, ...row }) => ({
+  }).map(({ incarnation: _listed, typedPresses: _typed, refused, stale: _stale, ...row }) => ({
     ...row,
     ...(incarnation !== undefined ? { incarnation } : {}),
     ...(typedPresses ? { typedPresses } : {}),
     view: row.view && Array.isArray(row.view.messages) ? { ...row.view, messages: row.view.messages.slice(0, FLEET_LIMITS.messages) } : null,
-    refused: typeof row.refused === "string" ? row.refused : null,
+    ...(typeof refused === "string" ? { refused } : {}),
     checkedRefs: typeof row.checkedRefs === "object" && row.checkedRefs !== null ? row.checkedRefs : {},
     askedAt: typeof row.askedAt === "string" ? row.askedAt : null,
     notAnswering: row.notAnswering === true,
@@ -1784,62 +1693,20 @@ export function normalizeFleetViews(value: unknown): FleetViews | null {
     ...(incarnation !== undefined ? { incarnation } : {}),
     ...(typedPresses ? { typedPresses } : {}),
     dispatchers,
-    unownedAgents: record.unownedAgents.slice(0, FLEET_LIMITS.unownedAgents).filter((pane): pane is string => typeof pane === "string"),
   };
 }
 
-/** PRD #2374 — a fresh id for one card-action press. */
-export function newCardRequestId(): string {
-  const bytes = new Uint8Array(16);
-  globalThis.crypto.getRandomValues(bytes);
-  return `card-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+/** PRD #3014 — read a `get_brief` answer, or `undefined` when it is not one. The row carries its own daemon process and whether that daemon types its presses. */
+function normalizeBrief(value: unknown): FleetDispatcher | undefined {
+  const row = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+  return normalizeFleetViews({ dispatchers: [value], incarnation: row.incarnation, typedPresses: row.typedPresses })?.dispatchers[0];
 }
 
-/**
- * PRD #2374 — read a `desktop://agent-cards` / `agent_cards_list` payload,
- * or `null` when it is not one. Only the envelope is checked: the entries are
- * the daemon's, rendered as received.
- */
-export function normalizeAgentCards(value: unknown): AgentCardsSnapshot | null {
-  if (typeof value !== "object" || value === null) return null;
-  const record = value as Record<string, unknown>;
-  if (typeof record.deckId !== "string" || !Array.isArray(record.entries)) return null;
-  return {
-    deckId: record.deckId,
-    instanceId: typeof record.instanceId === "string" ? record.instanceId : "",
-    revision: typeof record.revision === "number" ? record.revision : 0,
-    entries: record.entries as AgentCardEntry[],
-    catalogErrors: Array.isArray(record.catalogErrors) ? record.catalogErrors.filter((e): e is string => typeof e === "string") : [],
-    tree: record.tree === true,
-    batch: record.batch === true,
-    catalogEdit: record.catalogEdit === true,
-  };
-}
-
-/**
- * Read a `desktop_features` reply field by field, so a field this build does
- * not name, or one an older crate does not send, reads as hidden rather than
- * as `undefined` — the flag's default is OFF and an unreadable answer must not
- * show a surface.
- */
-function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
+/** PRD #3014 — read a `desktop://brief` doorbell, or `undefined` when it names no deck. */
+function normalizeBriefChange(value: unknown): BriefChange | undefined {
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
-  const features = { ...DEFAULT_DESKTOP_FEATURES };
-  for (const key of Object.keys(features) as (keyof DesktopFeatures)[]) features[key] = record[key] === true;
-  return features;
-}
-
-/**
- * Fixture mode's answer to {@link DeckBridge.desktopFeatures}: all OFF, the
- * shipped default, unless the preview URL carries `?experimental=1` (or
- * `true`) — the seam the vitest and Playwright suites use to see the gated
- * surfaces, following `?state=`, `?older=` and `?nonunix=`. Read per call, so a
- * test that rewrites the URL sees the new answer without a new bridge.
- */
-export function fixtureDesktopFeatures(search = window.location.search): DesktopFeatures {
-  const requested = new URLSearchParams(search).get("experimental")?.trim().toLowerCase();
-  if (requested !== "1" && requested !== "true") return { ...DEFAULT_DESKTOP_FEATURES };
-  return { showFleetView: true };
+  if (typeof record.deckId !== "string") return undefined;
+  return { deckId: record.deckId, ...(Array.isArray(record.panes) ? { panes: record.panes.filter((pane): pane is string => typeof pane === "string") } : {}) };
 }
 
 
@@ -1862,10 +1729,11 @@ const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without c
  */
 const fixtureForecast = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("forecast") === "1";
 
-function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
+function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "displayName" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
   /* PRD #1790 Stage 4: an orchestration's roles come back in their team like any other agent. */
   /* PRD #1790 PR C: an agent its tile warns about, for the same reason. */
   if (agent.restoreWarning) return { kind: "none", reason: "outside-launcher" };
+  if (agent.displayName === FIXTURE_CANNOT_RESUME) return { kind: "start_over", reason: "agent-cannot-resume" };
   const agentType = agent.agentType;
   if (agentType === "claude_code" || agentType === "codex" || agentType === "open_code" || agentType === "pi") return { kind: "conversation" };
   if (agentType === undefined || agentType === "none") return { kind: "none", reason: "default-shell" };
@@ -1880,7 +1748,7 @@ function fixtureAcceptsPath(path: string): boolean {
 export const FIXTURE_NO_LISTING_REASON = "This daemon is too old to let this app browse its folders, so new agents cannot be started on it from here. Start them from a terminal on its machine, or update the daemon.";
 
 /** What a fixture deck says about a path that names no directory it has, in the daemon's own `unresolved` wording. */
-/** The live crate's `CONFIGURED_ROLE_COMMAND_UNSUPPORTED`, repeated by the fixture's older and non-Unix decks (PRD #1223 M6). */
+/** The live crate's `CONFIGURED_ROLE_COMMAND_UNSUPPORTED`, repeated by the fixture's older decks and its `?nonunix=` ones (PRD #1223 M6). */
 const FIXTURE_CONFIGURED_ROLES_UNSUPPORTED = "This daemon cannot start orchestration roles with their configured commands, so its orchestrations are not offered here. Nothing was started. Activate them from the TUI on that daemon's host, or upgrade the daemon.";
 
 const FIXTURE_UNRESOLVED_REFUSAL = "daemon returned error: unresolved: that path did not resolve to a readable directory on this daemon";
@@ -2032,7 +1900,7 @@ const WAKE_HOLDS = new Set([
   "no_activity",
 ]);
 /** PRD #1666 part 3 (Q35): the hold causes this build names; any other reads as `unknown`. */
-const HOLD_CAUSES = new Set(["filesystem", "writable_directory", "foreign_owner", "acl", "export_file", "io"]);
+const HOLD_CAUSES = new Set(["filesystem", "writable_directory", "foreign_owner", "acl", "export_file", "io", "key_binding", "paste_as_keys", "bindings_unreadable"]);
 /** PRD #1666 part 3 (Q35): the held-input causes this build names; any other reads as `unknown`. */
 const INPUT_HELD_CAUSES = new Set(["checking", "check_not_opened", "check_not_returned", "after_your_ctrl_g", "queue_full", "check_blocked"]);
 
@@ -2522,9 +2390,9 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
       selectionFallback: dto.connection.selectionFallback,
       newAgentReason: dto.connection.newAgentReason,
       listingOptions: dto.connection.listingOptions === true,
-      /* PRD #2557: only when the deck advertises it, so a connection from an
+      /* PRD #3014: only when the deck advertises it, so a connection from an
          older daemon reads exactly as before. */
-      ...(dto.connection.fleetView === true ? { fleetView: true } : {}),
+      ...(dto.connection.brief === true ? { brief: true } : {}),
       ...(dto.connection.upgradeOffer === undefined ? {} : { upgradeOffer: dto.connection.upgradeOffer }),
       ...(dto.connection.disconnectedReason === undefined ? {} : { disconnectedReason: dto.connection.disconnectedReason }),
       // Issue #1637: without this the live app never shows a notice, whatever
@@ -2576,174 +2444,89 @@ class FixtureDeckBridge implements DeckBridge {
     return { outcome: "sent", messageId: "m-fixture-config", message: "Config request sent to the agent's inbox." };
   }
   /**
-   * PRD #2374 — the `agent-cards` docs scene's card list: served only for
-   * `/?fixture=1&state=docs&cards=1`, so no other fixture scene shows cards,
-   * needs-you bells or row menus; issue #2418's tree scene, with eight roots
-   * and their trees, for `cards=tree`; issue #2399's batch scene, the same
-   * cards from a daemon that does batches, for `cards=batch`. Every other deck
-   * and scene answers as a daemon without cards does.
+   * PRD #3014 — the Brief scene (`/?fixture=1&state=docs&brief=1`, see
+   * {@link briefScene}): every agent of the deck has a Brief, and the "Plan /
+   * architecture" agent's holds the sample page the URL names. Reads,
+   * requests, presses and typed input are recorded, and a press goes into the
+   * agent's input box as a daemon types it. `window.__dadFixtureBrief` lets a
+   * browser test read that agent's row, push a changed one, change its status
+   * and read what was asked; it is there from the start, so a test can prove
+   * that Terminal asks nothing. No other scene's deck advertises Brief.
    */
-  async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {
-    const cards = this.sceneCardsFor(deckId);
-    return cards && cards.deckId === deckId ? cards : null;
-  }
-  /** The scene's cards for one deck: PR #2491's `cards=fleet` scene has two daemons showing cards; every other scene one at most. */
-  private sceneCardsFor(deckId: string): AgentCardsSnapshot | null {
-    if (this.fleetCardsScene()) return fleetAgentCards(deckId) ?? null;
-    const cards = this.sceneCards();
-    return cards && cards.deckId === deckId ? cards : null;
-  }
-  private fleetCardsScene(): boolean {
-    return this.fixtureState === "docs-fleet" && new URLSearchParams(window.location.search).get("cards") === "fleet";
-  }
-  /**
-   * The docs and tree scenes' cards, as last pushed. Issue #2418 review: the
-   * tree scenes (`cards=tree`, `cards=tree-nested`) let a browser test push a
-   * changed list through `window.__dadFixtureCards`, so it can watch the view
-   * follow a live update; the preview itself never changes them.
-   */
-  private treeCards?: AgentCardsSnapshot;
-  /** The tree scene's deck as it was before a browser test took it offline, kept to bring back. */
-  private offlineDeck?: DeckSnapshot;
-  private cardListeners = new Set<(snapshot: AgentCardsSnapshot) => void>();
-  private sceneCards(): AgentCardsSnapshot | null {
-    const scene = new URLSearchParams(window.location.search).get("cards");
-    if (this.fixtureState !== "docs") return null;
-    if (scene === "1") return docsAgentCards();
-    if (scene === "batch") return docsBatchAgentCards();
-    if (scene !== "tree" && scene !== "tree-nested") return null;
-    if (!this.treeCards) {
-      this.treeCards = treeAgentCards(scene);
-      const push = (next: AgentCardsSnapshot) => {
-        this.treeCards = next;
-        for (const listener of this.cardListeners) listener(next);
-      };
-      /* PR #2491 review J2: `connected(false)` makes the scene's deck stop
-         answering, as a daemon that went away does (no agents, and the
-         runtime drops its cards); `connected(true)` brings it back, and the
-         runtime reads its cards again. */
-      const connected = (online: boolean) => {
-        if (online && this.offlineDeck) {
-          this.snapshot = this.offlineDeck;
-          this.offlineDeck = undefined;
-        } else if (!online && !this.offlineDeck) {
-          this.offlineDeck = this.snapshot;
-          this.snapshot = { ...structuredClone(this.snapshot), connection: { ...this.snapshot.connection, status: "disconnected", message: "The fixture daemon stopped answering." }, agents: [] };
-        }
+  private briefs?: Map<string, FleetDispatcher>;
+  private briefCalls: { reads: { paneId: string; agentId: string }[]; requests: { paneId: string; agentId: string; force: boolean }[]; controls: FleetControlRequest[]; inputs: { agentId: string; data: string }[] } = { reads: [], requests: [], controls: [], inputs: [] };
+  private briefListeners = new Set<(change: BriefChange) => void>();
+  private offerBriefs(sample: NonNullable<ReturnType<typeof briefScene>>): void {
+    const deck = this.fleet[0];
+    deck.connection.brief = true;
+    this.briefs = new Map(deck.agents.map((agent) => [agent.id, fixtureBrief(agent, sample)]));
+    const shown = () => this.briefs!.get(FIXTURE_BRIEF_AGENT)!;
+    (window as Window & { __dadFixtureBrief?: unknown }).__dadFixtureBrief = {
+      snapshot: (): FleetDispatcher => structuredClone(shown()),
+      push: (next: FleetDispatcher) => this.publishBrief(next),
+      calls: () => structuredClone(this.briefCalls),
+      setStatus: (status: AgentStatus) => {
+        this.snapshot = { ...this.snapshot, agents: this.snapshot.agents.map((agent) => (agent.id === FIXTURE_BRIEF_AGENT ? { ...agent, status } : agent)) };
         this.emitSnapshot();
-      };
-      (window as Window & { __dadFixtureCards?: unknown }).__dadFixtureCards = { snapshot: () => structuredClone(this.treeCards), push, connected };
-    }
-    return this.treeCards;
+        this.publishBrief({ ...shown(), status: status === "needs_input" ? "waiting_for_input" : status });
+      },
+    };
   }
-  /**
-   * PRD #2557 — the Fleet scene (`/?fixture=1&state=docs&fleet-view=1`): one
-   * dispatcher holding the round-three view a real dispatcher composed, and
-   * an agent that belongs to no dispatcher. A request and a pressed control
-   * are recorded, as a daemon would act on them, and a pressed control's
-   * delivery starts queued. `window.__dadFixtureFleetView` lets a browser
-   * test read the listing, push a changed one and read what was asked; it is
-   * there from the start, whether or not Fleet is shown, so a test can prove
-   * that Table and Cards ask nothing. Every other scene has no fleet views.
-   */
-  private fleetViewsState?: FleetViews;
-  private fleetCalls: { requests: { dispatcherPaneId: string; force: boolean }[]; controls: FleetControlRequest[] } = { requests: [], controls: [] };
-  /** Issue #2616 — the messages sent from the scene's "Message the dispatcher" fields. */
-  private fleetMessages: FleetViewMessageRequest[] = [];
-  private fleetViewListeners = new Set<(views: FleetViews) => void>();
-  private fleetViews(): FleetViews | null {
-    if (this.fixtureState !== "docs" || !fleetViewScene()) return null;
-    if (!this.fleetViewsState) {
-      const first = fixtureFleetViews(structuredClone(fleetViewDispatcherMessages) as unknown[]);
-      this.fleetViewsState = first;
-      const push = (next: FleetViews) => this.pushFleetViews(next);
-      (window as Window & { __dadFixtureFleetView?: unknown }).__dadFixtureFleetView = {
-        snapshot: (): FleetViews => structuredClone(this.fleetViewsState ?? first),
-        push,
-        calls: () => structuredClone(this.fleetCalls),
-      };
-    }
-    return this.fleetViewsState;
+  private publishBrief(next: FleetDispatcher): void {
+    this.briefs?.set(next.agentId, structuredClone(next));
+    for (const listener of this.briefListeners) listener({ deckId: this.fleet[0].connection.deckId!, panes: [next.dispatcherPaneId] });
   }
-  private pushFleetViews(next: FleetViews): void {
-    this.fleetViewsState = structuredClone(next);
-    for (const listener of this.fleetViewListeners) listener(structuredClone(next));
+  private briefOf(paneId: string, agentId: string, deckId?: string): FleetDispatcher {
+    if (!this.briefs || (deckId !== undefined && deckId !== this.fleet[0].connection.deckId)) throw new Error("this deck does not support Brief; update the deck to use it");
+    const row = this.briefs.get(agentId);
+    if (row?.dispatcherPaneId !== paneId) throw new Error(`agent ${agentId} is no longer in pane ${paneId}`);
+    return row;
   }
-  async listFleetViews(deckId?: string): Promise<FleetViews> {
-    const views = this.fleetViews();
-    if (!views || (deckId !== undefined && deckId !== views.deckId)) throw new Error(FLEET_VIEWS_UNSUPPORTED);
-    return structuredClone(views);
+  async getBrief(paneId: string, agentId: string, deckId?: string, _incarnation?: string): Promise<FleetDispatcher> {
+    const row = this.briefOf(paneId, agentId, deckId);
+    this.briefCalls.reads.push({ paneId, agentId });
+    return structuredClone(row);
   }
-  async subscribeFleetViews(listener: (views: FleetViews) => void): Promise<Unsubscribe> {
-    this.fleetViews();
-    this.fleetViewListeners.add(listener);
-    return () => { this.fleetViewListeners.delete(listener); };
+  async subscribeBriefs(listener: (change: BriefChange) => void): Promise<Unsubscribe> {
+    this.briefListeners.add(listener);
+    return () => { this.briefListeners.delete(listener); };
   }
-  async requestFleetView(dispatcherPaneId: string, force: boolean): Promise<FleetViewRequestAnswer> {
-    const views = this.fleetViews();
-    if (!views?.dispatchers.some((row) => row.dispatcherPaneId === dispatcherPaneId)) throw new Error(`no dispatcher is listed in pane ${dispatcherPaneId}`);
-    this.fleetCalls.requests.push({ dispatcherPaneId, force });
+  async requestBrief(paneId: string, agentId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer> {
+    this.briefOf(paneId, agentId, deckId);
+    this.briefCalls.requests.push({ paneId, agentId, force });
     return { asked: true, askedAt: new Date().toISOString() };
   }
   async sendFleetControl(request: FleetControlRequest): Promise<{ messageId: string }> {
-    const views = this.fleetViews();
-    const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
-    if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
-    /* As the deck does: a press names the view it was made in. */
+    const row = [...(this.briefs?.values() ?? [])].find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
+    if (!row) throw new Error(`no agent is listed in pane ${request.dispatcherPaneId}`);
+    /* As the deck does: a press names the page it was made in. */
     if (row.view?.viewId !== request.viewId) throw new FleetControlRefused("the view this control was pressed in is no longer shown; nothing was sent", FLEET_REFUSED_STALE_VIEW);
     const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
     if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet" };
-    this.fleetCalls.controls.push({ ...request });
-    const messageId = `t-fixture-fleet-${this.fleetCalls.controls.length}`;
-    const next = structuredClone(views);
-    const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text, fleetPressLine(target.view?.messages, request.sourceComponentId, target.view?.pageSections)) }];
-    this.pushFleetViews(next);
+    this.briefCalls.controls.push({ ...request });
+    const messageId = `t-fixture-fleet-${this.briefCalls.controls.length}`;
+    this.publishBrief({ ...row, deliveries: [...row.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...(request.decision !== undefined ? { decision: request.decision } : {}), ...fixtureTyped(row.status, request.text) }] });
     return { messageId };
   }
   /* Issue #2620 (review D1) — as the deck does: a lookup by request id that sends nothing; a press the scene's ledger does not list is unknown. */
   async typedPressStatus(requestId: string): Promise<TypedPressStatus> {
-    const delivery = this.fleetViews()?.dispatchers.flatMap((row) => row.deliveries).find((candidate) => candidate.requestId === requestId);
+    const delivery = [...(this.briefs?.values() ?? [])].flatMap((row) => row.deliveries).find((candidate) => candidate.requestId === requestId);
     return delivery === undefined ? { outcome: "unknown" } : { outcome: "accepted", ...(delivery.typedState !== undefined ? { typedState: delivery.typedState } : {}) };
   }
   /* Issue #2620 — as the deck does: only a press that still waits is cancelled, and nothing of it is sent. */
   async cancelTypedPress(deliveryId: string): Promise<void> {
-    const views = this.fleetViews();
-    const row = views?.dispatchers.find((candidate) => candidate.deliveries.some((delivery) => delivery.messageId === deliveryId));
+    const row = [...(this.briefs?.values() ?? [])].find((candidate) => candidate.deliveries.some((delivery) => delivery.messageId === deliveryId));
     const delivery = row?.deliveries.find((candidate) => candidate.messageId === deliveryId);
-    if (!views || !row || !delivery) throw new Error("the deck holds no typed press with this id (the daemon may have restarted)");
+    if (!row || !delivery) throw new Error("the deck holds no typed press with this id (the daemon may have restarted)");
     if (delivery.typedState !== "waiting") throw new Error("the deck has already typed this press, or it ended; it can no longer be cancelled");
-    const next = structuredClone(views);
-    const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === row.dispatcherPaneId)!;
-    target.deliveries = target.deliveries.map((candidate) => {
-      if (candidate.messageId !== deliveryId) return candidate;
-      const { waitReason: _reason, ...rest } = candidate;
-      return { ...rest, typedState: "cancelled", state: "not_delivered" as const };
+    this.publishBrief({
+      ...row,
+      deliveries: row.deliveries.map((candidate) => {
+        if (candidate.messageId !== deliveryId) return candidate;
+        const { waitReason: _reason, ...rest } = candidate;
+        return { ...rest, typedState: "cancelled", state: "not_delivered" as const };
+      }),
     });
-    this.pushFleetViews(next);
-  }
-  /* Issue #2616 — as the deck does: blank text is refused, and the message's delivery is listed under the deck's own source id. */
-  async sendFleetViewMessage(request: FleetViewMessageRequest): Promise<{ messageId: string }> {
-    const views = this.fleetViews();
-    const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
-    if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
-    /* As the deck does: a message names the dispatcher its field was drawn for. */
-    if (row.agentId !== request.expectedAgentId) throw new Error(`the dispatcher in pane ${request.dispatcherPaneId} has changed since this message was written: another agent runs there now; nothing was sent`);
-    if (request.text.trim() === "") throw new Error("the message is empty; nothing was sent");
-    const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
-    if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet-message" };
-    this.fleetMessages.push({ ...request });
-    const messageId = `t-fixture-fleet-message-${this.fleetMessages.length}`;
-    const next = structuredClone(views);
-    const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text, fleetMessageLine(target.view?.messages, target.view?.pageSections)) }];
-    this.pushFleetViews(next);
-    return { messageId };
-  }
-  async subscribeAgentCards(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe> {
-    this.sceneCards();
-    this.cardListeners.add(listener);
-    return () => { this.cardListeners.delete(listener); };
   }
   /**
    * PRD #1790 stage 2 — the preview's interrupted work, served only with
@@ -2761,9 +2544,11 @@ class FixtureDeckBridge implements DeckBridge {
     const asked = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("interrupted");
     const restorable = asked === "restore" || asked === "restore-long";
     /* PRD #1790 — `interrupted=auto-held` (the deck held its automatic restore after a crash loop) and `interrupted=auto-started-over` (it started a unit over and holds its saved task). */
-    /* `interrupted=auto-docs` is the same over the `docs` state's agents, and `interrupted=auto-team` over a team brought back in its seats, and `interrupted=auto-idle` over an on-demand team whose idle worker stayed stopped, for the docs screenshots. */
-    const automatic = asked === "auto-held" ? "held" : asked === "auto-started-over" ? "started-over" : asked === "auto-docs" ? "docs" : asked === "auto-team" ? "team" : asked === "auto-idle" ? "idle" : undefined;
-    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable || automatic !== undefined, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long", automatic);
+    /* `interrupted=auto-docs` is the same over the `docs` state's agents, and `interrupted=auto-team` over a team brought back in its seats, and `interrupted=auto-idle` over an on-demand team whose idle worker stayed stopped, and `interrupted=auto-waiting` with one agent waiting at its startup question, for the docs screenshots. */
+    const automatic = asked === "auto-held" ? "held" : asked === "auto-started-over" ? "started-over" : asked === "auto-docs" ? "docs" : asked === "auto-team" ? "team" : asked === "auto-idle" ? "idle" : asked === "auto-waiting" ? "waiting" : undefined;
+    /* PRD #2828 — `interrupted=restore-docs`: one agent to restore, whose restore the deck refuses with the code `restore-refusal=` names, when it names one. */
+    const docsRestore = asked === "restore-docs" ? { refusal: new URLSearchParams(window.location.search).get("restore-refusal") ?? undefined } : undefined;
+    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable || docsRestore !== undefined || automatic !== undefined, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long", automatic, docsRestore);
   })();
   async interruptedWorkList(target: InterruptedTarget): Promise<InterruptedReply<InterruptedList>> {
     return this.interrupted.list(target);
@@ -2791,77 +2576,6 @@ class FixtureDeckBridge implements DeckBridge {
     this.interrupted.dismissRestartNotice(target);
   }
   /**
-   * PRD #2374 decision 2026-11-24 — the preview's card actions editor, for
-   * the `cards=tree` scene's daemon (it advertises the editor): a catalog of
-   * the deck's defaults that applies each edit for the rest of the session
-   * ({@link createFixtureCardCatalog}). Any other deck or scene is refused, as
-   * a daemon without the editor is.
-   */
-  private readonly cardCatalog = createFixtureCardCatalog();
-  /** PR #2491 — the `cards=fleet` scene's second daemon keeps a catalog of its own. */
-  private readonly remoteCardCatalog = createFixtureCardCatalog();
-  /*
-   * PR #2491 re-audit (F2): bound to a daemon process as the production
-   * bridge and backend bind it — a read or an edit naming none is refused in
-   * their words, and one naming a process other than the one whose cards the
-   * deck shows is refused as a replaced daemon is; an edit adds that nothing
-   * was saved.
-   */
-  private cardCatalogFor(deckId: string, instanceId: string | undefined, edits: boolean) {
-    const unsent = edits ? "; nothing was saved" : "";
-    if (!instanceId) throw new Error(`${CARD_CATALOG_DAEMON_UNNAMED}${unsent}`);
-    const cards = this.sceneCardsFor(deckId);
-    if (!cards || cards.deckId !== deckId || cards.catalogEdit !== true) throw new Error("this deck's daemon is from a release whose card actions cannot be edited from the app");
-    if (cards.instanceId !== instanceId) throw new Error(`${CARD_CATALOG_DAEMON_REPLACED}${unsent}`);
-    return deckId === FIXTURE_REMOTE_DAEMON_ID ? this.remoteCardCatalog : this.cardCatalog;
-  }
-  async readCardCatalog(deckId: string, instanceId: string | undefined): Promise<EditableCardCatalog> {
-    return this.cardCatalogFor(deckId, instanceId, false).read();
-  }
-  async editCardCatalog(deckId: string, edit: CardCatalogEdit, instanceId: string | undefined): Promise<EditableCardCatalog> {
-    return this.cardCatalogFor(deckId, instanceId, true).edit(edit);
-  }
-  /**
-   * Issue #2399 — the preview answers a batch as a daemon would, from the
-   * cards it shows: a preview includes each card offering the action enabled,
-   * with that card's own exact text, and skips the rest with a reason; an
-   * execution queues the text for every confirmed entry, as a daemon answers
-   * it (`state: "queued"`), except the one agent the `cards=batch` scene's
-   * daemon refuses, so its results show a partial failure. Nothing changes in
-   * the fixture's state.
-   */
-  async invokeCardActionBatch(deckId: string, actionId: string, options: CardBatchOptions): Promise<CardBatchResult> {
-    const shown = this.fleetCardsScene() ? this.sceneCardsFor(deckId) : this.treeCards ?? this.sceneCards();
-    const cards = shown && shown.deckId === deckId ? shown.entries : [];
-    const entries = options.entries.map((target): CardBatchOutcome => {
-      const card = cards.find((candidate) => candidate.pane_id === target.pane_id && candidate.agent_id === target.agent_id);
-      const base = { pane_id: target.pane_id, agent_id: target.agent_id, ...(card ? { name: card.name } : {}) };
-      if (options.mode === "execute") {
-        const refused = card && new URLSearchParams(window.location.search).get("cards") === "batch" ? docsBatchExecuteFailure(card.agent_id) : undefined;
-        if (refused) return { ...base, outcome: "failed", ...refused };
-        return card ? { ...base, outcome: "delivered", message_id: `m-fixture-batch-${target.agent_id}`, state: "queued" } : { ...base, outcome: "failed", code: "unknown_entry", message: "there is no such card" };
-      }
-      const action = card?.actions.find((candidate) => candidate.id === actionId);
-      if (!card) return { ...base, outcome: "skipped", code: "unknown_entry", message: "there is no such card" };
-      if (!action) return { ...base, outcome: "skipped", code: "unknown_action", message: `${card.name}'s card does not offer this action` };
-      if (!action.enabled) return { ...base, outcome: "skipped", code: action.disabled_reason ?? "action_disabled", message: "the agent is not running" };
-      return { ...base, outcome: "included", label: action.label, kind: action.kind, ...(action.prompt ? { prompt: action.prompt, prompt_source: action.prompt_source ?? "catalog" } : {}), action_token: action.token, instance_id: shown?.instanceId ?? card.instance_id };
-    });
-    return { request_id: options.requestId, entries };
-  }
-  /**
-   * The preview answers a card action as a daemon that queued it would;
-   * nothing changes in the fixture's state. With `?press=no-answer` (issue
-   * #2490) it answers as the desktop does for a deck that never answered.
-   */
-  async invokeCardAction(_target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult> {
-    if (new URLSearchParams(window.location.search).get("press") === "no-answer") {
-      return { request_id: options.requestId ?? newCardRequestId(), outcome: "unknown", code: "no_answer", message: "the deck did not answer within 25s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again" };
-    }
-    if (actionId === "close" || actionId === "close-keep-worktree") return { request_id: options.requestId ?? newCardRequestId(), outcome: "refused", code: "client_side_action", message: "the preview closes no agent" };
-    return { request_id: options.requestId ?? newCardRequestId(), outcome: "sent", message_id: "m-fixture-card" };
-  }
-  /**
    * The whole fixture fleet, selected deck first (PRD #742 M4). One entry for
    * every scenario but `fleet`, which is the three-deck one.
    */
@@ -2880,8 +2594,8 @@ class FixtureDeckBridge implements DeckBridge {
    */
   private olderDecks: "all" | ReadonlySet<string> = new Set();
   /**
-   * PRD #1223 M6 — the decks this preview plays as built for a non-Unix
-   * platform: they list directories and answer the options query, but do not
+   * PRD #1223 M6 — the decks this preview plays as a Windows deck from before
+   * PRD #2828: they list directories and answer the options query, but do not
    * advertise `prepared-role-command`, so they cannot launch an orchestration
    * from this flow. Chosen by `?nonunix=`, a comma-separated list of fixture
    * deck ids. Empty by default.
@@ -2891,9 +2605,11 @@ class FixtureDeckBridge implements DeckBridge {
    * PRD #1885 — `?trust=changed` plays the `project-trust` docs scene: the
    * fixture project defines `team` ({@link DOCS_TRUST_ORCHESTRATION}), and its
    * review answers `changed` instead of approved, so starting it opens the
-   * Review project commands dialog. Off by default.
+   * Review project commands dialog. `?trust=expired` plays
+   * `project-trust-expired`: the same text, whose approval expired (issue
+   * #3058). Off by default.
    */
-  private docsTrustReview = false;
+  private docsTrustReview: "changed" | "expired" | undefined;
   /** PRD #2174 — whether the star reminder was answered in this preview. */
   private starAnswered = false;
   /** PRD #2905 — a dismissed What's new list stays dismissed until the preview reloads. */
@@ -2931,18 +2647,18 @@ class FixtureDeckBridge implements DeckBridge {
     else if (older) this.olderDecks = new Set(older.split(",").map((deckId) => deckId.trim()).filter(Boolean));
     const nonUnix = new URLSearchParams(window.location.search).get("nonunix");
     if (nonUnix) this.nonUnixDecks = new Set(nonUnix.split(",").map((deckId) => deckId.trim()).filter(Boolean));
-    this.docsTrustReview = new URLSearchParams(window.location.search).get("trust") === "changed";
+    const trust = new URLSearchParams(window.location.search).get("trust");
+    this.docsTrustReview = trust === "changed" || trust === "expired" ? trust : undefined;
     this.fleet.forEach((deck) => this.markOlderDeck(deck));
-    /* PRD #2557 — the Fleet scene's deck advertises fleet views, and its
-       browser hook is there before anything lists them. */
-    if (this.fleetViews()) this.fleet[0].connection.fleetView = true;
+    const sample = briefScene();
+    if (state === "docs" && sample && !this.isOlderDeck(this.fleet[0].connection.deckId!)) this.offerBriefs(sample);
   }
 
   private isOlderDeck(deckId: string): boolean {
     return this.olderDecks === "all" || this.olderDecks.has(deckId);
   }
 
-  /** Whether `deckId` cannot launch an orchestration from the New agent flow: an older deck, or a non-Unix one. */
+  /** Whether `deckId` cannot launch an orchestration from the New agent flow: an older deck, or one `?nonunix=` names. */
   private withholdsConfiguredRoles(deckId: string): boolean {
     return this.isOlderDeck(deckId) || this.nonUnixDecks.has(deckId);
   }
@@ -3015,6 +2731,9 @@ class FixtureDeckBridge implements DeckBridge {
   }
 
   async runAction(action: DeckAction): Promise<DeckActionResult> {
+    // PRD #2828 — `start-refusal=`: the deck refuses every start with this sentence, for the docs screenshots.
+    const refusal = action.type === "start_agent" || action.type === "start_orchestration" ? new URLSearchParams(window.location.search).get("start-refusal") : null;
+    if (refusal) throw new Error(`daemon returned error: ${refusal}`);
     if (action.type === "start_agent") {
       // PRD #1223 M3 — the one fixture action that is NOT the selected deck's:
       // it names its deck, like the live one, so a start from the overview
@@ -3144,6 +2863,7 @@ class FixtureDeckBridge implements DeckBridge {
    * item 1 describes, reproduced in the fixture.
    */
   async sendTerminalInput(target: AgentTarget, data: string): Promise<void> {
+    this.briefCalls.inputs.push({ agentId: target.agentId, data });
     this.terminalListeners.forEach((listener) => listener({ agentId: target.agentId, deckId: target.deckId, ...(target.incarnation === undefined ? {} : { incarnation: target.incarnation }), data: new TextEncoder().encode(data), stream: "output", operation: "append" }));
     await Promise.resolve();
   }
@@ -3337,7 +3057,6 @@ class FixtureDeckBridge implements DeckBridge {
     };
   }
 
-  /** Issue #1198 — see {@link fixtureDesktopFeatures}. */
   /**
    * PRD #1487 M5 — the fixture's Upgrade and Replace daemon. A deck the preview
    * plays as older (`upgradeOffer.kind === "offered"`) walks the same stages
@@ -3493,11 +3212,6 @@ class FixtureDeckBridge implements DeckBridge {
     this.upgradeAllStops.add(batchId);
   }
 
-  async desktopFeatures(): Promise<DesktopFeatures> {
-    await Promise.resolve();
-    return fixtureDesktopFeatures();
-  }
-
   async previewWorktreeClose(): Promise<WorktreeCloseReport> {
     return NO_WORKTREE_CLOSE_REPORT;
   }
@@ -3525,8 +3239,8 @@ class FixtureDeckBridge implements DeckBridge {
    * PRD #1223 M6 — the named fixture deck's answer for `path`: `demo-project`'s
    * orchestration ({@link fixtureProjectOrchestrations}), `not_project` for any
    * other path — the live deck's generic `unresolved` refusal, read the same
-   * way — and `unsupported` for a deck this preview plays as older or as
-   * non-Unix.
+   * way — and `unsupported` for a deck this preview plays as older or that
+   * `?nonunix=` names.
    */
   /**
    * PRD #1885 — the browser preview has no approval store: every fixture
@@ -3538,6 +3252,18 @@ class FixtureDeckBridge implements DeckBridge {
     await Promise.resolve();
     const home = FIXTURE_HOMES[target.deckId ?? ""] ?? "/home/dev";
     if (this.docsTrustReview && target.path === `${home}/demo-project` && target.orchestration === DOCS_TRUST_ORCHESTRATION.name) {
+      if (this.docsTrustReview === "expired") {
+        return {
+          kind: "review",
+          project: target.path,
+          orchestration: target.orchestration,
+          state: "never_approved",
+          expired: true,
+          roles: DOCS_TRUST_ROLES.map((role) => ({ ...role, change: undefined })),
+          removedRoles: [],
+          digest: "fixture-digest",
+        };
+      }
       return {
         kind: "review",
         project: target.path,
@@ -3728,30 +3454,6 @@ export function terminalAttachFailure(cause: unknown): string {
   const text = cause instanceof Error ? cause.message : String(cause);
   return text === AGENT_GONE_AFTER_RESTART || text === AGENT_IDENTITY_UNKNOWN ? text : TERMINAL_ATTACH_FAILED;
 }
-
-/**
- * Issue #2399 review 8 — the words the desktop backend's
- * `agent_card_catalog_edit` puts in its reason when an edit's answer was lost
- * after the edit was sent (`CARD_CATALOG_EDIT_MAY_HAVE_SAVED` in
- * `desktop/src-tauri/src/lib.rs`; a test holds the two to one text).
- */
-export const CARD_CATALOG_EDIT_MAY_HAVE_SAVED = "it may have been saved";
-
-/**
- * PR #2491 audit (A1) — why a Card actions editor read or edit naming no
- * daemon process is refused unsent: the backend's
- * `CARD_CATALOG_DAEMON_UNNAMED` (`desktop/src-tauri/src/lib.rs`), word for
- * word, so the editor says the same whichever side refused.
- */
-export const CARD_CATALOG_DAEMON_UNNAMED = "the app did not say which of the deck's daemon processes its card actions were read from";
-
-/**
- * PR #2491 re-audit (F2) — why a Card actions editor read or edit bound to a
- * daemon process that another has replaced is refused: the backend's
- * `CARD_CATALOG_DAEMON_REPLACED` (`desktop/src-tauri/src/lib.rs`), word for
- * word, so the fixture refuses a wrong process as the backend does.
- */
-export const CARD_CATALOG_DAEMON_REPLACED = "the deck's daemon was restarted since its cards were read";
 
 export class TauriDeckBridge implements DeckBridge {
   readonly mode = "live" as const;
@@ -5432,11 +5134,6 @@ export class TauriDeckBridge implements DeckBridge {
     await invoke<null>("desktop_agent_opened", { deckId, agentId, paneId, incarnation: incarnation ?? null });
   }
 
-  async consumeAgentCards(): Promise<void> {
-    const invoke = await this.getInvoke();
-    await invoke<null>("agent_cards_consume");
-  }
-
   async interruptedWorkList(target: InterruptedTarget, git: boolean): Promise<InterruptedReply<InterruptedList>> {
     const invoke = await this.getInvoke();
     return normalizeInterruptedReply(await invoke<unknown>("interrupted_work_list", { deckId: target.deckId, instanceId: target.instance, git }), isInterruptedList);
@@ -5478,65 +5175,37 @@ export class TauriDeckBridge implements DeckBridge {
     await invoke<null>("dismiss_restart_notice", { deckId: target.deckId, instanceId: target.instance });
   }
 
-  async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {
+  async getBrief(paneId: string, agentId: string, deckId?: string, incarnation?: string): Promise<FleetDispatcher> {
     const invoke = await this.getInvoke();
-    return normalizeAgentCards(await invoke<unknown>("agent_cards_list", { deckId }));
+    const target = deckId ?? this.selectedDeckId;
+    if (target === undefined) throw new Error("no daemon is selected to read the Brief from");
+    const row = normalizeBrief(await invoke<unknown>("get_brief", { deckId: target, paneId, agentId, incarnation: incarnation ?? null }));
+    if (!row) throw new Error("the deck's answer was not a Brief");
+    return row;
   }
 
-  /** PRD #2557 — the deck a fleet-view call names when the caller named none: the selected one. */
-  private selectedFleetDeck(): string | undefined {
-    return this.selectedDeckId;
-  }
-
-  async listFleetViews(deckId?: string): Promise<FleetViews> {
+  async requestBrief(paneId: string, agentId: string, force: boolean, deckId?: string, incarnation?: string): Promise<FleetViewRequestAnswer> {
     const invoke = await this.getInvoke();
-    const target = deckId ?? this.selectedFleetDeck();
-    if (target === undefined) throw new Error("no daemon is selected to list fleet views from");
-    const views = normalizeFleetViews(await invoke<unknown>("fleet_views_list", { deckId: target }));
-    if (!views) throw new Error(FLEET_VIEWS_UNSUPPORTED);
-    return views;
-  }
-
-  async fleetViewOpen(open: boolean): Promise<void> {
-    const invoke = await this.getInvoke();
-    await invoke<null>("fleet_view_open", { open });
-  }
-
-  async subscribeFleetViews(listener: (views: FleetViews) => void): Promise<Unsubscribe> {
-    const { listen } = await import("@tauri-apps/api/event");
-    return listen<unknown>("desktop://fleet-views", (event) => {
-      const views = normalizeFleetViews(event.payload);
-      if (views) listener(views);
-    });
-  }
-
-  async requestFleetView(dispatcherPaneId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer> {
-    const invoke = await this.getInvoke();
-    const target = deckId ?? this.selectedFleetDeck();
-    if (target === undefined) throw new Error("no daemon is selected to ask for a fleet view");
-    const answer = await invoke<{ asked?: unknown; askedAt?: unknown }>("fleet_view_request", { deckId: target, dispatcherPaneId, force });
+    const target = deckId ?? this.selectedDeckId;
+    if (target === undefined) throw new Error("no daemon is selected to ask for a Brief");
+    const answer = await invoke<{ asked?: unknown; askedAt?: unknown }>("request_brief", { deckId: target, paneId, agentId, force, incarnation: incarnation ?? null });
     return { asked: answer.asked === true, askedAt: typeof answer.askedAt === "string" ? answer.askedAt : null };
+  }
+
+  async subscribeBriefs(listener: (change: BriefChange) => void): Promise<Unsubscribe> {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<unknown>("desktop://brief", (event) => {
+      const change = normalizeBriefChange(event.payload);
+      if (change) listener(change);
+    });
   }
 
   async sendFleetControl(request: FleetControlRequest, deckId?: string): Promise<{ messageId: string }> {
     const invoke = await this.getInvoke();
-    const target = deckId ?? this.selectedFleetDeck();
+    const target = deckId ?? this.selectedDeckId;
     if (target === undefined) throw new Error("no daemon is selected to send the control to");
     try {
-      const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId });
-      return { messageId };
-    } catch (error) {
-      throw fleetSendError(error);
-    }
-  }
-
-  async sendFleetViewMessage(request: FleetViewMessageRequest, deckId?: string): Promise<{ messageId: string }> {
-    const invoke = await this.getInvoke();
-    const target = deckId ?? this.selectedFleetDeck();
-    if (target === undefined) throw new Error("no daemon is selected to send the message to");
-    try {
-      /* Audit round 2's N1: the daemon process whose listing drew the field, as inbox Retry and Cancel carry theirs; the backend sends bound to it. */
-      const messageId = await invoke<string>("send_fleet_view_message", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, expectedAgentId: request.expectedAgentId, ...(request.incarnation !== undefined ? { incarnation: request.incarnation } : {}), text: request.text, requestId: request.requestId });
+      const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId, ...(request.decision !== undefined ? { decision: request.decision } : {}) });
       return { messageId };
     } catch (error) {
       throw fleetSendError(error);
@@ -5545,84 +5214,17 @@ export class TauriDeckBridge implements DeckBridge {
 
   async cancelTypedPress(deliveryId: string, deckId?: string): Promise<void> {
     const invoke = await this.getInvoke();
-    const target = deckId ?? this.selectedFleetDeck();
+    const target = deckId ?? this.selectedDeckId;
     if (target === undefined) throw new Error("no daemon is selected to cancel the press on");
     await invoke<null>("cancel_typed_press", { deckId: target, deliveryId });
   }
 
   async typedPressStatus(requestId: string, deckId?: string, incarnation?: string): Promise<TypedPressStatus> {
     const invoke = await this.getInvoke();
-    const target = deckId ?? this.selectedFleetDeck();
+    const target = deckId ?? this.selectedDeckId;
     if (target === undefined) throw new Error("no daemon is selected to ask about the press");
     const answer = await invoke<unknown>("typed_press_status", { deckId: target, requestId, ...(incarnation !== undefined ? { incarnation } : {}) });
     return typedPressStatusOf(answer);
-  }
-
-  async subscribeAgentCards(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe> {
-    const { listen } = await import("@tauri-apps/api/event");
-    return listen<unknown>("desktop://agent-cards", (event) => {
-      const snapshot = normalizeAgentCards(event.payload);
-      if (snapshot) listener(snapshot);
-    });
-  }
-
-  async invokeCardActionBatch(deckId: string, actionId: string, options: CardBatchOptions): Promise<CardBatchResult> {
-    const invoke = await this.getInvoke();
-    return invoke<CardBatchResult>("agent_card_invoke_batch", {
-      deckId,
-      instanceId: options.instanceId ?? "",
-      actionId,
-      mode: options.mode,
-      requestId: options.requestId,
-      entries: options.entries,
-    });
-  }
-
-  async readCardCatalog(deckId: string, instanceId: string | undefined): Promise<EditableCardCatalog> {
-    return this.cardCatalogEdit(deckId, null, instanceId);
-  }
-
-  async editCardCatalog(deckId: string, edit: CardCatalogEdit, instanceId: string | undefined): Promise<EditableCardCatalog> {
-    return this.cardCatalogEdit(deckId, edit, instanceId);
-  }
-
-  /**
-   * `agent_card_catalog_edit`, its failure an Error carrying the backend's
-   * reason. An edit whose answer was lost after it was sent — the backend's
-   * reason then says {@link CARD_CATALOG_EDIT_MAY_HAVE_SAVED} — is marked
-   * `outcome: "unknown"`, so the editor says it may have been saved instead of
-   * that it was not (issue #2399 review 8); every other failure is a refusal,
-   * with nothing written. `instanceId` binds the request to that daemon
-   * process (PR #2491 review, Qodo 4). A request naming none (`undefined`, or
-   * the empty id a snapshot without one normalizes to) is refused here, with
-   * nothing invoked, in the backend's own words (PR #2491 audit, A1): missing
-   * identity never selects an unbound request.
-   */
-  private async cardCatalogEdit(deckId: string, edit: CardCatalogEdit | null, instanceId: string | undefined): Promise<EditableCardCatalog> {
-    if (!instanceId) throw new Error(edit === null ? CARD_CATALOG_DAEMON_UNNAMED : `${CARD_CATALOG_DAEMON_UNNAMED}; nothing was saved`);
-    const invoke = await this.getInvoke();
-    try {
-      return await invoke<EditableCardCatalog>("agent_card_catalog_edit", { deckId, instanceId, edit });
-    } catch (error) {
-      const failure = error instanceof Error ? error : new Error(String(error));
-      if (edit !== null && failure.message.includes(CARD_CATALOG_EDIT_MAY_HAVE_SAVED)) Object.assign(failure, { outcome: "unknown" });
-      throw failure;
-    }
-  }
-
-  async invokeCardAction(target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult> {
-    const invoke = await this.getInvoke();
-    return invoke<CardActionResult>("agent_card_invoke", {
-      deckId: target.deckId,
-      paneId: target.paneId,
-      agentId: target.agentId,
-      actionId,
-      actionToken: options.actionToken,
-      confirm: options.confirm === true,
-      text: options.text ?? null,
-      requestId: options.requestId ?? newCardRequestId(),
-      instanceId: target.instanceId,
-    });
   }
 
   async upgradeDaemon(deckId: string, onEvent: (event: UpgradeEvent) => void): Promise<UpgradeOutcome> {
@@ -5758,11 +5360,6 @@ export class TauriDeckBridge implements DeckBridge {
     }
   }
 
-  async desktopFeatures(): Promise<DesktopFeatures> {
-    const invoke = await this.getInvoke();
-    return normalizeDesktopFeatures(await invoke<DesktopFeatures>("desktop_features"));
-  }
-
   async newAgentOptions(deckId: string): Promise<NewAgentOptions> {
     const invoke = await this.getInvoke();
     return invoke<NewAgentOptions>("desktop_new_agent_options", { deckId });
@@ -5866,6 +5463,12 @@ export class TauriDeckBridge implements DeckBridge {
   async openWebPage(url: string): Promise<string | undefined> {
     const invoke = await this.getInvoke();
     const message = await invoke<unknown>("desktop_open_web_page", { url });
+    return typeof message === "string" ? message : undefined;
+  }
+
+  async openGithubPage(url: string): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    const message = await invoke<unknown>("desktop_open_github_page", { url });
     return typeof message === "string" ? message : undefined;
   }
 
