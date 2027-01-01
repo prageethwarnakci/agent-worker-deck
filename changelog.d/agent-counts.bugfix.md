@@ -1,0 +1,1 @@
+The Dashboard tab now counts only the agents it lists, and says so when all of them are in orchestration tabs instead of claiming a filter hid them. The Stop confirmation no longer counts roles that have no agent, and its sentence is no longer cut off.

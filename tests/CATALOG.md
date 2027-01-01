@@ -2911,6 +2911,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** Codex's questions during a restore (`startup-trust/live/002` covers the deck recognising one).
 - **Platform coverage:** mac+linux, developer machine only.
 
+##### journal/restore/316 — Untouched shells the deck brought back do not refuse a restore.
+
+- **Layer:** L2 sandbox daemon, lane 1 (`tests/e2e_agent_restore.rs`); L1 over the folder check alone (`src/agent_restore.rs`, `only_an_untouched_replayed_shell_is_not_newer_work`).
+- **Agent:** synthetic resumable Claude pane; two plain `/bin/bash` panes started as a saved workspace starts them; no credentials.
+- **Asserts:** with both shells left alone in the agent's folder, Restore, and in a second run Start over, bring the agent back, and both shells are still there afterwards. The unit test keeps the same launch counting as newer work when it was not found untouched, when its record names a command, an agent, a role or an orchestration, when it reported a conversation, and when another live launch is beside it.
+- **Does not assert:** the TUI's replay of its saved session, which sends the same request; Windows, where no shell is taken to be untouched.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/317 — A used shell, or one a person opened, still refuses a restore.
+
+- **Layer:** L2 sandbox daemon, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude pane and one plain `/bin/bash` pane; no credentials.
+- **Asserts:** Start over and Restore are refused `directory-in-use` and start nothing beside a replayed shell a client typed into (after a dry run showed it did not count before), beside a replayed shell whose startup file left a background job, and beside a shell started without being a saved workspace's.
+- **Does not assert:** a startup file that replaces the shell with another program; keys the deck itself writes into a shell.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/318 — A shell used while a restore runs refuses it before the spawn.
+
+- **Layer:** L2 sandbox daemon, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude pane and one plain `/bin/bash` pane; no credentials.
+- **Asserts:** with the restore held just before its spawn (`DOT_AGENT_DECK_TEST_RESTORE_SPAWN_BARRIER`), after the checks passed beside an untouched shell, a client typing into the shell, and in a second run the shell's startup file leaving a background job, get the released restore refused `directory-in-use` with nothing started.
+- **Does not assert:** Start over, which takes the same path; input that arrives after the second look.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/259 — The launch-record index tells one record from none and from two.
 
 - **Layer:** L1 `LaunchIndex` over synthetic launch records, fast tier (`src/agent_restore.rs`).
@@ -3972,6 +3996,13 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none (two synthetic dashboard cards).
 - **Asserts:** with two cards and a filter matching neither, the sidebar title reads `agent-worker-deck — 0/2 agent(s)` and the message reads `No agents match filter.` — the glossary's word (#1045), so a return to "sessions" fails the snapshot.
 - **Does not assert:** how the filter is typed or applied (covered by `dashboard/filter/001`-`004`); the zero-agent empty state.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/filter/006 — The Dashboard tab counts only the agents it lists, and says so when all are in orchestration tabs.
+- **Layer:** L1 (in-module `src/ui.rs` test: `render_frame` into a ratatui `TestBackend`).
+- **Agent:** none (three synthetic cards).
+- **Asserts:** with every pane owned by an orchestration tab and no filter, the title reads `agent-worker-deck — 0 agent(s)` and the message reads `All agents are in orchestration tabs.`, not a filter message; with one pane left on the Dashboard the title reads `1 agent(s)`.
+- **Does not assert:** the footer's counts, which cover the whole deck.
 - **Platform coverage:** mac+linux+windows.
 
 #### dashboard/status-message
@@ -6379,6 +6410,56 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
 - **Platform coverage:** mac+linux.
 
+#### prompt/leftover-keys
+
+##### prompt/leftover-keys/001 — After another client closes the pane being typed in, the keys and pastes that follow do nothing until a pause.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** a digit, a letter, `Enter` and a paste select, focus and send nothing and the status line says why; a check before the pause has passed changes nothing; after it the status line is cleared and a digit opens a card.
+- **Test:** `leftover_keys_001_the_rest_of_the_typing_does_nothing_until_a_pause` in `src/ui.rs`
+- **Does not assert:** the live input loop (covered by `prompt/leftover-keys/005`).
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/002 — A new pane under the closed pane's id gets none of the leftover keys.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** the replacement receives no input and is not focused.
+- **Test:** `leftover_keys_002_a_replacement_under_the_same_id_gets_nothing` in `src/ui.rs`
+- **Does not assert:** typing after the person opens the new pane.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/003 — Every way the typed-in pane can go away throws the rest of the typing away.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** a deck restart, a pane gone at the next frame, a refused stream, a team tab closed while on screen or not, and a closed copy-mode pane each leave the next keys without effect.
+- **Test:** `leftover_keys_003_every_way_the_pane_can_go_throws_the_rest_away` in `src/ui.rs`
+- **Does not assert:** the daemon reports behind each of these.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/004 — The person's own close throws no keys away.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** after a confirmed `Ctrl+W` and the daemon's report of it, the next digit opens the other card.
+- **Test:** `leftover_keys_004_the_persons_own_close_swallows_nothing` in `src/ui.rs`
+- **Does not assert:** that the daemon stopped the agent.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/005 — Keys still arriving after another client stops the typed-in agent reach no agent in the real TUI.
+- **Layer:** L2 synthetic (real binary, isolated daemon, shell stand-ins).
+- **Agent:** none.
+- **Asserts:** `1` and `Enter` sent through the close, faster than the pane takes them, still let the deck notice it; it stays in command mode and the other agent with no input; after a pause `1` opens it and typing arrives.
+- **Test:** `leftover_keys_005_keys_still_arriving_after_a_remote_close_reach_no_agent` in `tests/e2e_leftover_keys.rs`
+- **Does not assert:** a mouse click ending the wait early.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/006 — A pause with no key pressed does not end the wait, and quitting still works.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** after the pause passes with no key, the next digit still opens nothing and a pause after it ends the wait; `Ctrl+C` is thrown away even once a pause has passed with no key, and opens the quit dialog after the pause that follows it.
+- **Test:** `leftover_keys_006_a_pause_before_the_first_key_ends_nothing` in `src/ui.rs`
+- **Does not assert:** the quit itself.
+- **Platform coverage:** mac+linux.
+
 #### prompt/quit
 
 ##### prompt/quit/001 — `Ctrl+c` from command mode opens the quit confirmation dialog with three options: **Detach** (default), **Stop**, **Cancel**.
@@ -6443,6 +6524,20 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Asserts:** `quit_009_a_stuck_daemon_shows_whole_how_to_end_it` (`tests/render_quit_forecast.rs`): at 180×40, 80×24 and 44×20 the Stop dialog shows the whole of `STOP_UNCHECKED` and `STOP_UNCHECKED_HINT`, and OK, with the side borders intact. `quit_009_a_stop_that_was_not_answered_opens_the_dialog` (`src/ui.rs`): that answer to Stop keeps the TUI open in this dialog, and Enter returns to the deck.
 - **Does not assert:** that a stuck daemon gives that answer (`src/daemon_stop.rs`), or the desktop's dialog (`desktop/src/components/AgentOverviewStop.test.tsx`).
 - **Platform coverage:** every platform.
+
+##### prompt/quit/010 — The Stop confirmation counts only agents it will terminate.
+- **Layer:** L1 (in-module `src/ui.rs` test: `dispatch_action`).
+- **Agent:** none (one exited role whose pane has a successor that has sent no event, one never-started role's placeholder, then one running card).
+- **Asserts:** choosing the `[Stop]` button opens the confirmation with 1, and with the running card the count is 2.
+- **Does not assert:** the keyboard path's dialog, which takes the same count.
+- **Platform coverage:** mac+linux+windows.
+
+##### prompt/quit/011 — The Stop confirmation's sentence reads in full at any terminal size.
+- **Layer:** L1 (in-module `src/ui.rs` test: `render_stop_confirm` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** for 1, 3 and 1000000 agents at 200×50, 80×24, 50×24, 40×20 and 44×13, the whole sentence and both choices are drawn; for 3 agents at 24×12 and 20×12, both choices are drawn and the sentence is cut with `…`.
+- **Does not assert:** terminals too short to show both choices (`lifecycle/handshake/013`).
+- **Platform coverage:** mac+linux+windows.
 
 #### prompt/dir-picker
 
@@ -11229,7 +11324,7 @@ without depending on the config struct API.
 - **Layer:** L2 (real-binary PTY; TWO decks in sequence against ONE external `daemon serve`, both with `DOT_AGENT_DECK_SESSION` redirected to a test-owned path that outlives the first deck — which is what models two attaches by the same user on one machine reading one `~/.config/dot-agent-deck/session.toml`).
 - **Agent:** none (the three roles run `printf <sentinel>; sleep 600`; no LLM).
 - **Asserts:** with the `orch-reattach-focus` fixture's 3-role orchestration open, focus walked two roles off the start role onto `scout`, and the deck then switched back to the Dashboard to supervise, a clean detach-quit followed by a FRESH deck against the same daemon and the same `session.toml` restores both halves of that position: the Dashboard is the highlighted tab (read from the tab strip's `Modifier::REVERSED` cells, since `render_tab_strip` adds no text marker) with no role pane expanded, and stepping Right onto the rebuilt orchestration tab expands `scout`'s pane rather than `lead`'s. Pre-fix RED on both halves — nothing persists focus and nothing carries it on attach, so the reattach lands on the orchestration tab (PRD #111's first-rebuilt-orchestration landing) with that tab's own start role focused by `restore_focus_on_switch_in`'s fallback. Also the local reproduction the issue asked for: it was reported against a remote daemon and the same code path runs for a local attach.
-- **Does not assert:** that the daemon's scrollback replay repaints the restored pane's earlier output — measured absent from the rebuilt pane at reattach (the role's sentinel does not come back), which is a separate question from focus and is not made worse here; the Dashboard's own card selection, which is keyed by session id and re-armed per frame by `reconcile_dashboard_selection`, so nothing about it is persisted (see `TabManager::apply_focus_snapshot`); the locator resolving across SEVERAL rebuilt tabs, or a rebuild order that differs from the open order (`session/restore/017`); the degradation cases, including the daemon-EMPTY rebuild path, which deliberately restores only the id-free half (`session/restore/018` case (d)); the TOML schema in isolation (`config/saved-session/002`). Note the restored Dashboard legitimately reads `0/3 agent(s)` here — the Dashboard filters out panes belonging to a mode/orchestration tab, so an empty overview is what the user was looking at when they detached and is faithfully what comes back.
+- **Does not assert:** that the daemon's scrollback replay repaints the restored pane's earlier output — measured absent from the rebuilt pane at reattach (the role's sentinel does not come back), which is a separate question from focus and is not made worse here; the Dashboard's own card selection, which is keyed by session id and re-armed per frame by `reconcile_dashboard_selection`, so nothing about it is persisted (see `TabManager::apply_focus_snapshot`); the locator resolving across SEVERAL rebuilt tabs, or a rebuild order that differs from the open order (`session/restore/017`); the degradation cases, including the daemon-EMPTY rebuild path, which deliberately restores only the id-free half (`session/restore/018` case (d)); the TOML schema in isolation (`config/saved-session/002`). Note the restored Dashboard legitimately reads `All agents are in orchestration tabs.` here — the Dashboard filters out panes belonging to a mode/orchestration tab, so an empty overview is what the user was looking at when they detached and is faithfully what comes back; that all three roles hydrated is read from the Stop confirmation's count, which the test opens and backs out of.
 - **Platform coverage:** mac+linux.
 
 ##### session/restore/017 — The remembered position round-trips by PANE ID across a rebuild that puts the tabs at different indices, and every tab's focus is restored, not just the active one (issue #949).
@@ -11249,7 +11344,7 @@ without depending on the config struct API.
 ##### session/restore/019 — A cold start against an EMPTY daemon honours the remembered tab kind, ignores the remembered pane id, and comes up in command mode (issue #949).
 - **Layer:** L2 (real-binary PTY; `DOT_AGENT_DECK_SESSION` redirected to a test-owned path carrying BOTH an orchestration snapshot and a `[focus]` table; daemon lazy-spawned and empty, which is the whole point — this is the one path where the restored panes are freshly allocated rather than adopted from a daemon).
 - **Agent:** none (all three roles run `sleep 600`; no LLM).
-- **Asserts:** with the orchestration tab rebuilt from disk (`reviewer` present, so the landing is a choice between two tabs rather than the only option) and a staged `[focus]` naming the Dashboard as active plus `active_pane = "2"` — deliberately the id a three-pane rebuild really does mint for its middle role, so ignoring it is observable rather than vacuous — the deck lands on the **Dashboard** (no role pane expanded, tab strip highlighting it) rather than on the rebuilt orchestration tab, and is in **command mode** (`[New Agent Ctrl+N]` live, no `[Command Mode Ctrl+D]`). This is the real-binary cover for the `SavedFocus::retain_pane_ids` call site `session/restore/018` cannot reach — here the daemon-supplied set is EMPTY, since nothing hydrated — and for the mode reconciliation: the snapshot-restore block ends in PaneInput on the first pane it rebuilt, which on a tab with no pane of its own would send keystrokes to a pane that is not drawn.
+- **Asserts:** with the orchestration tab rebuilt from disk (`reviewer` present, so the landing is a choice between two tabs rather than the only option) and a staged `[focus]` naming the Dashboard as active plus `active_pane = "2"` — deliberately the id a three-pane rebuild really does mint for its middle role, so ignoring it is observable rather than vacuous — the deck lands on the **Dashboard** (no role pane expanded, tab strip highlighting it) rather than on the rebuilt orchestration tab, and is in **command mode** (`[New Agent Ctrl+N]` live, no `[Command Mode Ctrl+D]`). This is the real-binary cover for the `SavedFocus::retain_pane_ids` call site `session/restore/018` cannot reach — here the daemon-supplied set is EMPTY, since nothing hydrated — and for the mode reconciliation: the snapshot-restore block ends in PaneInput on the first pane it rebuilt, which on a tab with no pane of its own would send keystrokes to a pane that is not drawn. The Stop confirmation, opened and backed out of, counts three agents, so all three roles were rebuilt.
 - **Does not assert:** the warm-daemon reattach, where pane ids ARE honoured (`session/restore/016`); the pure `without_pane_ids` contract (`session/restore/018` case (d)); which pane the controller ends up focused on after the mode step-back (unobservable on the Dashboard, whose selection is keyed by session id).
 - **Platform coverage:** mac+linux.
 
