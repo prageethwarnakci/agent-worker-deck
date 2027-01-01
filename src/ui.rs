@@ -6384,9 +6384,25 @@ fn retire_slots_a_restart_left(
 /// prompt the deck opened over their typing will hand the keyboard back to it
 /// when it closes. A newly started agent must not take it then.
 fn keyboard_is_with_a_pane(ui: &UiState) -> bool {
-    // The startup notice first, whatever the mode: the quit and stop dialogs
-    // open over it and cancel back to it.
-    let resumes = match startup_notice_view::resume_mode(ui).unwrap_or(ui.mode) {
+    let mut mode = ui.mode;
+    // The quit and stop dialogs cancel back to the notice they opened over.
+    if matches!(mode, UiMode::QuitConfirm | UiMode::StopConfirm)
+        && ui.quit_confirm_over_antigravity_notice
+    {
+        mode = UiMode::AntigravityNotice;
+    }
+    if mode == UiMode::AntigravityNotice {
+        mode = ui.antigravity_notice_resume;
+    }
+    // Only in these modes: the startup notice stays stored when a shortcut
+    // leaves the quit dialog over it, and then says nothing about the keyboard.
+    if matches!(
+        mode,
+        UiMode::StartupNotice | UiMode::QuitConfirm | UiMode::StopConfirm
+    ) {
+        mode = startup_notice_view::resume_mode(ui).unwrap_or(mode);
+    }
+    let resumes = match mode {
         UiMode::TrustPrompt => ui
             .trust_prompt
             .as_ref()
@@ -6735,25 +6751,19 @@ fn surface_one_orchestration(
                 // was actually just spawned, rather than yanking focus away
                 // from whatever tab the operator is looking at right now.
                 //
-                // With the keyboard in a pane, the new role must not receive
-                // what is being typed: on screen neither happens (the tab's
-                // remembered pane is what is drawn), and off screen a live
-                // remembered pane stays, for the switch back to focus.
-                let on_screen = existing_tab_index == tab_manager.active_index();
-                let typing = keyboard_is_with_a_pane(ui);
-                if on_screen && !typing {
-                    let _ = embedded.focus_pane(&role.pane_id);
-                }
-                if let Some(Tab::Orchestration {
-                    role_pane_ids,
-                    focused_role_pane_id,
-                    ..
-                }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
-                {
-                    let remembers_live = focused_role_pane_id
-                        .as_ref()
-                        .is_some_and(|id| !is_dead_slot_pane_id(id) && role_pane_ids.contains(id));
-                    if !(typing && (on_screen || remembers_live)) {
+                //
+                // With the keyboard in a pane, neither happens: the new role
+                // would receive the rest of what is being typed, on this tab
+                // now or on the switch to it.
+                if !keyboard_is_with_a_pane(ui) {
+                    if existing_tab_index == tab_manager.active_index() {
+                        let _ = embedded.focus_pane(&role.pane_id);
+                    }
+                    if let Some(Tab::Orchestration {
+                        focused_role_pane_id,
+                        ..
+                    }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
+                    {
                         *focused_role_pane_id = Some(role.pane_id.clone());
                     }
                 }
@@ -57658,17 +57668,34 @@ mod tests {
         ui.antigravity_notice_resume = UiMode::PaneInput;
         assert_eq!(start(&mut tabs, &mut ui, 2), (lead.clone(), lead.clone()));
 
-        // The startup notice over typing, and the quit and stop dialogs over it.
-        ui.mode = UiMode::PaneInput;
+        // The startup notice left behind: the quit dialog over it was left by a
+        // shortcut, to command mode, and the user then typed.
+        ui.mode = UiMode::Normal;
         let notice = crate::startup_notice::parse("Something to say.\n")
             .expect("the notice parses")
             .expect("the notice has text");
-        startup_notice_view::open(&mut ui, notice, PathBuf::new());
-        assert_eq!(start(&mut tabs, &mut ui, 3), (lead.clone(), lead.clone()));
+        startup_notice_view::open(&mut ui, notice.clone(), PathBuf::new());
         open_quit_confirm(&mut ui, false);
+        ui.mode = UiMode::Normal;
+        ui.mode = UiMode::PaneInput;
+        assert_eq!(start(&mut tabs, &mut ui, 3), (lead.clone(), lead.clone()));
+        startup_notice_view::close(&mut ui, false);
+
+        // The quit and stop dialogs over the Antigravity notice over typing.
+        ui.antigravity_notice_resume = UiMode::PaneInput;
+        open_quit_confirm(&mut ui, true);
         assert_eq!(start(&mut tabs, &mut ui, 4), (lead.clone(), lead.clone()));
         ui.mode = UiMode::StopConfirm;
         assert_eq!(start(&mut tabs, &mut ui, 5), (lead.clone(), lead.clone()));
+
+        // The startup notice over typing, and the quit and stop dialogs over it.
+        ui.mode = UiMode::PaneInput;
+        startup_notice_view::open(&mut ui, notice, PathBuf::new());
+        assert_eq!(start(&mut tabs, &mut ui, 6), (lead.clone(), lead.clone()));
+        open_quit_confirm(&mut ui, false);
+        assert_eq!(start(&mut tabs, &mut ui, 7), (lead.clone(), lead.clone()));
+        ui.mode = UiMode::StopConfirm;
+        assert_eq!(start(&mut tabs, &mut ui, 8), (lead.clone(), lead.clone()));
         startup_notice_view::close(&mut ui, false);
         assert_eq!(ui.mode, UiMode::PaneInput);
 
@@ -57689,7 +57716,7 @@ mod tests {
             return_to: UiMode::PaneInput,
         });
         ui.mode = UiMode::AgentPermissionPrompt;
-        assert_eq!(start(&mut tabs, &mut ui, 6), (lead.clone(), lead.clone()));
+        assert_eq!(start(&mut tabs, &mut ui, 9), (lead.clone(), lead.clone()));
 
         // A trust review the daemon asked for over typing.
         open_trust_prompt(
@@ -57713,7 +57740,7 @@ mod tests {
                 return_to: UiMode::PaneInput,
             },
         );
-        assert_eq!(start(&mut tabs, &mut ui, 7), (lead.clone(), lead.clone()));
+        assert_eq!(start(&mut tabs, &mut ui, 10), (lead.clone(), lead.clone()));
 
         // Typing on another tab: switching back lands on the lead.
         let snapshot = AppState::default();
@@ -57727,7 +57754,35 @@ mod tests {
         ));
         embedded.focus_pane("other-pane").unwrap();
         let other = Some("other-pane".to_string());
-        assert_eq!(start(&mut tabs, &mut ui, 8), (other, lead.clone()));
+        assert_eq!(start(&mut tabs, &mut ui, 11), (other, lead.clone()));
+        assert!(switch_tab_with_focus(
+            &mut tabs,
+            team_tab,
+            embedded.as_ref(),
+            &snapshot,
+            &mut ui
+        ));
+        assert_eq!(embedded.focused_pane_id(), lead);
+
+        // The same on a tab that remembers no pane: switching to it lands on
+        // the lead, the start role.
+        assert!(switch_tab_with_focus(
+            &mut tabs,
+            0,
+            embedded.as_ref(),
+            &snapshot,
+            &mut ui
+        ));
+        embedded.focus_pane("other-pane").unwrap();
+        if let Tab::Orchestration {
+            focused_role_pane_id,
+            ..
+        } = &mut tabs.tabs_mut()[team_tab]
+        {
+            *focused_role_pane_id = None;
+        }
+        let other = Some("other-pane".to_string());
+        assert_eq!(start(&mut tabs, &mut ui, 12), (other, None));
         assert!(switch_tab_with_focus(
             &mut tabs,
             team_tab,
@@ -57738,8 +57793,8 @@ mod tests {
         assert_eq!(embedded.focused_pane_id(), lead);
 
         ui.mode = UiMode::Normal;
-        let ninth = Some("worker-pane-9".to_string());
-        assert_eq!(start(&mut tabs, &mut ui, 9), (ninth.clone(), ninth));
+        let last = Some("worker-pane-13".to_string());
+        assert_eq!(start(&mut tabs, &mut ui, 13), (last.clone(), last));
     }
 
     /// Scenario: a saved, approved team's project is on a disk that suits no

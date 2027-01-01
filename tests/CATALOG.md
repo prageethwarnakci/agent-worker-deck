@@ -9017,8 +9017,8 @@ without depending on the config struct API.
 ##### orchestration/on-demand/025 — A newly started instance does not take the keyboard from the pane you are typing in.
 - **Layer:** L1 (`surface_one_orchestration` over seam panes; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
 - **Agent:** none.
-- **Asserts:** with the team's tab on screen and its lead focused, a worker instance surfaced while typing, or while the Antigravity notice, the startup notice (also with the quit or stop dialog over it), the stop question or a trust review is open over typing, joins the tab and leaves both the focused pane and the tab's remembered pane on the lead; surfaced while typing on another tab, it leaves the remembered lead, which switching back focuses; in command mode both move to the new instance.
-- **Does not assert:** the live binary or a real delegate; an off-screen tab that remembers no live pane.
+- **Asserts:** with the team's tab on screen and its lead focused, a worker instance surfaced while typing, or while the Antigravity notice or the startup notice (each also with the quit or stop dialog over it), the stop question or a trust review is open over typing, or after a shortcut left the quit dialog over the startup notice and the person typed again, joins the tab and leaves both the focused pane and the tab's remembered pane on the lead; surfaced while typing on another tab, it leaves the remembered lead, or no remembered pane, and switching back focuses the lead; in command mode both move to the new instance.
+- **Does not assert:** the live binary or a real delegate.
 - **Platform coverage:** mac+linux+windows.
 
 ### Orchestration delegation
