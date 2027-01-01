@@ -5713,6 +5713,62 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** which directories a real systemd searches; a LaunchAgent loaded from elsewhere.
 - **Platform coverage:** linux.
 
+##### daemon/service/018 — `daemon install` and `daemon uninstall` leave a masked unit masked.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with a link to `/dev/null` at the unit path, both fail saying the service is masked and naming `systemctl --user unmask`, the link stays and `systemctl` is never called.
+- **Does not assert:** an empty unit file and the launchd plist (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
+##### daemon/service/019 — `daemon install` and `daemon uninstall` leave a symlinked unit file alone.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** both fail naming the link target, the link and its target are unchanged and `systemctl` is never called.
+- **Does not assert:** a symlinked LaunchAgent plist (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
+##### daemon/service/020 — `daemon install` refuses when systemd reports the unit masked from somewhere other than its own file.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with the stand-in reporting `LoadState` `masked`, the command fails, writes no unit and never asks `systemctl` to `enable`.
+- **Does not assert:** which masks a real systemd reports this way.
+- **Platform coverage:** linux.
+
+##### daemon/service/021 — `daemon install` does not enable or start a service a drop-in points at another program.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** a drop-in with only environment and restart settings does not stop the install; with one whose `ExecStart` runs another program the command fails naming the file and program, without `enable` or `start`.
+- **Does not assert:** the drop-ins a real systemd lists; drop-in parsing details (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
+##### daemon/service/022 — `daemon uninstall` does not call a drop-in's program the deck's daemon.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with such a drop-in and the service active, the unit is removed, the drop-in stays, and the output names it, says what is running may not be the deck's daemon, and warns that `systemctl --user stop` ends the deck's agents if it is.
+- **Does not assert:** what a real systemd has running.
+- **Platform coverage:** linux.
+
+##### daemon/service/023 — `daemon install` says a program the service is still running has to be stopped.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with the service active, the drop-in refusal, and a second install with the drop-in gone and no daemon answering, both say what runs must be stopped, that `systemctl --user stop` ends the deck's agents if it is the deck's daemon, and name `daemon stop`.
+- **Does not assert:** what a real systemd has running.
+- **Platform coverage:** linux.
+
+##### daemon/service/024 — A failed drop-in query does not read as no drop-ins.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with the stand-in failing the `DropInPaths` query, `daemon install` fails without `enable`; `daemon uninstall` removes the unit and says the drop-ins could not be checked.
+- **Does not assert:** when a real `systemctl` fails this query.
+- **Platform coverage:** linux.
+
+##### daemon/service/025 — `daemon install` does not suggest a per-user unmask for a system-wide mask.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `/001`).
+- **Agent:** none.
+- **Asserts:** with the stand-in reporting a mask in `/etc/systemd/user`, the failure names that file and `sudo systemctl --global unmask`, not `systemctl --user unmask`.
+- **Does not assert:** the other mask locations (unit-tested in `daemon_service::tests`).
+- **Platform coverage:** linux.
+
 ##### daemon/service/004 — `dot-agent-deck daemon install` reports success only once the started daemon answers, and a second install beside it starts nothing.
 - **Layer:** L2 headless, lane 1 (deterministic): the REAL CLI as a subprocess, with a stand-in `systemctl` whose `enable --now` starts the `daemon serve` the generated unit describes (its `ExecStart`, `Environment` and `WorkingDirectory`); no PTY, no LLM.
 - **Agent:** none.
@@ -6328,6 +6384,56 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Asserts:** Create a dispatcher while the TUI subscriber drops its session events. The daemon still binds the seed to the correct pane and its in-pane CLI fetch acknowledges and visibly renders the seed.
 - **Test:** `pane_input_044_a_seed_whose_session_start_the_deck_missed_is_still_delivered` in `tests/e2e_seed_late_announcement.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
+- **Platform coverage:** mac+linux.
+
+#### prompt/leftover-keys
+
+##### prompt/leftover-keys/001 — After another client closes the pane being typed in, the keys and pastes that follow do nothing until a pause.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** a digit, a letter, `Enter` and a paste select, focus and send nothing and the status line says why; a check before the pause has passed changes nothing; after it the status line is cleared and a digit opens a card.
+- **Test:** `leftover_keys_001_the_rest_of_the_typing_does_nothing_until_a_pause` in `src/ui.rs`
+- **Does not assert:** the live input loop (covered by `prompt/leftover-keys/005`).
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/002 — A new pane under the closed pane's id gets none of the leftover keys.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** the replacement receives no input and is not focused.
+- **Test:** `leftover_keys_002_a_replacement_under_the_same_id_gets_nothing` in `src/ui.rs`
+- **Does not assert:** typing after the person opens the new pane.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/003 — Every way the typed-in pane can go away throws the rest of the typing away.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** a deck restart, a pane gone at the next frame, a refused stream, a team tab closed while on screen or not, and a closed copy-mode pane each leave the next keys without effect.
+- **Test:** `leftover_keys_003_every_way_the_pane_can_go_throws_the_rest_away` in `src/ui.rs`
+- **Does not assert:** the daemon reports behind each of these.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/004 — The person's own close throws no keys away.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** after a confirmed `Ctrl+W` and the daemon's report of it, the next digit opens the other card.
+- **Test:** `leftover_keys_004_the_persons_own_close_swallows_nothing` in `src/ui.rs`
+- **Does not assert:** that the daemon stopped the agent.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/005 — Keys still arriving after another client stops the typed-in agent reach no agent in the real TUI.
+- **Layer:** L2 synthetic (real binary, isolated daemon, shell stand-ins).
+- **Agent:** none.
+- **Asserts:** `1` and `Enter` sent through the close, faster than the pane takes them, still let the deck notice it; it stays in command mode and the other agent with no input; after a pause `1` opens it and typing arrives.
+- **Test:** `leftover_keys_005_keys_still_arriving_after_a_remote_close_reach_no_agent` in `tests/e2e_leftover_keys.rs`
+- **Does not assert:** a mouse click ending the wait early.
+- **Platform coverage:** mac+linux.
+
+##### prompt/leftover-keys/006 — A pause with no key pressed does not end the wait, and quitting still works.
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** after the pause passes with no key, the next digit still opens nothing and a pause after it ends the wait; `Ctrl+C` is thrown away even once a pause has passed with no key, and opens the quit dialog after the pause that follows it.
+- **Test:** `leftover_keys_006_a_pause_before_the_first_key_ends_nothing` in `src/ui.rs`
+- **Does not assert:** the quit itself.
 - **Platform coverage:** mac+linux.
 
 #### prompt/quit
