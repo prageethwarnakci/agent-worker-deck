@@ -19005,6 +19005,27 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** a real Claude Code drawing such a form (`question/live/003` denies a real prompt the deck lists whole), more questions than `MAX_QUESTIONS` (`question/hold/027`), or the desktop tile (`question/hold/026` covers both clients folding the clear).
 - **Platform coverage:** mac+linux.
 
+##### question/hold/029 — A closed Pi dialog puts the card back on the status it had.
+- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop and the daemon's own ingest, with client `AppState`s fed what it fans out).
+- **Agent:** none (a `/bin/sh` stand-in pane and synthetic Pi reports).
+- **Asserts:** an Idle card and a Working one with an active `bash` tool each read Needs Input while a dialog is held; once its connection closes the daemon, a client attached all along and one seeded from the snapshot mid-dialog read the earlier status again, and the active tool is unchanged.
+- **Does not assert:** a real Pi (`question/live/006`), or a client from before this change, which keeps Needs Input until Pi next reports.
+- **Platform coverage:** mac+linux.
+
+##### question/hold/030 — A closed Pi dialog overrides nothing reported since.
+- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop and the daemon's own ingest).
+- **Agent:** none (a `/bin/sh` stand-in pane and synthetic Pi reports).
+- **Asserts:** a second dialog opened after the first has closed goes back to Idle; a tool started while a dialog is open leaves the card Working; a new turn and another wait reported while one is open are both kept.
+- **Does not assert:** a Blocked Pi card, or a dialog opened over one still open (`question/hold/031`).
+- **Platform coverage:** mac+linux.
+
+##### question/hold/031 — A Pi dialog opened over one still open keeps the card on Needs Input.
+- **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop and the daemon's own ingest).
+- **Agent:** none (a `/bin/sh` stand-in pane and synthetic Pi reports).
+- **Asserts:** with a first dialog still held, answering a second one over it leaves an Idle card on Needs Input, as does a further dialog after that; once Pi reports Idle the next dialog closes back to Idle.
+- **Does not assert:** a real Pi drawing the covered dialog again.
+- **Platform coverage:** mac+linux.
+
 ##### question/live/001 — A real Haiku permission is answered once at the keyboard and the command completes.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_agent_questions.rs`).
 - **Agent:** real interactive Claude Code, pinned Haiku 4.5, imported developer credentials and pre-seeded project trust.
@@ -19043,7 +19064,7 @@ The desktop's question age and its notification. These tests live in the webview
 ##### question/live/006 — Another Pi extension's selector shows on the card and clears when answered at the keyboard, without a model or credential.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_pi_questions.rs`), offline and credential-free.
 - **Agent:** real Pi TUI with the deck's production extension and a stand-in slash-command extension; no model call.
-- **Asserts:** the select dialog's real labels and pending question; choosing Blue at the keyboard (Down, Down, Enter) resolves Blue to the asking extension, the dialog closes, Pi visibly reports the selected value, and the card's question clears.
+- **Asserts:** the select dialog's real labels and pending question; choosing Blue at the keyboard (Down, Down, Enter) resolves Blue to the asking extension, the dialog closes, Pi visibly reports the selected value, the card's question clears and the card reads Idle again, as before the dialog.
 - **Does not assert:** a live model, confirm/input dialogs or Pi's undocumented API stability beyond this installed version.
 - **Platform coverage:** mac+linux; runtime skip when Pi is absent (failure with `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`).
 

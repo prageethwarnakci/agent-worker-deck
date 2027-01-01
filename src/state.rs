@@ -2922,6 +2922,99 @@ pub struct AppState {
     /// Issue #1678: what the last applied event did to its card's background
     /// work — see [`Self::take_applied_background`].
     applied_background: Option<AppliedBackground>,
+    /// By card id: what a Pi card showed before a dialog put it on Needs Input
+    /// ([`note_dialog_prior`]). An entry lives only while that Needs Input
+    /// does. The daemon reads it when the dialog closes
+    /// ([`Self::stamp_dialog_restore`]).
+    dialog_priors: HashMap<String, DialogPrior>,
+}
+
+/// The status a card goes back to when its Pi dialog closes, and the dialog
+/// ([`AppState::dialog_priors`]) whose release does that.
+#[derive(Debug, Clone)]
+struct DialogPrior {
+    question_id: String,
+    status: SessionStatus,
+}
+
+/// Keep `priors` in step with one event applied to `session`, whose status was
+/// `before` it. Only a Pi dialog that takes the card to Needs Input is
+/// remembered, so Needs Input is never the status to go back to. Pi stacks
+/// dialogs: `covers_dialog` says this one arrived while a different one was
+/// still pending, which Pi shows again once this one closes, unreported, so the
+/// status is forgotten and the card stays on Needs Input until Pi next reports.
+/// Any other status asserted since, another Needs Input included, forgets it
+/// too. Pi starting a tool while
+/// the dialog is open asserts nothing, and means the card goes back to Working.
+fn note_dialog_prior(
+    priors: &mut HashMap<String, DialogPrior>,
+    session: &SessionState,
+    event: &AgentEvent,
+    before: SessionStatus,
+    asserted: bool,
+    covers_dialog: bool,
+) {
+    let card = &event.session_id;
+    let dialog = (event.agent_type == AgentType::Pi)
+        .then(|| event.question())
+        .flatten()
+        .filter(|q| {
+            session
+                .pending_question
+                .as_ref()
+                .is_some_and(|pending| pending.id == q.id)
+        });
+    if covers_dialog || session.status != SessionStatus::WaitingForInput {
+        priors.remove(card);
+    } else if let Some(question) = dialog {
+        match before {
+            // Nothing new to remember: the same dialog reported again, or a
+            // card that was already waiting.
+            SessionStatus::WaitingForInput => {}
+            // A Blocked card lifted by this frame has no status to go back to.
+            SessionStatus::Blocked => {
+                priors.remove(card);
+            }
+            // The background fold makes an Idle card Waiting again while the
+            // command it awaits still runs.
+            status => {
+                let status = match status {
+                    SessionStatus::Waiting => SessionStatus::Idle,
+                    status => status,
+                };
+                priors.insert(
+                    card.clone(),
+                    DialogPrior {
+                        question_id: question.id,
+                        status,
+                    },
+                );
+            }
+        }
+    } else if asserted {
+        priors.remove(card);
+    } else if event.event_type == EventType::ToolStart
+        && !event.is_from_subagent()
+        && let Some(prior) = priors.get_mut(card)
+    {
+        prior.status = SessionStatus::Working;
+    }
+}
+
+/// The status a release event says its card goes back to
+/// ([`crate::event::QUESTION_RESTORE_STATUS_METADATA_KEY`]) — only the
+/// daemon's own release is read.
+fn restored_status(event: &AgentEvent) -> Option<SessionStatus> {
+    if !event
+        .metadata
+        .contains_key(crate::event::QUESTION_RELEASED_BY_DECK_METADATA_KEY)
+    {
+        return None;
+    }
+    let name = event
+        .metadata
+        .get(crate::event::QUESTION_RESTORE_STATUS_METADATA_KEY)?;
+    serde_json::from_value(serde_json::Value::String(name.clone())).ok()
 }
 
 pub type SharedState = Arc<RwLock<AppState>>;
@@ -15825,6 +15918,14 @@ impl AppState {
             self.enforce_unproven_journal_budget();
         }
         self.retire_antigravity_calls();
+        if !self.dialog_priors.is_empty() {
+            let sessions = &self.sessions;
+            self.dialog_priors.retain(|card_id, _| {
+                sessions
+                    .get(card_id)
+                    .is_some_and(|s| s.status == SessionStatus::WaitingForInput)
+            });
+        }
         applied
     }
 
@@ -15881,6 +15982,30 @@ impl AppState {
                         q.prompt == crate::status_osc::clean_message(&format!("{lead}{subject}"))
                     })
                 })
+    }
+
+    /// Say on the daemon's release of a closed Pi dialog which status its card
+    /// goes back to ([`crate::event::QUESTION_RESTORE_STATUS_METADATA_KEY`]):
+    /// the one remembered for that very dialog, while the card still shows the
+    /// Needs Input it put there. Called by the daemon under the state lock that
+    /// applies the event, before the copy clients receive is taken.
+    pub(crate) fn stamp_dialog_restore(&self, event: &mut AgentEvent) {
+        let key = crate::event::QUESTION_RESTORE_STATUS_METADATA_KEY;
+        event.metadata.remove(key);
+        let Some(prior) = self.dialog_priors.get(&event.session_id) else {
+            return;
+        };
+        if event.resolved_question_id() != Some(prior.question_id.as_str())
+            || self
+                .sessions
+                .get(&event.session_id)
+                .is_none_or(|s| s.status != SessionStatus::WaitingForInput)
+        {
+            return;
+        }
+        if let Ok(serde_json::Value::String(name)) = serde_json::to_value(&prior.status) {
+            event.metadata.insert(key.to_string(), name);
+        }
     }
 
     /// PRD #211 (audit, CWE-345): drop the question from an Antigravity OSC
@@ -17706,8 +17831,23 @@ impl AppState {
             compaction.summary_stopped = Some(std::time::Instant::now());
         }
 
+        let status_before = session.status.clone();
+        let covers_dialog = event.agent_type == AgentType::Pi
+            && session
+                .pending_question
+                .as_ref()
+                .zip(event.question())
+                .is_some_and(|(open, new)| open.id != new.id);
         let asserted_status =
             Self::apply_status_transition(session, &event, newest_before, shell_status_owned);
+        note_dialog_prior(
+            &mut self.dialog_priors,
+            session,
+            &event,
+            status_before,
+            asserted_status,
+            covers_dialog,
+        );
 
         // Issue #1678: the post-transition aggregate, computed here under the
         // caller's lock so the daemon broadcasts the event that changed it
@@ -17930,6 +18070,18 @@ impl AppState {
             // Issue #714: still blocked and this frame proves no work — it is
             // journalled below like any other, but asserts no status.
             _ if blocked_hold => false,
+            // A Pi dialog closed: the card goes back to the status it had
+            // before it, while it still shows the Needs Input the dialog put
+            // there ([`AppState::stamp_dialog_restore`]).
+            _ if clears_question
+                && session.status == SessionStatus::WaitingForInput
+                && restored_status(event).is_some() =>
+            {
+                if let Some(status) = restored_status(event) {
+                    session.status = status;
+                }
+                true
+            }
             // Issue #2937: the daemon saying a compaction ended with no report.
             // Only a Compacting card moves.
             _ if event.is_compaction_end() => {
@@ -18309,7 +18461,8 @@ impl AppState {
                 // Forward-compat catch-all — informational at most. Its
                 // emitter in this build is the daemon's question release
                 // (`QUESTION_RELEASED_BY_DECK_METADATA_KEY`), which relies on
-                // exactly this: no status change.
+                // exactly this: no status change. A closed Pi dialog's release
+                // is taken by its own arm above.
                 false
             }
             // PRD #1401: returned early at the top of `apply_event_unsettled`.
