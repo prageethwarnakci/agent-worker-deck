@@ -2843,6 +2843,10 @@ where
         &mut event,
         registration,
     );
+    // A closed Pi dialog's release says which status the card goes back to,
+    // decided under the lock that applies it and before the fan-out, so every
+    // client moves with the daemon.
+    state.stamp_dialog_restore(&mut event);
     // Issue #1678: the aggregate is the daemon's alone, whatever arrived.
     event.background = None;
     event.background_revision = None;
@@ -3118,7 +3122,9 @@ struct QuestionConnection<'a, R, W> {
 /// connection closed while it waited, or its `held` line could not be written
 /// within `write_timeout` (issue #1976): the producer is gone, so the question
 /// goes too (Claude Code kills its hook when the keyboard answers No or Esc
-/// [observed]); the status is left for the next event to decide.
+/// [observed]); the status is left for the next event to decide, except after a
+/// Pi dialog, whose card goes back to the status it had before
+/// ([`crate::state::AppState::stamp_dialog_restore`]).
 async fn handle_question_signal<R, W>(
     signal: crate::event::QuestionSignal,
     attested_agent: Option<String>,
@@ -3300,8 +3306,10 @@ pub async fn register_and_publish_held(
 /// closed or its `held` line could not be written — when the hold
 /// `generation` registered is still the one in place. Told to every attached
 /// client, not only applied here: a client still showing the question would
-/// show a dialog the agent no longer has. The event names the question and
-/// asserts no status (see `QUESTION_RELEASED_BY_DECK_METADATA_KEY`).
+/// show a dialog the agent no longer has. The event names the question (see
+/// `QUESTION_RELEASED_BY_DECK_METADATA_KEY`) and asserts no status, except the
+/// one a Pi card had before its dialog
+/// (`QUESTION_RESTORE_STATUS_METADATA_KEY`).
 ///
 /// **Under the pane's question lifecycle, and revision-checked (audit A5/R3).**
 /// The whole cleanup — the `forget`, the release event and the fallback clear —
@@ -3607,6 +3615,9 @@ fn admit_producer_event(event: &mut AgentEvent) {
     event
         .metadata
         .remove(crate::event::QUESTION_RELEASED_BY_DECK_METADATA_KEY);
+    event
+        .metadata
+        .remove(crate::event::QUESTION_RESTORE_STATUS_METADATA_KEY);
     // Issue #1981 M8: when the daemon received the event, over any copy the
     // producer sent, so telemetry counts hook latency for producers' events
     // alone and no producer can forge or skew it.
@@ -23705,6 +23716,195 @@ mod question_hold_tests {
 
         handle.abort();
         registry.shutdown_all();
+    }
+
+    /// A producer holding the Pi dialog `id` for `agent`, once the card shows
+    /// it.
+    async fn hold_pi_dialog(deck: &Deck, agent: &Agent, id: &str) -> UnixStream {
+        let question = crate::question::pi_dialog(
+            &crate::question::PiDialog {
+                id: id.to_string(),
+                kind: "confirm".to_string(),
+                title: "Delete 3 files?".to_string(),
+                message: None,
+                options: Vec::new(),
+                placeholder: None,
+            },
+            1,
+        )
+        .expect("a Pi question");
+        let mut event = pi_event(agent, EventType::WaitingForInput);
+        event.set_question(&question);
+        let line = serde_json::json!({
+            "message_type": "question",
+            "pane_id": agent.pane,
+            "token": agent.token,
+            "event": event,
+            "hold": true,
+        });
+        let line = format!("{line}\n");
+        let mut stream = UnixStream::connect(&deck.sock).await.expect("connect");
+        stream.write_all(line.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+        wait_for(&deck.state, "the dialog to show", |s| {
+            s.pending_question_id_on_pane(&agent.pane).as_deref() == Some(id)
+        })
+        .await;
+        stream
+    }
+
+    /// `agent`'s Pi report of `event_type`, under the id Pi reports its pane by.
+    fn pi_event(agent: &Agent, event_type: EventType) -> AgentEvent {
+        let mut event = question_event(&agent.id, "unused");
+        event.metadata.clear();
+        event.session_id = format!("{}-session", agent.pane);
+        event.pane_id = Some(agent.pane.clone());
+        event.agent_type = AgentType::Pi;
+        event.event_type = event_type;
+        event.tool_name = None;
+        event
+    }
+
+    async fn report(deck: &Deck, event: AgentEvent) {
+        ingest_event(&deck.state, &deck.event_tx, &deck.registry, event).await;
+    }
+
+    /// Close the dialog `stream` holds, as the keyboard answering it does, and
+    /// give the card the status it has once the daemon has dropped it.
+    async fn close_dialog(
+        deck: &Deck,
+        agent: &Agent,
+        stream: UnixStream,
+    ) -> crate::state::SessionStatus {
+        let lifecycles = deck.registry.question_lifecycles();
+        drop(stream);
+        wait_for(&deck.state, "the dialog to close", |s| {
+            s.pending_question_id_on_pane(&agent.pane).is_none()
+        })
+        .await;
+        // The cleanup holds the pane's lifecycle until it is done.
+        let _done = lifecycles.lock_lifecycle(&agent.pane).await;
+        deck.state.read().await.sessions[&format!("{}-session", agent.pane)]
+            .status
+            .clone()
+    }
+
+    /// Feed `mirror` every event the daemon has fanned out so far.
+    fn follow(events: &mut broadcast::Receiver<BroadcastMsg>, mirror: &mut crate::state::AppState) {
+        while let Ok(msg) = events.try_recv() {
+            if let BroadcastMsg::Event(event) = msg {
+                mirror.apply_event(event);
+            }
+        }
+    }
+
+    /// Scenario: A Pi card that is Idle, then one that is Working a `bash`
+    /// call, each get a dialog and read Needs Input. When the dialog closes the
+    /// card reads what it read before, its active tool kept, on the daemon, on
+    /// a client attached all along and on one that attached while the dialog
+    /// was open.
+    #[spec("question/hold/029")]
+    #[tokio::test]
+    async fn question_hold_029_a_closed_pi_dialog_restores_the_status() {
+        use crate::state::SessionStatus;
+        let deck = Deck::start(limits()).await;
+        let a = deck.agent("pane-pi-restore").await;
+        let card = format!("{}-session", a.pane);
+        let mut events = deck.event_tx.subscribe();
+        let mut mirror = crate::state::AppState::default();
+        mirror.register_pane(a.pane.clone());
+
+        let mut tool = pi_event(&a, EventType::ToolStart);
+        tool.tool_name = Some("bash".to_string());
+        let steps = [
+            (pi_event(&a, EventType::Idle), SessionStatus::Idle, None),
+            (tool, SessionStatus::Working, Some("bash")),
+        ];
+        for (n, (before, status, active)) in steps.into_iter().enumerate() {
+            report(&deck, before).await;
+            let stream = hold_pi_dialog(&deck, &a, &format!("q-{n}")).await;
+            follow(&mut events, &mut mirror);
+            assert_eq!(
+                mirror.sessions[&card].status,
+                SessionStatus::WaitingForInput
+            );
+            let mut late = crate::state::AppState::default();
+            late.register_pane(a.pane.clone());
+            let live = deck
+                .state
+                .read()
+                .await
+                .live_session_for(&a.id, Some(&a.pane))
+                .expect("a live card");
+            late.seed_hydrated_session(
+                a.pane.clone(),
+                None,
+                Some(AgentType::Pi),
+                Some(a.id.clone()),
+                Some(&live),
+            );
+            let mut late_events = deck.event_tx.subscribe();
+
+            assert_eq!(close_dialog(&deck, &a, stream).await, status);
+            follow(&mut events, &mut mirror);
+            follow(&mut late_events, &mut late);
+            assert_eq!(mirror.sessions[&card].status, status, "attached");
+            let late_card = late
+                .sessions
+                .values()
+                .find(|s| s.pane_id.as_deref() == Some(a.pane.as_str()))
+                .expect("the late client's card");
+            assert_eq!(late_card.status, status, "attached mid-dialog");
+            assert_eq!(late_card.pending_question, None);
+            assert_eq!(
+                deck.state.read().await.sessions[&card]
+                    .active_tool
+                    .as_ref()
+                    .map(|t| t.name.as_str()),
+                active
+            );
+        }
+    }
+
+    /// Scenario: A Pi card's dialogs close after other things happened. A second
+    /// dialog replacing the first still goes back to Idle; a tool Pi starts
+    /// while one is open leaves the card Working; and a status reported since,
+    /// a new turn or another wait, is kept.
+    #[spec("question/hold/030")]
+    #[tokio::test]
+    async fn question_hold_030_a_closed_pi_dialog_never_overrides_later_news() {
+        use crate::state::SessionStatus;
+        let deck = Deck::start(limits()).await;
+        let a = deck.agent("pane-pi-later").await;
+
+        report(&deck, pi_event(&a, EventType::Idle)).await;
+        let first = hold_pi_dialog(&deck, &a, "q-first").await;
+        let second = hold_pi_dialog(&deck, &a, "q-second").await;
+        drop(first);
+        assert_eq!(close_dialog(&deck, &a, second).await, SessionStatus::Idle);
+
+        let stream = hold_pi_dialog(&deck, &a, "q-tool").await;
+        report(&deck, pi_event(&a, EventType::ToolStart)).await;
+        assert_eq!(
+            close_dialog(&deck, &a, stream).await,
+            SessionStatus::Working
+        );
+
+        report(&deck, pi_event(&a, EventType::Idle)).await;
+        let stream = hold_pi_dialog(&deck, &a, "q-turn").await;
+        report(&deck, pi_event(&a, EventType::Thinking)).await;
+        assert_eq!(
+            close_dialog(&deck, &a, stream).await,
+            SessionStatus::Thinking
+        );
+
+        report(&deck, pi_event(&a, EventType::Idle)).await;
+        let stream = hold_pi_dialog(&deck, &a, "q-wait").await;
+        report(&deck, pi_event(&a, EventType::WaitingForInput)).await;
+        assert_eq!(
+            close_dialog(&deck, &a, stream).await,
+            SessionStatus::WaitingForInput
+        );
     }
 
     /// A hook loop with chosen bounds, and agents on panes of their own.

@@ -8,6 +8,7 @@ mod questions;
 
 use common::TuiDeck;
 use dot_agent_deck::question::QuestionKind;
+use dot_agent_deck::state::SessionStatus;
 use questions::*;
 use spec::spec;
 use std::process::{Command, Stdio};
@@ -76,7 +77,8 @@ fn choose_blue(deck: &TuiDeck) {
 /// Scenario: Launch offline Pi with no credentials and an extension slash
 /// command that opens a colour selector. The card shows the question; choose
 /// Blue at the keyboard, and the dialog closes, the extension records and
-/// visibly reports Blue, and the card's question clears.
+/// visibly reports Blue, the card's question clears and the card reads Idle
+/// again, as before the dialog.
 #[spec("question/live/006")]
 #[test]
 fn question_live_006_pi_extension_select_without_model() {
@@ -103,6 +105,13 @@ fn question_live_006_pi_extension_select_without_model() {
         deck.snapshot_grid()
     );
     cleared(&deck, &id);
+    assert!(
+        common::wait_until(TURN, || snapshot(&deck, &id)
+            .is_some_and(|live| live.status == SessionStatus::Idle)),
+        "the card did not go back to Idle; live={:?}\n{}",
+        snapshot(&deck, &id),
+        deck.snapshot_grid()
+    );
     visible(&deck, "Selected Blue");
     assert!(
         !deck.snapshot_grid().contains("question_pi_186c5a9f colour"),
