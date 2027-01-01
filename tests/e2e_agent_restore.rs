@@ -7327,6 +7327,16 @@ impl Decks {
         self.gone.push(std::mem::replace(&mut self.live, next));
     }
 
+    /// [`Self::restart`], with `edit` run on the state directory while no
+    /// daemon is running on it.
+    fn restart_after(&mut self, edit: impl FnOnce(&Path)) {
+        self.stop_live();
+        edit(&self.state);
+        let mut next = daemon(&self.state, &self.path);
+        assert!(next.is_alive_public());
+        self.gone.push(std::mem::replace(&mut self.live, next));
+    }
+
     fn stop_live(&mut self) {
         // SAFETY: signal only the daemon pid this fixture owns, never a pattern.
         assert_eq!(
@@ -10818,7 +10828,7 @@ fn journal_restore_038_a_restored_agents_left_behind_child_keeps_its_conversatio
 /// `to`: the shape a plain pane whose agent was replaced in place leaves
 /// when the deck goes away before the replaced attempt's end is written (two
 /// interrupted attempts of one work), which no public request makes in one
-/// test.
+/// test. No daemon may be running on `state`.
 fn move_attempt(state: &Path, attempt: &str, to: &str) {
     let mut moved = 0;
     let rewrite = |path: &Path, moved: &mut usize| {
@@ -10870,12 +10880,11 @@ fn journal_restore_039_restoring_both_agents_of_one_item_restores_both() {
     assert_ne!(first["session"], second["session"], "premise: {second}");
     let first = decks.attempt(&string(&first, "agent"));
     let second = decks.attempt(&string(&second, "agent"));
-    decks.restart();
-    move_attempt(
-        &decks.state,
-        &string(&second, "attempt"),
-        &string(&first, "work"),
-    );
+    // Moved while no daemon is running: a starting one compacts the journal,
+    // which removes the files being rewritten.
+    decks.restart_after(|state| {
+        move_attempt(state, &string(&second, "attempt"), &string(&first, "work"));
+    });
     let (first, second) = (string(&first, "attempt"), string(&second, "attempt"));
     let item = decks.item_for(&first);
     let id = string(&item, "id");
@@ -10922,15 +10931,13 @@ fn journal_restore_042_a_partly_refused_restore_keeps_the_refused_agent_listed()
     assert_ne!(first["session"], second["session"], "premise: {second}");
     let first = decks.attempt(&string(&first, "agent"));
     let second = decks.attempt(&string(&second, "agent"));
-    decks.restart();
+    // Moved while no daemon is running, as in journal/restore/039.
+    decks.restart_after(|state| {
+        move_attempt(state, &string(&second, "attempt"), &string(&first, "work"));
+    });
     assert!(
         running(survivor.pid, survivor.start),
         "premise: the child outlives the restart"
-    );
-    move_attempt(
-        &decks.state,
-        &string(&second, "attempt"),
-        &string(&first, "work"),
     );
     let (first, second) = (string(&first, "attempt"), string(&second, "attempt"));
     let id = string(&decks.item_for(&first), "id");

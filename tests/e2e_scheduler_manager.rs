@@ -453,8 +453,43 @@ impl HaltedDaemon {
         let pid = pid as libc::pid_t;
         // SAFETY: signals only the daemon that serves this deck's own socket.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
-        Self(pid)
+        // Built before the wait, so a failed wait still resumes the daemon.
+        let halted = Self(pid);
+        // `kill` returns before the process has stopped, and until it has, the
+        // daemon can still answer the next request.
+        assert!(
+            common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+                is_stopped(pid)
+            }),
+            "the daemon did not stop"
+        );
+        halted
     }
+}
+
+/// Whether every thread of `pid` is stopped.
+#[cfg(target_os = "linux")]
+fn is_stopped(pid: libc::pid_t) -> bool {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .expect("the daemon's threads")
+        .flatten()
+        // A thread that ended since the listing has no `stat` and runs nothing.
+        .filter_map(|task| std::fs::read_to_string(task.path().join("stat")).ok())
+        // The state is the field after the parenthesised name.
+        .all(|stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, rest)| rest.starts_with('T'))
+        })
+}
+
+/// Whether `pid` is stopped.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn is_stopped(pid: libc::pid_t) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "state=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps runs");
+    out.stdout.trim_ascii_start().starts_with(b"T")
 }
 
 #[cfg(unix)]
