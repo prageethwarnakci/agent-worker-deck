@@ -65868,17 +65868,21 @@ mod tests {
         }
     }
 
-    /// Scenario: a terminal so short that even over the whole frame the Stop confirmation clips its Yes. Down cannot move to the Yes the screen does not show, and neither Enter nor `y` stops the deck; Escape still returns to the Quit dialog. At a height that shows Yes, Down and Enter stop as before (control).
+    /// Scenario: in terminals so short that even over the whole frame the Stop confirmation clips its Yes, Down cannot move to it and `y` does not stop the deck. With No clipped too, Enter does nothing and Escape returns to the Quit dialog; with No still shown, Enter takes it back there. At a height that shows Yes, Down and Enter stop as before (control).
     #[spec("lifecycle/handshake/013")]
     #[test]
     fn handshake_013_a_confirmation_choice_the_screen_does_not_show_is_never_taken() {
         use tokio::sync::RwLock;
-        for (height, shown) in [(9u16, false), (14, true)] {
+        for (height, no_shown, yes_shown) in
+            [(8u16, false, false), (9, true, false), (14, true, true)]
+        {
             let mut ui = default_ui();
             ui.mode = UiMode::StopConfirm;
             ui.stop_confirm_agent_count = 2;
             let rows = draw_sized(&mut ui, 80, height).join("\n");
-            assert_eq!(rows.contains("Yes"), shown, "precondition:\n{rows}");
+            // Each choice's own line, not the key hint that also says "Yes".
+            assert_eq!(rows.contains("> No"), no_shown, "precondition:\n{rows}");
+            assert_eq!(rows.contains("    Yes"), yes_shown, "precondition:\n{rows}");
             let pc = Arc::new(OpenTabPC::new());
             let mut tab_manager = TabManager::new(pc.clone());
             let state: SharedState = Arc::new(RwLock::new(AppState::default()));
@@ -65896,22 +65900,33 @@ mod tests {
                     area,
                 )
             };
-            if shown {
+            if yes_shown {
                 press(&mut ui, KeyCode::Down);
                 assert_eq!(press(&mut ui, KeyCode::Enter), Flow::Break, "control");
                 continue;
             }
-            for code in [KeyCode::Down, KeyCode::Enter, KeyCode::Char('y')] {
+            // Enter takes the selected No, so it is refused only with No hidden.
+            let refused: &[KeyCode] = if no_shown {
+                &[KeyCode::Down, KeyCode::Char('y')]
+            } else {
+                &[KeyCode::Down, KeyCode::Enter, KeyCode::Char('y')]
+            };
+            for &code in refused {
                 assert_eq!(
                     press(&mut ui, code),
                     Flow::Continue,
-                    "{code:?} acted on a Yes the screen does not show"
+                    "{height}: {code:?} acted on a choice the screen does not show"
                 );
-                assert_eq!(ui.mode, UiMode::StopConfirm);
+                assert_eq!(ui.mode, UiMode::StopConfirm, "{height}: {code:?}");
                 assert_eq!(ui.stop_confirm_selected, 0, "{code:?} moved to Yes");
             }
-            press(&mut ui, KeyCode::Esc);
-            assert_eq!(ui.mode, UiMode::QuitConfirm, "Escape no longer returns");
+            let back = if no_shown {
+                KeyCode::Enter
+            } else {
+                KeyCode::Esc
+            };
+            assert_eq!(press(&mut ui, back), Flow::Continue, "{height}: {back:?}");
+            assert_eq!(ui.mode, UiMode::QuitConfirm, "{back:?} no longer returns");
         }
     }
 
