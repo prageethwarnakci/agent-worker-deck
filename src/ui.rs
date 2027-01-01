@@ -1756,6 +1756,10 @@ const INPUT_BEFORE_DRAW_MAX: std::time::Duration = std::time::Duration::from_mil
 /// What the status line says while leftover keys are thrown away.
 const LEFTOVER_KEYS_MESSAGE: &str = "Screen changed: keys ignored until you pause";
 
+/// What the status line says when a digit that would spell a card number past 9
+/// is thrown away ([`ignore_card_number_digit`]).
+const CARD_NUMBER_MESSAGE: &str = "Cards past 9 cannot be opened by number";
+
 /// PRD #341 M3 (Decision 2) — how long the big `COMMAND MODE` banner stays up
 /// after entering command mode before it decays to the persistent bottom-bar
 /// chip.
@@ -2704,6 +2708,9 @@ struct UiState {
     /// command mode
     /// ([`restart_wait_after_prompt`]).
     typing_ended_under_prompt: bool,
+    /// The card number being typed after a digit jump, whose further digits are
+    /// thrown away ([`ignore_card_number_digit`]).
+    typed_card_number: Option<TypedCardNumber>,
     /// PRD #211: this process's session over the notice's state file, shared
     /// with the desktop app ([`config::antigravity_notice_path`]). It holds
     /// what could not be saved, and says the first problem once.
@@ -3397,6 +3404,7 @@ impl UiState {
             key_press: None,
             leftover_keys: LeftoverKeys::Off,
             typing_ended_under_prompt: false,
+            typed_card_number: None,
             antigravity_notice: config::AntigravityNoticeSession::new(
                 config::antigravity_notice_path(),
             ),
@@ -8566,6 +8574,7 @@ fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
     if ignore_leftover_key(ui) {
         return;
     }
+    ui.typed_card_number = None;
     if ui.mode == UiMode::PaneInput
         && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
         && let Some(pane_id) = embedded.focused_pane_id()
@@ -10451,9 +10460,84 @@ fn end_leftover_keys_after_pause(ui: &mut UiState, now: std::time::Instant) {
     }
 }
 
-/// A mouse press ends the wait for leftover keys. The press that answers a
-/// prompt comes before the prompt closes, so the wait that follows it stands.
+/// A card number being typed: a digit key has jumped to a card, and another
+/// digit would spell a card number past 9.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TypedCardNumber {
+    /// The number the digits so far spell.
+    number: usize,
+    /// How many cards carried a number at the jump.
+    numbered: usize,
+    /// When the last of those digits was typed.
+    last: std::time::Instant,
+}
+
+/// The digit `key` types, if it types one.
+fn typed_digit(key: &KeyEvent) -> Option<usize> {
+    match key.code {
+        KeyCode::Char(c) if key.modifiers.difference(KeyModifiers::SHIFT).is_empty() => {
+            c.to_digit(10).map(|digit| digit as usize)
+        }
+        _ => None,
+    }
+}
+
+/// What to wait for after `key` jumped to card `number` of `cards`. Only the
+/// digit that card shows starts a wait, so a jump bound to another key starts
+/// none.
+fn card_number_after_jump(
+    key: &KeyEvent,
+    number: usize,
+    cards: usize,
+    now: std::time::Instant,
+) -> Option<TypedCardNumber> {
+    // A card's number is a `u8` ([`render_card_grid`]).
+    let numbered = cards.min(usize::from(u8::MAX));
+    (typed_digit(key) == Some(number) && number * 10 <= numbered).then_some(TypedCardNumber {
+        number,
+        numbered,
+        last: now,
+    })
+}
+
+/// Whether `key` is a further digit of a card number, typed after a digit jump,
+/// and so thrown away: the number it spells with the digits before it is one a
+/// card shows. Any other key ends the wait and acts as usual, as does a click, a
+/// paste or [`end_card_number_after_pause`].
+fn ignore_card_number_digit(ui: &mut UiState, key: &KeyEvent) -> bool {
+    let (Some(typed), Some(digit)) = (ui.typed_card_number.take(), typed_digit(key)) else {
+        return false;
+    };
+    let number = typed.number * 10 + digit;
+    if number > typed.numbered {
+        return false;
+    }
+    let now = std::time::Instant::now();
+    ui.typed_card_number = Some(TypedCardNumber {
+        number,
+        last: now,
+        ..typed
+    });
+    ui.status_message = Some((CARD_NUMBER_MESSAGE.to_string(), now));
+    true
+}
+
+/// Stop waiting for further digits of a card number once
+/// [`LEFTOVER_KEYS_PAUSE`] has passed since the last one. The caller has found
+/// no input waiting to be read.
+fn end_card_number_after_pause(ui: &mut UiState, now: std::time::Instant) {
+    if let Some(typed) = ui.typed_card_number
+        && now.saturating_duration_since(typed.last) >= LEFTOVER_KEYS_PAUSE
+    {
+        ui.typed_card_number = None;
+    }
+}
+
+/// A mouse press ends the wait for leftover keys, and for further digits of a
+/// card number. The press that answers a prompt comes before the prompt closes,
+/// so the wait for leftover keys that follows it stands.
 fn accept_keys_on_click(ui: &mut UiState) {
+    ui.typed_card_number = None;
     restart_wait_after_prompt(ui);
     accept_keys_again(ui);
 }
@@ -20995,7 +21079,8 @@ fn handle_key_event(
 ) -> Flow {
     observe_command_mode_edge(ui, std::time::Instant::now());
     observe_key_press(ui, &key, std::time::Instant::now());
-    if ignore_leftover_key(ui) {
+    // Leftover keys first: a key either wait would throw away is thrown away.
+    if ignore_leftover_key(ui) || ignore_card_number_digit(ui, &key) {
         return Flow::Continue;
     }
     // PRD #611 M2 (Decision "the notice must not swallow the keystroke"):
@@ -21073,6 +21158,8 @@ fn handle_key_event(
         ];
         if let Some(idx) = JUMP_ACTIONS.iter().position(|a| kb.matches(*a, &key)) {
             action = Some(Action::FocusCard(idx));
+            ui.typed_card_number =
+                card_number_after_jump(&key, idx + 1, filtered.len(), std::time::Instant::now());
         }
     }
 
@@ -23209,10 +23296,13 @@ pub fn run_tui(
             // Drain all pending events before re-rendering. This avoids a full
             // render cycle between each keystroke, which eliminates perceived typing
             // latency in PaneInput mode.
-            if matches!(ui.leftover_keys, LeftoverKeys::Since(_))
+            if (matches!(ui.leftover_keys, LeftoverKeys::Since(_))
+                || ui.typed_card_number.is_some())
                 && !crate::terminal_input::poll(std::time::Duration::ZERO)?
             {
-                end_leftover_keys_after_pause(&mut ui, std::time::Instant::now());
+                let now = std::time::Instant::now();
+                end_leftover_keys_after_pause(&mut ui, now);
+                end_card_number_after_pause(&mut ui, now);
             }
 
             if !poll_terminal_input(std::time::Duration::from_millis(16))? {
@@ -50238,6 +50328,128 @@ mod tests {
             forward_paste(&mut self.ui, &*self.ctrl, "2 bugs\n");
             assert_eq!(self.sent(), [Vec::<u8>::new(), Vec::new()]);
         }
+    }
+
+    impl TwoAgentDeck {
+        /// The two agents' cards, then cards with no pane up to `cards`.
+        fn with_cards(cards: usize) -> Self {
+            let mut deck = Self::new(SplitStage::Default, false);
+            for i in 2..cards {
+                let mut session = make_session(SessionStatus::Idle);
+                session.session_id = format!("x{i:03}");
+                deck.snapshot
+                    .sessions
+                    .insert(session.session_id.clone(), session);
+            }
+            deck.state = Arc::new(tokio::sync::RwLock::new(deck.snapshot.clone()));
+            deck
+        }
+
+        /// Take card 1's pane away, so a jump to it stays in command mode.
+        fn unlink_first_card(&mut self) {
+            self.snapshot
+                .sessions
+                .get_mut("s0")
+                .expect("the first session")
+                .pane_id = None;
+        }
+
+        /// Type `keys` one after the other, without a pause.
+        fn type_keys(&mut self, keys: &str) {
+            for key in keys.chars() {
+                self.draw_and_press(KeyCode::Char(key), KeyModifiers::NONE);
+            }
+        }
+    }
+
+    /// Scenario: With twelve cards, press `1` to open the first and `2` at
+    /// once: the agent is sent nothing and the status line says why. A digit
+    /// that spells no card reaches the agent, as does anything typed after
+    /// another key, a paste, a click or a pause. With 120 cards both digits of
+    /// `120` are thrown away.
+    #[spec("dashboard/selection/027")]
+    #[test]
+    fn selection_027_second_digit_of_a_card_number_reaches_no_agent() {
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        assert_eq!(deck.ui.mode, UiMode::PaneInput);
+        deck.type_keys("2");
+        assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()]);
+        deck.type_keys("5");
+        assert_eq!(deck.sent(), [b"5".to_vec(), Vec::new()], "no card 125");
+
+        // A digit that spells no card, and what follows it.
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("132");
+        assert_eq!(deck.sent(), [b"32".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1b2");
+        assert_eq!(deck.sent(), [b"b2".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        forward_paste(&mut deck.ui, &*deck.ctrl, "a");
+        deck.type_keys("2");
+        assert_eq!(deck.sent(), [b"a2".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        // What a mouse press does before the click is handled.
+        accept_keys_on_click(&mut deck.ui);
+        deck.type_keys("2");
+        assert_eq!(deck.sent(), [b"2".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.type_keys("1");
+        end_card_number_after_pause(&mut deck.ui, std::time::Instant::now());
+        deck.type_keys("2");
+        assert_eq!(deck.sent(), [Vec::<u8>::new(), Vec::new()], "no pause yet");
+        end_card_number_after_pause(
+            &mut deck.ui,
+            std::time::Instant::now() + LEFTOVER_KEYS_PAUSE,
+        );
+        deck.type_keys("2");
+        assert_eq!(deck.sent(), [b"2".to_vec(), Vec::new()]);
+
+        let mut deck = TwoAgentDeck::with_cards(120);
+        deck.type_keys("1201");
+        assert_eq!(deck.sent(), [b"1".to_vec(), Vec::new()]);
+    }
+
+    /// Scenario: With twelve cards and no pane on the first, press `1` then `2`
+    /// in command mode: the second card stays closed and the status line says
+    /// why. With nine cards, or with the jump to card 1 bound to `F1`, the
+    /// following digit acts as usual.
+    #[spec("dashboard/selection/028")]
+    #[test]
+    fn selection_028_second_digit_of_a_card_number_opens_no_card() {
+        let mut deck = TwoAgentDeck::with_cards(12);
+        deck.unlink_first_card();
+        deck.type_keys("12");
+        assert_eq!(deck.ui.mode, UiMode::Normal);
+        assert_eq!(deck.ui.selected_index, Some(0));
+        assert_eq!(deck.status(), Some(CARD_NUMBER_MESSAGE));
+
+        let mut nine = TwoAgentDeck::with_cards(9);
+        nine.unlink_first_card();
+        nine.type_keys("12");
+        assert_eq!(nine.ui.mode, UiMode::PaneInput);
+        assert_eq!(nine.ui.selected_index, Some(1));
+
+        let mut nine = TwoAgentDeck::with_cards(9);
+        nine.type_keys("12");
+        assert_eq!(nine.sent(), [b"2".to_vec(), Vec::new()]);
+
+        let mut rebound = TwoAgentDeck::with_cards(12);
+        rebound.ui.keybindings =
+            crate::keybindings::KeybindingConfig::from_toml_str("[global]\njump_1 = \"F1\"\n")
+                .expect("the bindings parse")
+                .0;
+        rebound.draw_and_press(KeyCode::F(1), KeyModifiers::NONE);
+        rebound.type_keys("2");
+        assert_eq!(rebound.sent(), [b"2".to_vec(), Vec::new()]);
     }
 
     /// Scenario: While the person types to one agent, another client closes

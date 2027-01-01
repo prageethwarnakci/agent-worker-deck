@@ -130,7 +130,7 @@ The desktop tile and the TUI card show `✉N queued` for messages awaiting ackno
 
 *This section is about the TUI. The desktop app's rows are described on [Desktop app → Dashboard](desktop/dashboard.md#rows-and-columns).*
 
-- **Title row**: the card number, the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it; on a card too narrow for the whole title, the model is left out first), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot and the status.
+- **Title row**: the card number, the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it; on a card too narrow for the whole title, the model is left out first), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot and the status. Keys `1`-`9` jump to cards 1 to 9. A card past 9 cannot be opened by number: a digit typed right after a jump that would spell its number is ignored.
 - **Name row**: the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card) and the [inbox line](#message-delivery).
 - **`Dir:`**: the working directory's basename.
 - **`Background:`**: [work left running after a turn](#work-left-running-after-a-turn).

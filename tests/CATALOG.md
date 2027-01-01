@@ -3982,6 +3982,20 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the request the daemon receives; orchestration tabs; the live binary.
 - **Platform coverage:** mac+linux+windows.
 
+##### dashboard/selection/027 — The second digit of a card number reaches no agent.
+- **Layer:** Fast (`src/ui.rs`, through `handle_key_event`).
+- **Agent:** none.
+- **Asserts:** after a digit jump, a digit that would spell a card number past 9 is thrown away and the status line says why; a digit that spells no card, and anything typed after another key, a paste, a click or a pause, reaches the agent.
+- **Does not assert:** the live input loop's check for queued input.
+- **Platform coverage:** all.
+
+##### dashboard/selection/028 — The second digit of a card number opens no card.
+- **Layer:** Fast (`src/ui.rs`, through `handle_key_event`).
+- **Agent:** none.
+- **Asserts:** in command mode the second digit opens no card; with nine cards, or with the jump bound to `F1`, the following digit acts as usual.
+- **Does not assert:** the drawn status line.
+- **Platform coverage:** all.
+
 #### dashboard/filter
 
 ##### dashboard/filter/001 — `/` opens the filter input; typing narrows visible cards by display-name substring.
