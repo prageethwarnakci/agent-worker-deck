@@ -123,6 +123,11 @@ fn status_rows(session: &SessionState, is_placeholder: bool, now: DateTime<Utc>)
 /// prompts. A warning or a waiting question takes the directory's place. The
 /// `Last`/`Tools` counters and the pull request badge take a line left free,
 /// and otherwise end the first line.
+///
+/// The name, its label and the inbox line are fitted by Classic's
+/// [`fit_name_row`] over Classic's width, the columns between the borders, and
+/// the first line gives up its side padding where they need them. The counters
+/// come next, and the directory takes what is left.
 pub(super) fn fill(frame: &mut Frame, card: Rect, ui: &UiState, deck: &Deck<'_>, index: usize) {
     if card.width < 3 || card.height < 3 {
         return;
@@ -229,32 +234,34 @@ pub(super) fn fill(frame: &mut Frame, card: Rect, ui: &UiState, deck: &Deck<'_>,
             .and_then(|work| background_work_label(&work, deck.now))
     };
 
-    // The full inbox line, or the pending count where that leaves the rest of
-    // the line too little.
-    let inbox = session
-        .card_inbox()
-        .filter(|_| !is_placeholder)
-        .and_then(|inbox| {
-            let readable = width.saturating_sub(CARD_WARNING_READABLE + gap);
-            inbox
-                .full_text()
-                .filter(|line| drawn_width(line) <= readable)
-                .or_else(|| inbox.short_text())
-                .or_else(|| inbox.full_text())
+    let inbox = session.card_inbox().filter(|_| !is_placeholder);
+    // The columns a Classic card of this width fits its name row into.
+    let columns = usize::from(inner.width);
+    let fit = |warning: Option<&Status>| {
+        let warning = warning.map(|status| {
+            let whole = drawn_width(&status.text);
+            FoldedWarning {
+                whole,
+                readable: whole.min(CARD_WARNING_READABLE),
+            }
         });
-    let inbox_width = inbox.as_deref().map_or(0, |line| drawn_width(line) + gap);
-    let room = width.saturating_sub(inbox_width);
-    let named = |columns: usize| card_name_text(&name, kind_label, columns, CARD_NAME_FLOOR);
-    let width_of = |(name, label): &(String, String)| drawn_width(name) + drawn_width(label) + gap;
+        fit_name_row(&name, kind_label, inbox.as_ref(), warning, columns)
+    };
+    let beside = |text: &str| gap + drawn_width(text);
 
     // A notice too long for the first line moves, whole, to the lines below,
     // where the card has them.
     let moved = warning
         .as_ref()
         .is_some_and(|status| {
+            let (name, label, line) = fit(None);
             rows > 1
                 && status.wrap != Wrap::None
-                && width_of(&named(width)) + drawn_width(&status.text) > room
+                && drawn_width(&name)
+                    + drawn_width(&label)
+                    + line.as_deref().map_or(0, beside)
+                    + beside(&status.text)
+                    > columns
         })
         .then(|| warning.take())
         .flatten();
@@ -323,60 +330,57 @@ pub(super) fn fill(frame: &mut Frame, card: Rect, ui: &UiState, deck: &Deck<'_>,
 
     let free_row = 1 + body.len() < rows;
 
-    // The first line: the name, then the warning or the directory. With each
-    // goes how much of it nothing else cuts into: all of a warning, and the
-    // start of a directory's name.
-    let (main, kept) = match warning {
-        Some(warning) => {
-            let kept = drawn_width(&warning.text);
-            (Some((warning.text, warning.style)), kept)
-        }
-        None if first_is_moved => (None, 0),
-        None => {
-            let label = if inner.height + 1 >= LABELLED_DIR_LINES {
-                CARD_DIR_LABEL
-            } else {
-                ""
-            };
-            let kept = drawn_width(label) + drawn_width(&cwd).min(CARD_WARNING_READABLE);
-            (Some((format!("{label}{cwd}"), text_primary())), kept)
-        }
+    // The first line: the name, then the warning or the directory.
+    let (name, label, inbox_line) = fit(warning.as_ref());
+    let used = drawn_width(&name) + drawn_width(&label);
+    let needed = used
+        + inbox_line.as_deref().map_or(0, beside)
+        + warning.as_ref().map_or(0, |status| beside(&status.text));
+    let first_area = Rect {
+        height: 1,
+        ..if needed > width { inner } else { content }
     };
-    // The name gives way to what follows it, down to its floor, and below that
-    // only where the start of what follows would not show.
-    let floor = drawn_width(&card_name_text(&name, None, CARD_NAME_FLOOR, CARD_NAME_FLOOR).0);
-    let name_room = |beside: usize| {
-        let least = floor.min(room.saturating_sub(gap + beside.min(CARD_WARNING_READABLE)));
-        room.saturating_sub(gap + beside).max(least)
+    let line_width = usize::from(first_area.width);
+    let dir_label = if inner.height + 1 >= LABELLED_DIR_LINES {
+        CARD_DIR_LABEL
+    } else {
+        ""
     };
-    let mut shown_name = named(name_room(kept));
-    let mut counters = None;
-    let mut badge = Vec::new();
+
+    let mut right: Vec<Span<'static>> = Vec::new();
+    if let Some(line) = &inbox_line {
+        right.push(Span::styled(
+            line.clone(),
+            text_primary().add_modifier(Modifier::BOLD),
+        ));
+    }
     if !free_row {
-        let tool_calls = session.tool_count as usize;
-        let elapsed = format_elapsed(session.last_activity, deck.now);
-        let beside = |name_width: usize| {
-            let budget = room.saturating_sub(name_width + kept + gap);
-            // The label's own padding is not drawn here.
-            let budget = u16::try_from(budget + 2).unwrap_or(u16::MAX);
-            card_stats_border_label(budget, &elapsed, tool_calls)
-                .map(|label| label.trim().to_string())
-        };
-        // The counters shorten before the name is cut to its floor for them.
-        counters = beside(width_of(&shown_name));
-        if counters.is_none()
-            && let Some(label) = beside(floor + gap)
-        {
-            shown_name = named(name_room(kept + gap + drawn_width(&label)));
-            counters = Some(label);
+        // What the name, the inbox line and a warning leave.
+        let mut left = line_width.saturating_sub(
+            used + inbox_line.as_deref().map_or(0, beside)
+                + warning.as_ref().map_or(0, |status| beside(&status.text)),
+        );
+        // The label's own padding is not drawn here.
+        let budget = u16::try_from(left.saturating_sub(gap) + 2).unwrap_or(u16::MAX);
+        if let Some(counters) = card_stats_border_label(
+            budget,
+            &format_elapsed(session.last_activity, deck.now),
+            session.tool_count as usize,
+        ) {
+            let counters = counters.trim().to_string();
+            left = left.saturating_sub(beside(&counters));
+            if !right.is_empty() {
+                right.push(Span::raw(CARD_NAME_ROW_GAP));
+            }
+            right.push(Span::styled(counters, text_primary()));
         }
         if let Some(pr) = session.pull_request.as_ref() {
-            let used = width_of(&shown_name)
-                + kept
-                + counters
-                    .as_ref()
-                    .map_or(0, |label| drawn_width(label) + gap);
-            let left = room.saturating_sub(used);
+            // The badge leaves the start of the directory's name.
+            if warning.is_none() && !first_is_moved {
+                left = left.saturating_sub(
+                    gap + drawn_width(dir_label) + drawn_width(&cwd).min(CARD_WARNING_READABLE),
+                );
+            }
             if let Some(mut form) = pull_request_badge_forms(pr).into_iter().find(|form| {
                 form.iter()
                     .map(|span| drawn_width(&span.content))
@@ -385,28 +389,19 @@ pub(super) fn fill(frame: &mut Frame, card: Rect, ui: &UiState, deck: &Deck<'_>,
             }) {
                 // Its trailing blank is not drawn at the end of the line.
                 form.pop();
-                badge = form;
+                right.extend(form);
             }
         }
     }
 
-    let mut right: Vec<Span<'static>> = Vec::new();
-    if let Some(line) = inbox {
-        right.push(Span::styled(
-            line,
-            text_primary().add_modifier(Modifier::BOLD),
-        ));
-    }
-    if let Some(label) = counters {
-        if !right.is_empty() {
-            right.push(Span::raw(CARD_NAME_ROW_GAP));
-        }
-        right.push(Span::styled(label, text_primary()));
-    }
-    right.extend(badge);
     let right_width: usize = right.iter().map(|span| drawn_width(&span.content)).sum();
-    let left_room = width.saturating_sub(right_width + if right_width > 0 { gap } else { 0 });
-    let (name, label) = shown_name;
+    let left_room = line_width.saturating_sub(right_width + if right_width > 0 { gap } else { 0 });
+    let main = match warning {
+        Some(warning) => Some((warning.text, warning.style)),
+        None if first_is_moved => None,
+        None => directory_text(dir_label, &cwd, left_room.saturating_sub(used + gap))
+            .map(|text| (text, text_primary())),
+    };
     let first: Vec<(String, Style)> = [(name, name_style), (label, name_style)]
         .into_iter()
         .chain(
@@ -414,14 +409,19 @@ pub(super) fn fill(frame: &mut Frame, card: Rect, ui: &UiState, deck: &Deck<'_>,
                 .flat_map(|main| [(CARD_NAME_ROW_GAP.to_string(), Style::default()), main]),
         )
         .collect();
-    let mut lines = vec![spread_spans(
+    let first = spread_spans(
         truncate_styled_segments(first, left_room),
         right,
-        width,
-    )];
-    lines.extend(body);
-    lines.truncate(rows);
-    frame.render_widget(Paragraph::new(lines), content);
+        line_width,
+    );
+    frame.render_widget(Paragraph::new(first), first_area);
+    body.truncate(rows - 1);
+    let below = Rect {
+        y: content.y + 1,
+        height: content.height - 1,
+        ..content
+    };
+    frame.render_widget(Paragraph::new(body), below);
 
     if free_row {
         // The labels carry their own padding, so they span `inner`.
@@ -447,6 +447,13 @@ pub(super) fn fill(frame: &mut Frame, card: Rect, ui: &UiState, deck: &Deck<'_>,
     }
 }
 
+/// The directory as `columns` hold it, cut with `…`, and nothing where they
+/// hold less than its label and two columns of its name.
+fn directory_text(label: &str, cwd: &str, columns: usize) -> Option<String> {
+    (columns >= drawn_width(label) + drawn_width(cwd).min(2))
+        .then(|| truncate_with_ellipsis(&format!("{label}{cwd}"), columns))
+}
+
 /// `left`, then `right` ending at column `width`.
 fn spread_spans(
     mut left: Vec<Span<'static>>,
@@ -460,4 +467,20 @@ fn spread_spans(
     left.push(Span::raw(" ".repeat(pad)));
     left.extend(right);
     Line::from(left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_directory_is_cut_and_then_dropped() {
+        assert_eq!(directory_text("", "deck", 4).as_deref(), Some("deck"));
+        assert_eq!(
+            directory_text("", "worker-deck", 4).as_deref(),
+            Some("wor…")
+        );
+        assert_eq!(directory_text("", "worker-deck", 1), None);
+        assert_eq!(directory_text(CARD_DIR_LABEL, "deck", 7), None);
+    }
 }
