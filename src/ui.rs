@@ -34546,7 +34546,7 @@ fn render_card_with_seat(
     };
     let mut name_spans: Vec<Span<'_>> = vec![
         Span::styled(name, name_style),
-        Span::styled(label, text_primary()),
+        Span::styled(label, name_style),
     ];
     let mut trailing_line: Option<Span<'_>> = None;
     if let Some(line) = inbox_line {
