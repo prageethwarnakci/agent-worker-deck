@@ -86,7 +86,7 @@ The first time, and again after its roles' commands, descriptions or prompts cha
 
 A team you open with `Ctrl+n` in a git repository works in a git worktree of its own, beside the repository, so it does not share files with you or with other teams. The form's **Folder** line shows it: `../<repository>-<name>`, from the **Name** field, or the team's name when **Name** is empty (a Name that already starts with `<repository>-` is not doubled).
 
-- **A new name** gets a new worktree on a branch `agent/team-<name>`, cut from the latest default branch of `origin`. If `origin` cannot be reached, or there is none, it is cut from your local default branch and the status line says so.
+- **A new name** gets a new worktree on a branch `agent/team-<name>`, cut from the latest default branch of `origin`. If `origin` cannot be reached, or there is none, it is cut from your local default branch, or from the last fetched default branch of `origin` if you have no local one, and the status line says so.
 - **A worktree already there** is used again, as it is. The orchestrator updates it when that is safe.
 - **Closing the team** keeps the worktree. `dot-agent-deck worktree reclaim` removes it once its branch's pull request is merged.
 

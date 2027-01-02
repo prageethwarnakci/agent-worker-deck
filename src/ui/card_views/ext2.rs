@@ -76,6 +76,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
         }
     }
     ui.scroll_offset = clamp_scroll_offset(ui.scroll_offset, rows.len(), visible);
+    ui.card_views.drawn(rows.len().saturating_sub(visible));
     let end = (ui.scroll_offset + visible).min(rows.len());
     let above = ui.scroll_offset * cols;
     let below = cards.len().saturating_sub(end * cols);

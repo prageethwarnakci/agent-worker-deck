@@ -30,6 +30,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
     let held = ui.card_views.holds(ui.selected_index, ui.mode);
     // The card rows drawn, as (row index, height).
     let shown: Vec<(usize, u16)> = if rows_fit(rows, body.height) {
+        ui.card_views.drawn(0);
         if !held {
             ui.scroll_offset = 0;
         }
@@ -56,6 +57,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
             ui.scroll_offset = 0;
         }
         ui.scroll_offset = clamp_scroll_offset(ui.scroll_offset, rows, room);
+        ui.card_views.drawn(rows.saturating_sub(room));
         let mut kept: Vec<usize> = (ui.scroll_offset..rows).take(room).collect();
         if !held
             && let Some(selected) = selected_row

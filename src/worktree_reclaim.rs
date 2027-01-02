@@ -658,6 +658,7 @@ pub fn examine_worktrees(repo_dir: &Path) -> Result<Vec<WorktreeReport>, String>
             &paths_inside(&wt.path, &all_paths),
         );
         let verdict = keep_if_it_holds_other_trees(verdict, &wt.path);
+        let verdict = keep_if_its_team_file_was_edited(verdict, &wt.path);
         reports.push(WorktreeReport {
             path: wt.path,
             branch: wt.branch,
@@ -723,6 +724,21 @@ fn keep_if_it_holds_other_trees(verdict: Verdict, worktree: &Path) -> Verdict {
         Err(e) => Verdict::Keep(format!(
             "could not check for other worktrees inside it ({e}); kept in case it holds one"
         )),
+    }
+}
+
+/// Issue 117: a team file copied into the worktree is kept out of `git
+/// status` by an ignore rule, so an edit to it does not make the tree dirty. A
+/// `Keep` stays the `Keep` it was.
+fn keep_if_its_team_file_was_edited(verdict: Verdict, worktree: &Path) -> Verdict {
+    if matches!(verdict, Verdict::Keep(_)) {
+        return verdict;
+    }
+    match crate::team_worktree::edited_copy(worktree) {
+        Some(file) => Verdict::Keep(format!(
+            "the team file copied into it ({file:?}) was edited there, and git does not track it"
+        )),
+        None => verdict,
     }
 }
 

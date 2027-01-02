@@ -15,7 +15,7 @@
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use super::*;
-use crate::team_worktree::{Job, Prepared, Target, TeamName};
+use crate::team_worktree::{Failure, Job, Prepared, Target, TeamName};
 
 /// `team` as it would be had it opened in the folder the user picked, when it
 /// works in a worktree made or reused for it.
@@ -29,6 +29,18 @@ pub(super) fn picked_identity(team: &SavedTeamIdentity) -> Option<SavedTeamIdent
         project: comparable_project(picked.dir.to_str()?).into_owned(),
         config_name: picked.config,
         title: picked.title,
+    })
+}
+
+/// Whether `folder` is where a team works that was picked in `dir`, in a
+/// worktree made or reused for it, from the configuration `config_name`.
+pub(super) fn works_for_a_pick(folder: &str, dir: &str, config_name: &str) -> bool {
+    crate::team_worktree::picked_for_folder(Path::new(folder)).is_some_and(|picked| {
+        picked.config == config_name
+            && picked
+                .dir
+                .to_str()
+                .is_some_and(|picked| comparable_project(picked) == comparable_project(dir))
     })
 }
 
@@ -78,11 +90,12 @@ pub(super) struct TeamStart {
 
 struct Pending {
     job: Job,
+    target: Target,
     req: Box<NewPaneRequest>,
     status: String,
     cancelled: bool,
     /// The job's answer, held while another dialog is over the form.
-    answer: Option<Result<Prepared, String>>,
+    answer: Option<Result<Prepared, Failure>>,
 }
 
 /// The worktree `req`'s team needs, when it needs one.
@@ -102,9 +115,7 @@ pub(super) fn begin(
     let refusal = if ui.team_start.pending.is_some() {
         Some("a cancelled worktree is still being finished; try again in a moment".to_string())
     } else if target.is_taken(&live_orchestration_cwds_and_titles().0) {
-        Some(format!(
-            "a team is already running in {shown}; choose another name"
-        ))
+        Some(already_running(&target))
     } else {
         None
     };
@@ -116,12 +127,20 @@ pub(super) fn begin(
     ui.pending_last_command = None;
     restore_form_after_refusal(ui, form, status.clone());
     ui.team_start.pending = Some(Pending {
-        job: Job::spawn(target, agent_dirs),
+        job: Job::spawn(target.clone(), agent_dirs),
+        target,
         req,
         status,
         cancelled: false,
         answer: None,
     });
+}
+
+fn already_running(target: &Target) -> String {
+    format!(
+        "a team is already running in {}; choose another name",
+        escape(&target.worktree_dir().to_string_lossy())
+    )
 }
 
 /// Whether `ev` is to be dropped because the form's worktree is being
@@ -181,17 +200,30 @@ pub(super) fn tick(
         return;
     }
     let Some(Pending {
-        mut req, cancelled, ..
+        target,
+        mut req,
+        cancelled,
+        ..
     }) = ui.team_start.pending.take()
     else {
         return;
     };
     match answer {
         Ok(prepared) if cancelled => abandon(ui, &prepared),
-        Err(_) if cancelled => {}
-        Err(why) => {
+        Err(failed) if cancelled => {
+            if let Some(kept) = &failed.kept {
+                say(ui, kept);
+            }
+        }
+        Err(failed) => {
             let form = ui.new_pane_form.take();
-            restore_form_after_refusal(ui, form, team_not_started(&why));
+            restore_form_after_refusal(ui, form, team_not_started(&failed.to_string()));
+        }
+        // Another client may have started a team there during the wait.
+        Ok(prepared) if target.is_taken(&live_orchestration_cwds_and_titles().0) => {
+            let form = ui.new_pane_form.take();
+            restore_form_after_refusal(ui, form, team_not_started(&already_running(&target)));
+            abandon(ui, &prepared);
         }
         Ok(prepared) => {
             req.dir = prepared.team_dir.clone();
@@ -288,13 +320,28 @@ fn escape(text: &str) -> String {
     crate::untrusted_text::escape_control_and_bidi(text)
 }
 
-/// The start screen's line naming the worktree a selected team will work in.
-pub(super) fn folder_line(form: &NewPaneFormState) -> Option<String> {
+/// The start screen's line naming the worktree a selected team will work in,
+/// the start of the folder giving way where `width` columns do not hold it.
+pub(super) fn folder_line(form: &NewPaneFormState, width: usize) -> Option<String> {
     let repo = form.team_repo.as_ref()?;
     let team = form.selected_orchestration()?;
     let dir = repo.team_dir(&form.name, &team.name);
-    Some(format!(
-        "  Folder: {} (worktree)",
-        escape(&dir.to_string_lossy())
-    ))
+    const LABEL: &str = "  Folder: ";
+    const KIND: &str = " (worktree)";
+    let dir = escape(&dir.to_string_lossy());
+    let room = width.saturating_sub(LABEL.len() + KIND.len());
+    Some(format!("{LABEL}{}{KIND}", keep_end(&dir, room)))
+}
+
+/// `text`, or `…` and as much of its end as `columns` hold.
+fn keep_end(text: &str, columns: usize) -> String {
+    if drawn_width(text) <= columns {
+        return text.to_string();
+    }
+    let end = text
+        .char_indices()
+        .map(|(at, _)| &text[at..])
+        .find(|end| drawn_width(end) < columns)
+        .unwrap_or_default();
+    format!("\u{2026}{end}")
 }

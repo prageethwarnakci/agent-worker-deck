@@ -15203,6 +15203,7 @@ fn dispatch_action(
             // the Orchestration deck didn't). Setting it here is one shared
             // change covering both decks.
             ui.selected_index = dashboard_focus_target(ui, filtered.len());
+            ui.card_views.release();
             if let Some(sid) = selected_id
                 && let Some(session) = snapshot.sessions.get(sid)
             {
@@ -15320,6 +15321,7 @@ fn dispatch_action(
             }
         }
         Action::OpenPullRequest => {
+            ui.card_views.release();
             let url = selected_id
                 .and_then(|sid| snapshot.sessions.get(sid))
                 .and_then(|session| session.pull_request.as_ref())
@@ -16252,6 +16254,7 @@ fn dispatch_action(
         }
         Action::HideInterruptedWork => interrupted_work_view::hide_footer(ui),
         Action::SendSavedTask => {
+            ui.card_views.release();
             let session = selected_id.and_then(|sid| snapshot.sessions.get(sid));
             if let Some(session) = session
                 && refuse_off_screen_agent(ui, session.pane_id.as_deref().unwrap_or_default())
@@ -17959,6 +17962,21 @@ fn saved_team_verdict_claiming<'a>(
             ItemKind::Unit => (!item.cut, true),
             ItemKind::Agent => (false, false),
         };
+        // Issue 117: a team in the worktree made for one picked in `dir` may
+        // be this team, whichever name the item carries.
+        if item.kind == ItemKind::Orchestration
+            && item.agents.iter().any(|agent| {
+                agent.restore
+                    != (RestoreVerdict::NotRestorable {
+                        reason: RestoreReason::RoleSeatUnknown,
+                    })
+                    && agent.folder.as_deref().is_some_and(|folder| {
+                        team_start::works_for_a_pick(folder, dir, config_name)
+                    })
+            })
+        {
+            unsure = true;
+        }
         if !may_be_named {
             continue;
         }
@@ -26161,6 +26179,7 @@ fn render_card_grid(
     // at the bottom (no scrolled-off top / blank tail). Only reduces an
     // over-large offset; legitimate scrolling is unchanged.
     ui.scroll_offset = clamp_scroll_offset(ui.scroll_offset, total_rows, visible_rows);
+    ui.card_views.drawn(total_rows.saturating_sub(visible_rows));
 
     let end = (ui.scroll_offset + visible_rows).min(total_rows);
     let rows = &all_rows[ui.scroll_offset..end];
@@ -33178,7 +33197,9 @@ fn render_new_pane_form(
     let desired_w = chip_row_w
         .max(warning_w)
         .max(preset_w)
-        .max(team_start::folder_line(form).map_or(0, |line| line.chars().count() as u16))
+        .max(
+            team_start::folder_line(form, usize::MAX).map_or(0, |line| line.chars().count() as u16),
+        )
         .saturating_add(4)
         .max(56);
     // PRD #168: `modal_rect` sizes each axis independently, so the width is
@@ -33231,7 +33252,7 @@ fn render_new_pane_form(
     // the locked schedule form drops the whole mode block.
     let mode_extra: u16 = if form.hidden.mode { 0 } else { mode_lines + 1 };
     // The directory row and the blank one below it.
-    let team_folder = team_start::folder_line(form);
+    let team_folder = team_start::folder_line(form, usize::from(popup_width.saturating_sub(2)));
     let dir_rows: u16 = if show_dir { 2 } else { 0 } + u16::from(team_folder.is_some());
     let desired_h = 7
         + dir_rows

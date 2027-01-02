@@ -57,6 +57,8 @@ pub(super) struct CardViews {
     /// Set while the wheel has moved the window: the deck, selected card and
     /// mode it was moved under.
     held: Option<Pin>,
+    /// The furthest the window of the last frame could be moved, in rows.
+    max_offset: Option<usize>,
     /// The first press of the latest click on a card.
     pressed: Option<Pressed>,
 }
@@ -82,6 +84,18 @@ impl CardViews {
         self.hidden.clear();
         self.toggle = None;
         self.column = None;
+        self.max_offset = None;
+    }
+
+    /// What the frame being drawn allows the wheel: `max_offset` rows.
+    pub(super) fn drawn(&mut self, max_offset: usize) {
+        self.max_offset = Some(max_offset);
+    }
+
+    /// Give the window back to the selection, for a key that acts on the
+    /// selected card.
+    pub(super) fn release(&mut self) {
+        self.held = None;
     }
 
     pub(super) fn cycle(&mut self, deck: Option<DeckKey>) {
@@ -110,12 +124,15 @@ impl CardViews {
     /// Move the card window one row. The selection stays where it is, because
     /// selecting a card also focuses its pane. The next frame clamps `offset`.
     fn scroll(&mut self, offset: &mut usize, selected: Option<usize>, mode: UiMode, up: bool) {
+        // A notch that cannot move the window holds nothing.
+        let max = self.max_offset.unwrap_or(usize::MAX);
+        let at = (*offset).min(max);
         let next = if up {
-            offset.saturating_sub(1)
+            at.saturating_sub(1)
         } else {
-            offset.saturating_add(1)
+            at.saturating_add(1).min(max)
         };
-        if next != *offset {
+        if next != at {
             *offset = next;
             self.held = Some((self.current, selected, mode));
             // The next press is on whatever scrolled under the pointer.
