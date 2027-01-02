@@ -1134,6 +1134,11 @@ mod tests {
             "ls-files",
             "a git subcommand run in a dispatched worktree (or a test's tempdir repository), not a path in the checkout",
         ),
+        (
+            "src/team_worktree.rs",
+            "ls-files",
+            "a git subcommand run in a team's worktree (or a test's tempdir repository), not a path in the checkout",
+        ),
     ];
 
     /// What a scanned file's literal reads the checkout on behalf of.

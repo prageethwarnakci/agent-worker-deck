@@ -104,6 +104,30 @@ fn dispatch_worktree_of(deck: &TuiDeck, unit: &str) -> PathBuf {
         ))
 }
 
+fn unit_git(dir: &Path, args: &[&str]) -> String {
+    let sandbox = dir.parent().expect("the dir has a parent");
+    let out = common::fixture_git(dir, sandbox)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(out.status.success(), "git {args:?} failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Give `repo` an `origin` under `scratch` holding its first commit, then leave
+/// it on another branch with a commit of its own. Answers that commit.
+fn leave_checkout_off_origins_default(repo: &Path, scratch: &Path) -> String {
+    let origin = scratch.join("origin.git");
+    std::fs::create_dir_all(&origin).expect("create the origin dir");
+    unit_git(&origin, &["init", "-q", "--bare"]);
+    let url = origin.to_string_lossy().into_owned();
+    unit_git(repo, &["remote", "add", "origin", &url]);
+    unit_git(repo, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    unit_git(repo, &["checkout", "-q", "-b", "side"]);
+    unit_git(repo, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    unit_git(repo, &["rev-parse", "HEAD"])
+}
+
 fn records_summary(deck: &TuiDeck) -> Vec<(String, Option<String>, Option<String>, String)> {
     common::agent_records_on(deck.attach_socket_path())
         .into_iter()
@@ -191,7 +215,8 @@ fn run_dispatch_with(deck: &TuiDeck, caller_pane_id: &str, unit: &str, extra: &[
 /// reveals no agent and announces itself as Claude Code through its own hook,
 /// beside a deck whose `default_command` is a different stand-in. Dispatch a
 /// `--single` unit from that pane: the unit must run the launcher, in its own
-/// worktree, registered as Claude Code, and the default command must not run.
+/// worktree cut from the caller's `HEAD` on `agent/dispatch-<unit>`,
+/// registered as Claude Code, and the default command must not run.
 #[spec("dispatch/single/001")]
 #[test]
 fn dispatch_single_001_unit_runs_the_dispatchers_command_as_its_agent() {
@@ -207,6 +232,9 @@ fn dispatch_single_001_unit_runs_the_dispatchers_command_as_its_agent() {
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     common::commit_fixture_repo(deck.workdir());
+    // Issue 114: a team's worktree is cut from origin's default branch, and a
+    // dispatch's still from the caller's `HEAD`, so make the two differ.
+    let checkout_head = leave_checkout_off_origins_default(deck.workdir(), scratch.path());
     // After the commit, so the unit's worktree does not get it.
     std::fs::write(deck.workdir().join(ANNOUNCE_MARKER), "").expect("write announce marker");
 
@@ -267,6 +295,15 @@ fn dispatch_single_001_unit_runs_the_dispatchers_command_as_its_agent() {
         "the --single unit must run the command its dispatcher was started with, in its own \
          worktree ({worktree_name}). Before issue #1602 it ran the deck's default_command \
          instead.\nLaunch log:\n{launch_log}"
+    );
+    assert_eq!(
+        unit_git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        format!("agent/dispatch-{UNIT}")
+    );
+    assert_eq!(
+        unit_git(&worktree, &["rev-parse", "HEAD"]),
+        checkout_head,
+        "a dispatched unit is cut from the caller's HEAD, not origin's default branch"
     );
     assert!(
         !launch_log.lines().any(|l| l.starts_with("default|")),

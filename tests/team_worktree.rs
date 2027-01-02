@@ -1,0 +1,570 @@
+//! The worktree a team opened from the TUI's start screen works in (issue 114).
+//!
+//! Fast tier: these drive `dot_agent_deck::team_worktree` against real git
+//! repositories that live in a tempdir of their own, with no PTY, daemon or
+//! agent. What the start screen does with it is `e2e_team_worktree.rs`.
+
+#![cfg(unix)]
+
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use dot_agent_deck::project_config::{OrchestrationConfig, load_project_config};
+use dot_agent_deck::team_worktree::{Prepared, Target, detect, prepare, prepare_with};
+use spec::spec;
+
+// Issue #322: every fixture is a real repository and its worktrees, which must
+// not land on the RAM-backed `/tmp` (as in `worktree_reclaim.rs`).
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
+const CONFIG: &str = ".dot-agent-deck.toml";
+const TEAM: &str = "[[orchestrations]]\nname = \"team\"\n\n\
+                    [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"cat\"\nstart = true\n\n\
+                    [[orchestrations.roles]]\nname = \"coder\"\ncommand = \"cat\"\n";
+
+/// A sandbox holding a repository `proj` with one commit on its default branch.
+struct Fixture {
+    _scratch: tempfile::TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+}
+
+impl Fixture {
+    fn new(default_branch: &str) -> Self {
+        let scratch = test_temp::tempdir().expect("scratch tempdir");
+        let root = std::fs::canonicalize(scratch.path()).expect("canonicalize scratch");
+        let repo = root.join("proj");
+        std::fs::create_dir_all(&repo).expect("create repo dir");
+        let fixture = Self {
+            _scratch: scratch,
+            root,
+            repo,
+        };
+        let initial = format!("init.defaultBranch={default_branch}");
+        fixture.git(&fixture.repo, &["-c", &initial, "init", "-q"]);
+        fixture.write(CONFIG, TEAM);
+        fixture.commit(&fixture.repo, "init");
+        fixture
+    }
+
+    fn command(&self, dir: &Path) -> Command {
+        // Same standing as `common::fixture_git`: the single bare constructor
+        // this file's every other `git` goes through.
+        let mut cmd = Command::new("git"); // linkage-check:allow-bare-git
+        cmd.current_dir(dir);
+        for var in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        ] {
+            cmd.env_remove(var);
+        }
+        let absent = self.root.join("no-such-gitconfig");
+        cmd.env("GIT_CONFIG_GLOBAL", &absent)
+            .env("GIT_CONFIG_SYSTEM", &absent)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", &self.root)
+            .env("XDG_CONFIG_HOME", &self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@t.t")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@t.t")
+            .env("GIT_CEILING_DIRECTORIES", &self.root);
+        cmd
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let out = self.command(dir).args(args).output().expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn write(&self, relative: &str, contents: &str) {
+        let path = self.repo.join(relative);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("create dir");
+        std::fs::write(path, contents).expect("write file");
+    }
+
+    /// Commit everything in `dir` and answer the new commit.
+    fn commit(&self, dir: &Path, message: &str) -> String {
+        self.git(dir, &["add", "-A"]);
+        self.git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
+        self.git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// Stop tracking the team file, leaving it in the picked folder.
+    fn untrack_config(&self) {
+        self.git(&self.repo, &["rm", "-q", "--cached", CONFIG]);
+        self.git(&self.repo, &["commit", "-qm", "untrack"]);
+    }
+
+    /// Give `proj` a bare `origin` whose default branch is `default_branch`.
+    fn add_origin(&self, default_branch: &str) -> PathBuf {
+        let origin = self.root.join("origin.git");
+        std::fs::create_dir_all(&origin).expect("create origin dir");
+        let initial = format!("init.defaultBranch={default_branch}");
+        self.git(&origin, &["-c", &initial, "init", "-q", "--bare"]);
+        let url = origin.to_string_lossy().into_owned();
+        self.git(&self.repo, &["remote", "add", "origin", &url]);
+        self.git(&self.repo, &["push", "-q", "origin", default_branch]);
+        origin
+    }
+
+    fn team_in(&self, dir: &Path) -> OrchestrationConfig {
+        load_project_config(dir)
+            .expect("load the project config")
+            .expect("a project config")
+            .orchestrations
+            .remove(0)
+    }
+
+    /// The team in `proj`, after its second role is set to run `command`.
+    fn edit_team(&self, command: &str) -> OrchestrationConfig {
+        self.write(CONFIG, &team_running(command));
+        self.team_in(&self.repo)
+    }
+
+    fn target(&self, name: &str) -> Target {
+        let team = self.team_in(&self.repo);
+        Target::new(&self.repo, name, &team).expect("a repository with a commit")
+    }
+
+    /// The folder a team named `name` works in, beside `proj`.
+    fn beside(&self, name: &str) -> PathBuf {
+        self.root.join(format!("proj-{name}"))
+    }
+}
+
+fn team_running(command: &str) -> String {
+    TEAM.replace(
+        "name = \"coder\"\ncommand = \"cat\"",
+        &format!("name = \"coder\"\ncommand = \"{command}\""),
+    )
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+fn note_of(prepared: &Prepared) -> &str {
+    prepared.note.as_deref().unwrap_or_default()
+}
+
+fn saved_file(worktree: &Path, number: u32) -> PathBuf {
+    dot_agent_deck::worktree_owner::git_dir_of(worktree)
+        .expect("the worktree has a git folder")
+        .join(format!("saved-team-file-{number}.toml"))
+}
+
+/// Scenario: `origin`'s default branch is `trunk` and has a commit the local repository has not fetched, and the local checkout stands on another branch with its own commit. Preparing a team's worktree creates `../proj-one` on the new branch `agent/team-one` at origin's newest commit, marks it as the deck's and leaves the checkout where it was.
+#[spec("worktree/team/001")]
+#[test]
+fn team_001_a_new_worktree_is_cut_from_the_latest_default_branch_of_origin() {
+    let fx = Fixture::new("trunk");
+    let origin = fx.add_origin("trunk");
+    let other = fx.root.join("other");
+    let url = origin.to_string_lossy().into_owned();
+    fx.git(&fx.root, &["clone", "-q", &url, "other"]);
+    let newest = fx.commit(&other, "newer on origin");
+    fx.git(&other, &["push", "-q", "origin", "trunk"]);
+    fx.git(&fx.repo, &["checkout", "-q", "-b", "side"]);
+    let side = fx.commit(&fx.repo, "only here");
+
+    let target = fx.target("one");
+    assert_eq!(target.worktree_dir(), fx.beside("one"));
+    let prepared = prepare(&target).expect("create the worktree");
+
+    let worktree = fx.beside("one");
+    assert_eq!(prepared.team_dir, worktree);
+    assert_eq!(fx.git(&worktree, &["rev-parse", "HEAD"]), newest);
+    assert_eq!(
+        fx.git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "agent/team-one"
+    );
+    assert!(dot_agent_deck::worktree_owner::is_marked(&worktree));
+    assert_eq!(
+        note_of(&prepared),
+        "Worktree on the new branch agent/team-one."
+    );
+    assert_eq!(fx.git(&fx.repo, &["rev-parse", "HEAD"]), side);
+}
+
+/// Scenario: With no `origin`, and then with an `origin` that cannot be reached, a team's worktree is cut from the local default branch and the note says which. A branch left behind under the wanted name is not moved (the new one takes `-2`), and a team picked in a subfolder works in that subfolder of the worktree.
+#[spec("worktree/team/002")]
+#[test]
+fn team_002_without_origin_the_local_default_branch_is_used_and_said() {
+    let fx = Fixture::new("main");
+    fx.write(&format!("sub/{CONFIG}"), TEAM);
+    let main = fx.commit(&fx.repo, "a subfolder team");
+    fx.git(&fx.repo, &["branch", "agent/team-one"]);
+    fx.git(&fx.repo, &["checkout", "-q", "-b", "side"]);
+    let side = fx.commit(&fx.repo, "only here");
+
+    let sub = fx.repo.join("sub");
+    let team = fx.team_in(&sub);
+    let target = Target::new(&sub, "one", &team).expect("a repository");
+    let prepared = prepare(&target).expect("create the worktree");
+    assert_eq!(prepared.team_dir, fx.beside("one").join("sub"));
+    assert_eq!(fx.git(&prepared.team_dir, &["rev-parse", "HEAD"]), main);
+    assert_eq!(
+        fx.git(&prepared.team_dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "agent/team-one-2"
+    );
+    assert_eq!(fx.git(&fx.repo, &["rev-parse", "agent/team-one"]), main);
+    let note = note_of(&prepared);
+    for want in [
+        "There is no origin: cut from local main.",
+        "Branch agent/team-one was already there and is left as it is.",
+    ] {
+        assert!(note.contains(want), "missing {want:?} in {note:?}");
+    }
+    assert_ne!(main, side);
+
+    let gone = fx.root.join("no-such-origin.git");
+    let url = gone.to_string_lossy().into_owned();
+    fx.git(&fx.repo, &["remote", "add", "origin", &url]);
+    let offline = prepare(&fx.target("two")).expect("create the worktree offline");
+    assert_eq!(fx.git(&offline.team_dir, &["rev-parse", "HEAD"]), main);
+    let note = note_of(&offline);
+    assert!(
+        note.contains("origin could not be fetched: cut from local main."),
+        "{note:?}"
+    );
+}
+
+/// Scenario: Prepare a team's worktree, commit in it and leave an uncommitted file, then move `main` on. Preparing the same name again reuses the folder exactly as it is and offers nothing to remove.
+#[spec("worktree/team/003")]
+#[test]
+fn team_003_a_worktree_already_there_is_reused_as_it_is() {
+    let fx = Fixture::new("main");
+    let first = prepare(&fx.target("one")).expect("create");
+    let worktree = first.team_dir;
+    let work = fx.commit(&worktree, "the team's work");
+    std::fs::write(worktree.join("unsaved.txt"), "half done").expect("write");
+    fx.commit(&fx.repo, "main moves on");
+
+    let again = prepare(&fx.target("one")).expect("reuse");
+    assert_eq!(again.team_dir, worktree);
+    assert_eq!(again.created, None);
+    assert_eq!(fx.git(&worktree, &["rev-parse", "HEAD"]), work);
+    assert_eq!(read(&worktree.join("unsaved.txt")), "half done");
+    assert_eq!(
+        note_of(&again),
+        format!("Reused the worktree {}.", worktree.display())
+    );
+    assert_eq!(again.left_changed, None);
+}
+
+/// Scenario: Put at the worktree's path, in turn, a plain directory, a file, another clone of the repository and another repository's linked worktree. Each is refused with nothing changed. A live team inside a team's worktree marks it taken, and one in the main checkout or in a folder that only shares the prefix does not.
+#[spec("worktree/team/004")]
+#[test]
+fn team_004_something_else_at_the_path_and_a_second_team_are_refused() {
+    let fx = Fixture::new("main");
+    std::fs::create_dir_all(fx.beside("plain")).expect("create");
+    std::fs::write(fx.beside("plain").join("mine.txt"), "mine").expect("write");
+    std::fs::write(fx.beside("file"), "a file").expect("write");
+    let url = fx.repo.to_string_lossy().into_owned();
+    fx.git(&fx.root, &["clone", "-q", &url, "proj-clone"]);
+    let stranger = Fixture::new("main");
+    let foreign = fx.beside("foreign").to_string_lossy().into_owned();
+    stranger.git(&stranger.repo, &["worktree", "add", "-q", &foreign]);
+
+    for name in ["plain", "file", "clone", "foreign"] {
+        let why = prepare(&fx.target(name)).expect_err(name);
+        assert!(
+            why.contains("already exists and is not a worktree of this repository")
+                && why.contains("choose another name"),
+            "{name}: {why}"
+        );
+    }
+    assert_eq!(read(&fx.beside("plain").join("mine.txt")), "mine");
+    assert_eq!(read(&fx.beside("file")), "a file");
+    assert_eq!(fx.git(&fx.repo, &["branch", "--list", "agent/*"]), "");
+
+    prepare(&fx.target("one")).expect("create");
+    std::fs::create_dir_all(fx.beside("one").join("sub")).expect("create");
+    std::fs::create_dir_all(fx.beside("one2")).expect("create");
+    let target = fx.target("one");
+    let live = |dir: PathBuf| vec![dir.to_string_lossy().into_owned()];
+    assert!(target.is_taken(&live(fx.beside("one"))));
+    assert!(target.is_taken(&live(fx.beside("one").join("sub"))));
+    assert!(!target.is_taken(&live(fx.beside("one2"))));
+    assert!(!target.is_taken(&live(fx.repo.clone())));
+}
+
+/// Scenario: Ask for a worktree from a folder outside git, from a linked worktree and from a repository with no commit. None gets one, while a subfolder of a main checkout does.
+#[spec("worktree/team/005")]
+#[test]
+fn team_005_outside_git_in_a_linked_worktree_or_unborn_the_folder_is_used() {
+    let fx = Fixture::new("main");
+    let team = fx.team_in(&fx.repo);
+
+    let plain = fx.root.join("plain");
+    std::fs::create_dir_all(&plain).expect("create");
+    let linked = fx.root.join("linked");
+    let path = linked.to_string_lossy().into_owned();
+    fx.git(&fx.repo, &["worktree", "add", "-q", &path]);
+    let unborn = fx.root.join("unborn");
+    std::fs::create_dir_all(&unborn).expect("create");
+    fx.git(&unborn, &["init", "-q"]);
+
+    for dir in [&plain, &linked, &unborn] {
+        assert_eq!(detect(dir), None, "{}", dir.display());
+        assert!(
+            Target::new(dir, "one", &team).is_none(),
+            "{}",
+            dir.display()
+        );
+    }
+    let sub = fx.repo.join("sub");
+    std::fs::create_dir_all(&sub).expect("create");
+    assert!(detect(&sub).is_some());
+}
+
+/// Scenario: The team file is not tracked, so a new worktree has none. It is copied in, listed in the repository's `info/exclude` so that neither checkout's `git status` shows it, and the note says it was copied. A worktree file that already declares the picked team is left alone.
+#[spec("worktree/team/006")]
+#[test]
+fn team_006_a_missing_team_file_is_copied_and_excluded() {
+    let fx = Fixture::new("main");
+    fx.untrack_config();
+
+    let prepared = prepare(&fx.target("one")).expect("create");
+    let worktree = fx.beside("one");
+    assert_eq!(read(&worktree.join(CONFIG)), TEAM);
+    assert_eq!(fx.git(&worktree, &["status", "--porcelain"]), "");
+    assert_eq!(fx.git(&fx.repo, &["status", "--porcelain"]), "");
+    assert!(read(&fx.repo.join(".git/info/exclude")).contains(CONFIG));
+    assert!(
+        note_of(&prepared)
+            .contains("Copied .dot-agent-deck.toml from the folder you picked into the worktree."),
+        "{:?}",
+        prepared.note
+    );
+
+    let mine = format!("{TEAM}# the team's own note\n");
+    std::fs::write(worktree.join(CONFIG), &mine).expect("write");
+    let again = prepare(&fx.target("one")).expect("reuse");
+    assert_eq!(read(&worktree.join(CONFIG)), mine);
+    assert_eq!(again.left_changed, None);
+}
+
+/// Scenario: The picked folder's tracked team file has an uncommitted change to the team, so the new worktree's differs. The picked text is copied over it and the note says git shows it as changed. On the next reuse with a further change, the replaced file is saved in the worktree's git folder and the note names it.
+#[spec("worktree/team/007")]
+#[test]
+fn team_007_a_differing_tracked_file_is_replaced_and_the_old_one_saved() {
+    let fx = Fixture::new("main");
+    let team = fx.edit_team("first");
+    let target = Target::new(&fx.repo, "one", &team).expect("a repository");
+    let prepared = prepare(&target).expect("create");
+    let worktree = fx.beside("one");
+    assert_eq!(prepared.config.roles, team.roles);
+    assert_eq!(read(&worktree.join(CONFIG)), team_running("first"));
+    assert!(
+        fx.git(&worktree, &["status", "--porcelain"])
+            .contains(CONFIG)
+    );
+    let note = note_of(&prepared);
+    assert!(note.contains("git shows it as changed"), "{note:?}");
+    assert!(!saved_file(&worktree, 1).exists());
+
+    let team = fx.edit_team("second");
+    let target = Target::new(&fx.repo, "one", &team).expect("a repository");
+    let again = prepare(&target).expect("reuse");
+    assert_eq!(read(&worktree.join(CONFIG)), team_running("second"));
+    let saved = saved_file(&worktree, 1);
+    assert_eq!(read(&saved), team_running("first"));
+    let left = again.left_changed.as_deref().unwrap_or_default();
+    assert!(
+        left.contains(&saved.to_string_lossy().into_owned()),
+        "{left:?}"
+    );
+}
+
+/// Scenario: The picked team file is a link to another file in the repository, and the worktree gets a regular file with its text. A worktree's own team file that is a link is saved as that link's target and replaced, and a subfolder that leaves the worktree by a link is refused with nothing written outside and no worktree left.
+#[spec("worktree/team/008")]
+#[test]
+fn team_008_linked_team_files_are_copied_as_text_and_never_followed_outward() {
+    let fx = Fixture::new("main");
+    fx.untrack_config();
+    std::fs::remove_file(fx.repo.join(CONFIG)).expect("remove");
+    fx.write("deploy/team.toml", TEAM);
+    fx.commit(&fx.repo, "the real file");
+    symlink("deploy/team.toml", fx.repo.join(CONFIG)).expect("link");
+
+    prepare(&fx.target("one")).expect("create");
+    let there = fx.beside("one").join(CONFIG);
+    assert!(!there.is_symlink());
+    assert_eq!(read(&there), TEAM);
+
+    std::fs::remove_file(&there).expect("remove");
+    symlink("no-such-file", &there).expect("link");
+    prepare(&fx.target("one")).expect("reuse");
+    assert!(!there.is_symlink());
+    assert_eq!(read(&saved_file(&fx.beside("one"), 1)), "no-such-file");
+
+    // `sub` is committed as a link out of the repository, and is a real folder
+    // with a team file only in the picked checkout.
+    let outside = fx.root.join("outside");
+    std::fs::create_dir_all(&outside).expect("create");
+    symlink(&outside, fx.repo.join("sub")).expect("link");
+    fx.commit(&fx.repo, "sub leads out");
+    std::fs::remove_file(fx.repo.join("sub")).expect("unlink");
+    fx.write(&format!("sub/{CONFIG}"), TEAM);
+    let sub = fx.repo.join("sub");
+    let target = Target::new(&sub, "two", &fx.team_in(&sub)).expect("a repository");
+    let why = prepare(&target).expect_err("refused");
+    assert!(why.contains("is a link that leaves it"), "{why}");
+    assert_eq!(
+        std::fs::read_dir(&outside).expect("read").count(),
+        0,
+        "nothing may be written outside the worktree"
+    );
+    assert!(!fx.beside("two").exists());
+}
+
+/// Scenario: Take back a worktree no team was started in: an untouched one goes, with its branch. One holding a new file, and one whose branch has a commit, are both kept.
+#[spec("worktree/team/009")]
+#[test]
+fn team_009_an_unused_worktree_is_removed_only_while_it_holds_no_work() {
+    let fx = Fixture::new("main");
+    let clean = prepare(&fx.target("clean")).expect("create");
+    let dirty = prepare(&fx.target("dirty")).expect("create");
+    let moved = prepare(&fx.target("moved")).expect("create");
+    std::fs::write(dirty.team_dir.join("work.txt"), "work").expect("write");
+    fx.commit(&moved.team_dir, "work");
+
+    for prepared in [&clean, &dirty, &moved] {
+        prepared.created.as_ref().expect("created").remove();
+    }
+    assert!(!clean.team_dir.exists());
+    assert_eq!(
+        fx.git(&fx.repo, &["branch", "--list", "agent/team-clean"]),
+        ""
+    );
+    assert_eq!(read(&dirty.team_dir.join("work.txt")), "work");
+    assert!(moved.team_dir.exists());
+    assert!(
+        !fx.git(&fx.repo, &["branch", "--list", "agent/team-moved"])
+            .is_empty()
+    );
+}
+
+/// Scenario: Ask to take back a worktree no team was started in while an agent works in it or in a folder inside it, and when the agents' folders are not known: both times it is kept and the reason is answered. With agents only elsewhere it is removed.
+#[spec("worktree/team/012")]
+#[test]
+fn team_012_a_worktree_an_agent_works_in_is_kept() {
+    let fx = Fixture::new("main");
+    let prepared = prepare(&fx.target("one")).expect("create");
+    let created = prepared.created.as_ref().expect("created");
+    let dir = prepared.team_dir.clone();
+    std::fs::create_dir(dir.join("sub")).expect("create");
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+
+    for inside in [text(&dir), text(&dir.join("sub"))] {
+        let kept = created.remove_unless_used(Some(&[inside]));
+        assert!(
+            kept.as_deref()
+                .is_some_and(|why| why.contains("an agent works in it")),
+            "{kept:?}"
+        );
+        assert!(dir.exists());
+    }
+    let kept = created.remove_unless_used(None);
+    assert!(
+        kept.as_deref()
+            .is_some_and(|why| why.contains("it is not known")),
+        "{kept:?}"
+    );
+    assert!(dir.exists());
+
+    assert_eq!(created.remove_unless_used(Some(&[text(&fx.repo)])), None);
+    assert!(!dir.exists());
+}
+
+/// Scenario: In a repository set up as a partial clone whose checked-out commit is missing, with an ssh command in its git configuration that leaves a mark, ask which repository a folder's team would get a worktree of: it is answered and the command never runs. Asking git to open that commit does run it.
+#[spec("worktree/team/019")]
+#[test]
+fn team_019_asking_for_the_repository_fetches_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fixture::new("main");
+    let marker = fx.root.join("ssh-ran");
+    let script = fx.root.join("ssh.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("make executable");
+    let head = fx.git(&fx.repo, &["rev-parse", "HEAD"]);
+    let head = head.trim();
+    for (key, value) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.url", "ssh://example.invalid/proj"),
+        ("remote.origin.promisor", "true"),
+        ("core.sshCommand", script.to_str().expect("utf-8")),
+    ] {
+        fx.git(&fx.repo, &["config", key, value]);
+    }
+    let (folder, object) = head.split_at(2);
+    std::fs::remove_file(fx.repo.join(".git/objects").join(folder).join(object))
+        .expect("remove the commit");
+
+    assert!(detect(&fx.repo).is_some());
+    assert!(!marker.exists(), "nothing the configuration names ran");
+
+    // The set-up is armed: a question that opens the commit runs the script.
+    let _ = fx
+        .command(&fx.repo)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .output()
+        .expect("run git");
+    assert!(marker.exists());
+}
+
+/// Scenario: Prepare a worktree for a team that neither the repository nor the picked folder declares as picked, so it is refused after the worktree is made: while an agent works in it, or when that is not known, the worktree stays and the refusal says why. With no agent in it, it is removed.
+#[spec("worktree/team/020")]
+#[test]
+fn team_020_a_refused_team_file_keeps_a_worktree_an_agent_works_in() {
+    let fx = Fixture::new("main");
+    let refused = |name: &str, dirs: &dyn Fn(&Path) -> Option<Vec<String>>| {
+        let mut team = load_project_config(&fx.repo)
+            .expect("load")
+            .expect("config")
+            .orchestrations
+            .remove(0);
+        team.roles[1].command = "other".to_string();
+        let target = Target::new(&fx.repo, name, &team).expect("a repository");
+        let worktree = target.worktree_dir().to_path_buf();
+        let why = prepare_with(&target, || dirs(&worktree)).expect_err("refused");
+        assert!(why.contains("differs"), "{why}");
+        (why, worktree)
+    };
+
+    let (why, worktree) = refused("used", &|dir| {
+        Some(vec![dir.to_string_lossy().into_owned()])
+    });
+    assert!(why.contains("an agent works in it"), "{why}");
+    assert!(worktree.exists());
+
+    let (why, worktree) = refused("unknown", &|_| None);
+    assert!(why.contains("it is not known"), "{why}");
+    assert!(worktree.exists());
+
+    let (why, worktree) = refused("unused", &|_| Some(Vec::new()));
+    assert!(!why.contains("was left"), "{why}");
+    assert!(!worktree.exists());
+}

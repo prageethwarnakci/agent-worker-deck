@@ -1272,6 +1272,9 @@ struct NewPaneFormState {
     /// it starts, beyond the hidden fields. `None` on the `Ctrl+n` and
     /// schedule forms.
     preset: Option<FormPreset>,
+    /// Issue 114: the repository a selected team gets a worktree of; `None`
+    /// when it works in `dir` itself.
+    team_repo: Option<crate::team_worktree::Repo>,
 }
 
 /// PRD #2905: the fields a caller of the New Agent form hides. Command is
@@ -1348,6 +1351,7 @@ impl NewPaneFormState {
             name_prefill,
             hidden: HiddenFields::default(),
             preset: None,
+            team_repo: None,
         }
     }
 
@@ -1495,7 +1499,10 @@ impl NewPaneFormState {
     /// option never warns: the shared-resource risk is specific
     /// to a second orchestration's role files and workers.
     fn same_cwd_orchestration_warning(&self) -> bool {
-        self.selected_orchestration().is_some() && self.live_orchestration_in_same_cwd
+        self.selected_orchestration().is_some()
+            && self.live_orchestration_in_same_cwd
+            // Issue 114: with a worktree of its own it does not share `dir`.
+            && self.team_repo.is_none()
     }
 
     /// PRD #170 (unify): build the new-pane form MODE-LOCKED to schedule
@@ -1545,6 +1552,7 @@ impl NewPaneFormState {
                 ..Default::default()
             },
             preset: None,
+            team_repo: None,
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
@@ -2431,6 +2439,8 @@ struct UiState {
     /// doors, taken (and so cleared) at the top of every `SpawnPane`, and
     /// restored only on the title-in-use refusal.
     submitted_orchestration_form: Option<NewPaneFormState>,
+    /// Issue 114: a team waiting for its worktree.
+    team_start: team_start::TeamStart,
     pane_names: HashMap<String, String>,
     /// Maps pane_id → display name; survives session restarts (e.g. /clear).
     pane_display_names: HashMap<String, String>,
@@ -3356,6 +3366,7 @@ impl UiState {
             dir_picker_intent: DirPickerIntent::NewPane,
             new_pane_form: None,
             submitted_orchestration_form: None,
+            team_start: Default::default(),
             pane_names: HashMap::new(),
             pane_display_names: HashMap::new(),
             deck_attention: None,
@@ -13362,10 +13373,15 @@ fn transition_after_dir_pick(ui: &mut UiState) {
             };
             // Issue #2895: one `lstat` per ancestor, decided once here.
             let in_git_repo = crate::directory_listing::in_git_work_tree(&dir);
-            NewPaneFormState::new(dir, name, command, orchestrations)
+            let team_repo = (!orchestrations.is_empty())
+                .then(|| crate::team_worktree::detect(&dir))
+                .flatten();
+            let mut form = NewPaneFormState::new(dir, name, command, orchestrations)
                 .with_live_orchestration_cwds(live_orch_cwds)
                 .with_live_orchestration_names(live_orch_names)
-                .with_dispatcher_default(in_git_repo)
+                .with_dispatcher_default(in_git_repo);
+            form.team_repo = team_repo;
+            form
         }
         // PRD #170: the picked dir is pre-seeded as the schedule's working_dir;
         // the Command field pre-fills from the resolved authoring command so a
@@ -15399,6 +15415,15 @@ fn dispatch_action(
                     }
                 }
 
+                // Issue 114: its worktree, which sends this action again and is
+                // checked as the picked folder was. Only after that check:
+                // making a worktree runs what the repository's git
+                // configuration and `devbox.json` name.
+                if let Some(target) = team_start::target(&req) {
+                    team_start::begin(ui, target, req, submitted_orchestration_form);
+                    return Flow::Continue;
+                }
+
                 // Orchestration path — manage own panes, no agent pane.
                 if let Some(orch_config) = req.orchestration_config {
                     // PRD #196: an orchestration spawn never records a
@@ -16553,31 +16578,34 @@ fn keep_held_trust_restores(
     // tab that stands for its own saved team (`own`,
     // [`own_saved_team_role_panes`]), each leave out one held team of the
     // same identity, and no more.
-    let mut standing: Vec<(std::borrow::Cow<'_, str>, &str, &str)> = session
+    let mut standing: Vec<SavedTeamIdentity> = session
         .panes
         .iter()
-        .filter_map(|live| live.orchestration.as_ref().map(saved_team_identity))
+        .filter_map(|live| live.orchestration.as_ref().map(SavedTeamIdentity::of))
         .collect();
     for (pane_id, meta) in &ui.pane_metadata {
         if own.contains(pane_id)
             && let Some(orch) = meta.orchestration.as_ref()
         {
-            take_one(&mut standing, &saved_team_identity(orch));
+            take_one(&mut standing, &SavedTeamIdentity::of(orch));
         }
     }
-    let held: Vec<config::SavedPane> = ui
+    let held: Vec<&config::SavedPane> = ui
         .pending_trust_restores
         .iter()
         .map(|pending| &pending.saved_pane)
         .chain(open)
         .chain(&ui.declined_trust_restores)
         .chain(&ui.held_saved_team_restores)
-        .filter(|held| {
-            held.orchestration
-                .as_ref()
-                .is_none_or(|orch| !take_one(&mut standing, &saved_team_identity(orch)))
-        })
-        .cloned()
+        .collect();
+    // Issue 114: a live team in its worktree leaves out one held under the
+    // folder it was picked in, too.
+    let replaced = team_start::replaced_by_live(standing, &held);
+    let held: Vec<config::SavedPane> = held
+        .into_iter()
+        .zip(replaced)
+        .filter(|(_, replaced)| !replaced)
+        .map(|(pane, _)| pane.clone())
         .collect();
     session.panes.extend(held);
     // Journal/restore/258: a carried pane a recorded live pane took over left
@@ -16835,7 +16863,12 @@ fn claim_rebuilt_tab(
     match unclaimed
         .iter()
         .position(|tab| saved_orchestration_rebuilt(snap, dir, std::iter::once(*tab)))
-    {
+        // Issue 114: else a tab in the worktree of a team picked in `dir`.
+        .or_else(|| {
+            unclaimed
+                .iter()
+                .position(|tab| team_start::tab_stands_for(*tab, snap))
+        }) {
         Some(index) => {
             unclaimed.remove(index);
             true
@@ -16931,8 +16964,14 @@ fn remember_tab_team(ui: &mut UiState, tab_manager: &TabManager, tab_index: usiz
                 .map(SavedTeamIdentity::of)
         }))
         .collect();
+    // Issue 114: after its own identities, the one it would have in the folder
+    // the user picked.
+    let picked: Vec<SavedTeamIdentity> = identities
+        .iter()
+        .filter_map(team_start::picked_identity)
+        .collect();
     let teams = &mut ui.orch_tab(*id).teams;
-    for identity in identities {
+    for identity in identities.into_iter().chain(picked) {
         if !teams.contains(&identity) {
             teams.push(identity);
         }
@@ -16958,10 +16997,14 @@ fn remember_orchestration_tab_teams(ui: &mut UiState, tab_manager: &TabManager) 
 /// The caller passes nothing for a tab that stands for a saved team of its
 /// own ([`OrchestrationTabUi::own_saved_team`]).
 fn consume_saved_teams_of_closed_tab(ui: &mut UiState, closed: &[SavedTeamIdentity]) {
-    if let Some(index) = ui.held_saved_team_restores.iter().position(|held| {
-        held.orchestration
-            .as_ref()
-            .is_some_and(|snap| closed.iter().any(|live| live.is(snap)))
+    // In the order of `closed`: a team's own folder before the folder it was
+    // picked in (issue 114).
+    if let Some(index) = closed.iter().find_map(|live| {
+        ui.held_saved_team_restores.iter().position(|held| {
+            held.orchestration
+                .as_ref()
+                .is_some_and(|snap| live.is(snap))
+        })
     }) {
         ui.held_saved_team_restores.remove(index);
     }
@@ -23066,6 +23109,17 @@ pub fn run_tui(
             open_next_trust_restore(&mut ui);
             // Issue #2330: and so does one the daemon refused to start.
             poll_trust_requests(&mut ui, &snapshot, &*pane);
+            // Issue 114: start the team whose worktree is ready.
+            let frame_area = terminal.get_frame().area();
+            team_start::tick(
+                &mut ui,
+                &*pane,
+                &state,
+                &mut tab_manager,
+                &snapshot,
+                &filtered,
+                frame_area,
+            );
             // PRD #1886 part B: and the one-time stop question.
             poll_agent_permissions(&mut ui, &snapshot, &*pane);
             // Before the draw, so the frame says why keys are ignored.
@@ -23424,6 +23478,11 @@ pub fn run_tui(
                 // the new PTY sizes — no PTY work happens in the event handler.
                 if let Event::Resize(_w, _h) = ev {
                     break; // re-render; layout-driven resize handles PTY sizing
+                }
+
+                // Issue 114: the form takes no input while its worktree is made.
+                if team_start::swallows(&mut ui, &ev) {
+                    break;
                 }
 
                 // PRD #385: a pane drag held while the terminal loses focus is
@@ -33119,6 +33178,7 @@ fn render_new_pane_form(
     let desired_w = chip_row_w
         .max(warning_w)
         .max(preset_w)
+        .max(team_start::folder_line(form).map_or(0, |line| line.chars().count() as u16))
         .saturating_add(4)
         .max(56);
     // PRD #168: `modal_rect` sizes each axis independently, so the width is
@@ -33171,7 +33231,8 @@ fn render_new_pane_form(
     // the locked schedule form drops the whole mode block.
     let mode_extra: u16 = if form.hidden.mode { 0 } else { mode_lines + 1 };
     // The directory row and the blank one below it.
-    let dir_rows: u16 = if show_dir { 2 } else { 0 };
+    let team_folder = team_start::folder_line(form);
+    let dir_rows: u16 = if show_dir { 2 } else { 0 } + u16::from(team_folder.is_some());
     let desired_h = 7
         + dir_rows
         + intro_lines.len() as u16
@@ -33212,6 +33273,9 @@ fn render_new_pane_form(
             format!("  Dir: {dir_display}"),
             Style::default().fg(Color::Yellow),
         ));
+        if let Some(line) = team_folder {
+            lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
+        }
         lines.push(Line::from(""));
     }
 
@@ -63131,6 +63195,191 @@ mod tests {
         );
     }
 
+    /// A repository with a team file, and the worktree its team titled `One`
+    /// was given.
+    #[cfg(unix)]
+    struct PickedTeam {
+        _sandbox: tempfile::TempDir,
+        picked: String,
+        worktree: String,
+        elsewhere: String,
+    }
+
+    #[cfg(unix)]
+    impl PickedTeam {
+        fn new() -> Self {
+            let sandbox = crate::test_temp::tempdir().expect("tempdir");
+            let root = std::fs::canonicalize(sandbox.path()).expect("canonicalize");
+            let (repo, elsewhere) = (root.join("proj"), root.join("other"));
+            std::fs::create_dir(&repo).expect("create repo");
+            std::fs::create_dir(&elsewhere).expect("create the other folder");
+            let git = |args: &[&str]| {
+                let out = crate::git_env::fixture_git(&repo, &root)
+                    .args(args)
+                    .output()
+                    .expect("run git");
+                assert!(out.status.success(), "git {args:?}: {out:?}");
+            };
+            std::fs::write(
+                repo.join(".dot-agent-deck.toml"),
+                "[[orchestrations]]\nname = \"team\"\n\n[[orchestrations.roles]]\n\
+                 name = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n",
+            )
+            .expect("write config");
+            git(&["init", "-q"]);
+            git(&["add", ".dot-agent-deck.toml"]);
+            git(&["commit", "-qm", "init"]);
+            let chosen = load_project_config(&repo)
+                .expect("load")
+                .expect("config")
+                .orchestrations
+                .remove(0);
+            let target =
+                crate::team_worktree::Target::new(&repo, "One", &chosen).expect("a repository");
+            let prepared = crate::team_worktree::prepare(&target).expect("create");
+            let text = |path: &Path| path.to_str().expect("UTF-8").to_string();
+            Self {
+                picked: text(&repo),
+                worktree: text(&prepared.team_dir),
+                elsewhere: text(&elsewhere),
+                _sandbox: sandbox,
+            }
+        }
+
+        /// The saved team `team` titled `title`, held under `dir`.
+        fn held(&self, dir: &str, title: &str) -> config::SavedPane {
+            titled_saved_team(dir, "team", Some(title))
+        }
+
+        /// A UI with the worktree's team open in a tab titled `One`.
+        fn open_tab(&self) -> (UiState, TabManager, usize) {
+            let mut tab_manager = TabManager::new(Arc::new(OpenTabPC::new()));
+            let (tab_idx, _) = tab_manager
+                .open_orchestration_tab(
+                    &orch_config_local("team"),
+                    &self.worktree,
+                    None,
+                    Some("One"),
+                    (24, 80),
+                )
+                .expect("open the team's tab");
+            let mut ui = default_ui();
+            remember_tab_team(&mut ui, &tab_manager, tab_idx);
+            (ui, tab_manager, tab_idx)
+        }
+    }
+
+    #[cfg(unix)]
+    fn as_json(panes: &[config::SavedPane]) -> serde_json::Value {
+        serde_json::to_value(panes).expect("serialize")
+    }
+
+    /// Scenario: a team works in its worktree while saved teams are held. A
+    /// session save keeps the live team and leaves out one held under the
+    /// folder it was picked in, keeping a second alike, one under another
+    /// title and one of another folder; a held team of the worktree itself is
+    /// the one left out when there is one.
+    #[cfg(unix)]
+    #[spec("worktree/team/013")]
+    #[test]
+    fn team_013_a_save_leaves_out_one_held_team_of_the_picked_folder() {
+        let team = PickedTeam::new();
+        let picked = team.held(&team.picked, "One");
+        let renamed = team.held(&team.picked, "Two");
+        let other = team.held(&team.elsewhere, "One");
+        let own = team.held(&team.worktree, "One");
+        let live = own.clone();
+        let saved = |held: Vec<config::SavedPane>| {
+            let mut ui = default_ui();
+            ui.held_saved_team_restores = held;
+            let mut session = config::SavedSession {
+                panes: vec![live.clone()],
+                ..Default::default()
+            };
+            keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
+            as_json(&session.panes)
+        };
+
+        assert_eq!(
+            saved(vec![picked.clone(), picked.clone()]),
+            as_json(&[live.clone(), picked.clone()])
+        );
+        assert_eq!(
+            saved(vec![renamed.clone(), other.clone()]),
+            as_json(&[live.clone(), renamed, other])
+        );
+        assert_eq!(
+            saved(vec![picked.clone(), own]),
+            as_json(&[live.clone(), picked])
+        );
+    }
+
+    /// Scenario: the person closes the tab of a team working in its worktree.
+    /// One held team of the folder it was picked in goes with it, and a second
+    /// alike, one under another title and one of another folder stay; a held
+    /// team of the worktree itself goes first.
+    #[cfg(unix)]
+    #[spec("worktree/team/014")]
+    #[test]
+    fn team_014_closing_the_tab_consumes_one_held_team_of_the_picked_folder() {
+        use tokio::sync::RwLock;
+        let team = PickedTeam::new();
+        let picked = team.held(&team.picked, "One");
+        let renamed = team.held(&team.picked, "Two");
+        let other = team.held(&team.elsewhere, "One");
+        let own = team.held(&team.worktree, "One");
+        let left = |held: Vec<config::SavedPane>| {
+            let (mut ui, mut tab_manager, tab_idx) = team.open_tab();
+            ui.held_saved_team_restores = held;
+            let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+            close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+            assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+            as_json(&ui.held_saved_team_restores)
+        };
+
+        assert_eq!(
+            left(vec![picked.clone(), picked.clone()]),
+            as_json(std::slice::from_ref(&picked))
+        );
+        assert_eq!(
+            left(vec![renamed.clone(), other.clone()]),
+            as_json(&[renamed, other])
+        );
+        assert_eq!(left(vec![picked.clone(), own]), as_json(&[picked]));
+    }
+
+    /// Scenario: a start finds the tab the daemon rebuilt for a team in its
+    /// worktree and two saved teams alike under the folder it was picked in:
+    /// the tab holds one and the other is carried. A tab under another title,
+    /// or a saved team of another folder, is matched with nothing.
+    #[cfg(unix)]
+    #[spec("worktree/team/015")]
+    #[test]
+    fn team_015_a_rebuilt_tab_holds_one_saved_team_of_the_picked_folder() {
+        let team = PickedTeam::new();
+        let picked = team.held(&team.picked, "One");
+        let other = team.held(&team.elsewhere, "One");
+        let carried = |saved: &[config::SavedPane], title: &str| {
+            let tab = (title, team.worktree.as_str(), "team");
+            as_json(&carried_saved_teams(
+                saved,
+                &HashSet::new(),
+                std::iter::once(tab),
+            ))
+        };
+
+        let alike = [picked.clone(), picked.clone()];
+        assert_eq!(
+            carried(&alike, "One"),
+            as_json(std::slice::from_ref(&picked))
+        );
+        assert_eq!(carried(&alike, "Two"), as_json(&alike));
+        assert_eq!(
+            carried(std::slice::from_ref(&other), "One"),
+            as_json(std::slice::from_ref(&other))
+        );
+    }
+
     /// Scenario: a start finds two saved orchestrations alike and one tab of
     /// that team the daemon rebuilt; the tab holds one of them, and the other
     /// is carried forward for a later start.
@@ -71505,6 +71754,10 @@ mod one_shot_protocol_gate_tests {
 #[cfg(all(test, unix))]
 #[path = "ui_panic_teardown_tests.rs"]
 mod panic_teardown_tests;
+
+// Issue 114: a team opened from the start screen works in its own worktree.
+#[path = "ui_team_start.rs"]
+mod team_start;
 
 // PRD #1790 stage 2: the interrupted work list, its footer row and overlay.
 #[path = "ui_interrupted_work.rs"]
