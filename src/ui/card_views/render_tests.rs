@@ -886,12 +886,14 @@ fn card_views_017_a_key_on_a_card_the_wheel_hid_brings_it_back() {
     );
 }
 
-/// Scenario: Draw a card in Ext 1 that waits on a question, at widths from 24 to
-/// 100 columns, with a model named `opus` and again with one named
-/// `QUESTION v2`. Wherever the first shows the question, so does the second.
+/// Scenario: Draw a card in Ext 1 that has waited on a question for 59m 59s, at
+/// widths from 24 to 100 columns, with a model named `opus` and again with one
+/// named `QUESTION v`. Wherever the first shows the question, so does the second.
 #[spec("dashboard/card-views/018")]
 #[test]
 fn card_views_018_ext1_a_model_name_does_not_hide_the_question() {
+    // The longer the wait, the longer the badge the title has to find room for.
+    const WAITED: &str = "QUESTION 59m 59s";
     let draw = |model: &str, width: u16| {
         let mut deck = TestDeck::new(
             DeckKey::Dashboard,
@@ -907,7 +909,7 @@ fn card_views_018_ext1_a_model_name_does_not_hide_the_question() {
                 "id": "q1",
                 "kind": "permission",
                 "questions": [{ "prompt": "Allow?", "options": [] }],
-                "raised_at_ms": deck.now.timestamp_millis() - 300_000,
+                "raised_at_ms": deck.now.timestamp_millis() - 3_599_000,
                 "channel": "unsupported"
             }))
             .expect("a pending question"),
@@ -918,11 +920,11 @@ fn card_views_018_ext1_a_model_name_does_not_hide_the_question() {
     let mut control = 0;
     let mut lost = Vec::new();
     for width in 24..=100 {
-        if !shows(&draw("opus", width), "QUESTION 5m") {
+        if !shows(&draw("opus", width), WAITED) {
             continue;
         }
         control += 1;
-        if !shows(&draw("QUESTION v2", width), "QUESTION 5m") {
+        if !shows(&draw("QUESTION v", width), WAITED) {
             lost.push(width);
         }
     }
@@ -930,7 +932,7 @@ fn card_views_018_ext1_a_model_name_does_not_hide_the_question() {
     assert!(
         lost.is_empty(),
         "a model name holding `QUESTION ` hid the question at widths {lost:?}:\n{}",
-        draw("QUESTION v2", lost[0]).join("\n")
+        draw("QUESTION v", lost[0]).join("\n")
     );
 }
 
@@ -995,7 +997,8 @@ fn card_views_020_small_sizes_and_unusual_text_draw_without_panic() {
                 ("c5", SessionStatus::Error),
             ];
             let mut deck = TestDeck::new(tab, 30, &cards).with_lead("c0");
-            deck.dispatchers.insert("c1".to_string(), texts[2].clone());
+            deck.dispatchers
+                .insert("c1".to_string(), "Dispatcher(B)".to_string());
             for (session, text) in deck.sessions.iter_mut().zip(&texts) {
                 deck.ui
                     .display_names
