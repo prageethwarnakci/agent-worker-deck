@@ -26160,10 +26160,11 @@ fn render_card_grid(
                 .or(session.display_name.as_ref());
             // An orchestrator's card is titled `Orchestrator` in place of its
             // role name; a name the user typed stays.
-            let display_name = session
+            let seat = session
                 .pane_id
                 .as_deref()
-                .and_then(|pane_id| orchestrator_seats?.get(pane_id))
+                .and_then(|pane_id| orchestrator_seats?.get(pane_id));
+            let display_name = seat
                 .filter(|seat| display_name.is_none_or(|shown| seat.replaces(shown)))
                 .map(|seat| &seat.name)
                 .or(display_name);
@@ -26202,7 +26203,7 @@ fn render_card_grid(
                 ui.card_rects.push((flat_index, card_area));
                 continue;
             }
-            render_session_card(
+            render_card_with_seat(
                 frame,
                 card_area,
                 session,
@@ -26220,11 +26221,12 @@ fn render_card_grid(
                 card_reads_observing(ui, observing_agents, session),
                 card_reads_delegated(ui, &ui.delegated_panes, session),
                 !ui.agent_badge_hidden,
+                seat.is_some(),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
             // — `display_name` was the only live `ui` borrow and its last use
-            // was the `render_session_card` call above.
+            // was the `render_card_with_seat` call above.
             ui.card_rects.push((flat_index, card_area));
         }
     }
@@ -33876,8 +33878,48 @@ fn agent_badge_text(agent: &AgentType, model: Option<&str>) -> String {
     }
 }
 
+/// [`render_card_with_seat`] for a card whose pane holds no orchestrator seat,
+/// as for the L1 seams that draw no deck.
 #[allow(clippy::too_many_arguments)]
 fn render_session_card(
+    frame: &mut Frame,
+    area: Rect,
+    session: &SessionState,
+    tick: u64,
+    is_selected: bool,
+    display_name: Option<&String>,
+    kind_label: Option<&str>,
+    card_number: Option<u8>,
+    density: CardDensity,
+    mode: UiMode,
+    declared_agent_type: Option<&AgentType>,
+    now: DateTime<Utc>,
+    observing: bool,
+    delegated: bool,
+    show_badge: bool,
+) {
+    render_card_with_seat(
+        frame,
+        area,
+        session,
+        tick,
+        is_selected,
+        display_name,
+        kind_label,
+        card_number,
+        density,
+        mode,
+        declared_agent_type,
+        now,
+        observing,
+        delegated,
+        show_badge,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_card_with_seat(
     frame: &mut Frame,
     area: Rect,
     session: &SessionState,
@@ -33913,6 +33955,9 @@ fn render_session_card(
     delegated: bool,
     // Issue #12: whether the title carries the agent badge (the `b` toggle).
     show_badge: bool,
+    // Issue #96: whether this card's pane holds an orchestrator seat, whatever
+    // name the card shows.
+    orchestrator_seat: bool,
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without the declaration this stays
@@ -34452,7 +34497,8 @@ fn render_session_card(
         .filter(|name| drawn_width(name) > 0)
         .unwrap_or_else(|| tidied(&id_display));
     // A 3-row card has one inner row: name, inbox line, then `Dir:`, dropped
-    // right to left. A status row takes `Dir:`'s place (issue #1568).
+    // right to left. A status row takes `Dir:`'s place (issue #1568). A lead
+    // card drops in the same order but draws the line last, at the right edge.
     let fold_dir = area.height == 3;
     let folded_status = if fold_dir && !status_lines.is_empty() {
         Some(status_lines.remove(0))
@@ -34488,21 +34534,34 @@ fn render_session_card(
     let (name, label, inbox_line) = fit_name_row(&name, kind_label, inbox.as_ref(), warning, w);
     let mut used = drawn_width(&name) + drawn_width(&label);
 
+    // Issue #96: an orchestrator's and a dispatcher's card stand out from the
+    // worker cards, and end the name row with the inbox line.
+    let is_lead = orchestrator_seat || kind_label.is_some();
+    let name_style = if is_lead {
+        Style::default()
+            .fg(palette::LEAD_NAME)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(palette::ROLE_NAME)
+    };
     let mut name_spans: Vec<Span<'_>> = vec![
-        Span::styled(name, Style::default().fg(palette::ROLE_NAME)),
+        Span::styled(name, name_style),
         Span::styled(label, text_primary()),
     ];
+    let mut trailing_line: Option<Span<'_>> = None;
     if let Some(line) = inbox_line {
-        if used > 0 {
-            name_spans.push(Span::raw(CARD_NAME_ROW_GAP));
-            used += CARD_NAME_ROW_GAP.len();
+        let gap = if used > 0 { CARD_NAME_ROW_GAP } else { "" };
+        used += gap.len() + drawn_width(&line);
+        // Bold, which nothing else on a worker's row is.
+        let line = Span::styled(line, text_primary().add_modifier(Modifier::BOLD));
+        // A lead card's line is appended after `Dir:` or the warning, which
+        // are fitted into the same columns either way.
+        if is_lead {
+            trailing_line = Some(line);
+        } else {
+            name_spans.push(Span::raw(gap));
+            name_spans.push(line);
         }
-        used += drawn_width(&line);
-        // Bold, which nothing else on the row is.
-        name_spans.push(Span::styled(
-            line,
-            text_primary().add_modifier(Modifier::BOLD),
-        ));
     }
     if fold_dir {
         let remaining = w.saturating_sub(used);
@@ -34532,6 +34591,15 @@ fn render_session_card(
                 }
             }
         }
+    }
+    if let Some(line) = trailing_line {
+        let drawn: usize = name_spans
+            .iter()
+            .map(|span| drawn_width(&span.content))
+            .sum();
+        let pad = w.saturating_sub(drawn + drawn_width(&line.content));
+        name_spans.push(Span::raw(" ".repeat(pad)));
+        name_spans.push(line);
     }
     frame.render_widget(block, area);
 
