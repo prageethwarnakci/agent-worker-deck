@@ -3218,8 +3218,11 @@ mod tests {
             .orchestrations
             .remove(0);
         let target = Target::new(&repo, "one", &team).expect("a repository");
-        let unit = prepare(&target).expect("create").team_dir;
-        (repo, unit)
+        // `prepare` blocks on a runtime of its own, so not on the test's.
+        let prepared = std::thread::spawn(move || prepare(&target))
+            .join()
+            .expect("prepare runs");
+        (repo, prepared.expect("create").team_dir)
     }
 
     /// Issue #2285 (review on #2316): a unit that has uncommitted changes AND
