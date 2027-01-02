@@ -57,8 +57,7 @@ pub(super) struct CardViews {
     /// Set while the wheel has moved the window: the deck, selected card and
     /// mode it was moved under.
     held: Option<Pin>,
-    /// The first press of the latest click on a card, in a view that can move
-    /// its cards.
+    /// The first press of the latest click on a card.
     pressed: Option<Pressed>,
 }
 
@@ -156,11 +155,6 @@ impl CardViews {
         }
     }
 
-    /// Whether selecting a card can move the cards, as it cannot in Classic.
-    fn moves_cards(&self) -> bool {
-        self.deck().view != View::Classic
-    }
-
     fn deck(&self) -> DeckView {
         self.current
             .and_then(|deck| self.decks.get(&deck))
@@ -202,10 +196,7 @@ impl Deck<'_> {
 fn pressed_again(ui: &UiState, col: u16, row: u16, now: std::time::Instant) -> Option<&Pressed> {
     let repeats = LastClick::next_count(ui.last_click, now, col, row, ClickRegion::Card) > 1;
     ui.card_views.pressed.as_ref().filter(|pressed| {
-        repeats
-            && ui.card_views.moves_cards()
-            && pressed.deck == ui.card_views.current
-            && point_in_rect(&pressed.rect, col, row)
+        repeats && pressed.deck == ui.card_views.current && point_in_rect(&pressed.rect, col, row)
     })
 }
 
@@ -219,9 +210,9 @@ pub(super) fn press_repeats(ui: &UiState, col: u16, row: u16, now: std::time::In
 /// and its click count, recorded in `ui.last_click`. `None` where it is for no
 /// card.
 ///
-/// A view can move its cards when one is selected, so a later press of a double
-/// click stays with the first press's card, by session id. A press elsewhere
-/// than on that card starts a new click. Classic counts by position alone.
+/// The cards can move between the presses of a double click, in every view, so
+/// a later press stays with the first press's card, by session id. A press
+/// elsewhere than on that card starts a new click.
 pub(super) fn press(
     ui: &mut UiState,
     col: u16,
@@ -229,26 +220,24 @@ pub(super) fn press(
     now: std::time::Instant,
     cards: &[(&String, &SessionState)],
 ) -> Option<(usize, u8)> {
-    let mut count = LastClick::next_count(ui.last_click, now, col, row, ClickRegion::Card);
-    let card = if let Some(first) = pressed_again(ui, col, row, now) {
-        cards.iter().position(|(id, _)| **id == first.session_id)?
+    let (card, count) = if let Some(first) = pressed_again(ui, col, row, now) {
+        let card = cards.iter().position(|(id, _)| **id == first.session_id)?;
+        let count = LastClick::next_count(ui.last_click, now, col, row, ClickRegion::Card);
+        (card, count)
     } else {
         let card = hit_test_card(&ui.card_rects, col, row)?;
-        if ui.card_views.moves_cards() {
-            count = 1;
-            let deck = ui.card_views.current;
-            ui.card_views.pressed = ui
-                .card_rects
-                .iter()
-                .find(|(index, _)| *index == card)
-                .zip(cards.get(card))
-                .map(|(&(_, rect), (id, _))| Pressed {
-                    deck,
-                    session_id: (*id).clone(),
-                    rect,
-                });
-        }
-        card
+        let deck = ui.card_views.current;
+        ui.card_views.pressed = ui
+            .card_rects
+            .iter()
+            .find(|(index, _)| *index == card)
+            .zip(cards.get(card))
+            .map(|(&(_, rect), (id, _))| Pressed {
+                deck,
+                session_id: (*id).clone(),
+                rect,
+            });
+        (card, 1)
     };
     ui.last_click = Some(LastClick {
         at: now,

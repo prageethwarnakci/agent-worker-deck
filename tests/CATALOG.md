@@ -3905,6 +3905,20 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the terminal's mouse events, or the focus the second click dispatches.
 - **Platform coverage:** all.
 
+##### dashboard/card-views/014 — A wheel notch between two presses in Classic starts a new click.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** after a wheel notch moves the window, a second press in the same place is a single click on the card now there.
+- **Does not assert:** the terminal's mouse events, or the focus a click dispatches.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/015 — A double click in Classic begun before a wheel notch is drawn stays on its card.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** where the first press is read before the notch is drawn, the second press, on the moved deck, is click two on the same card.
+- **Does not assert:** the terminal's mouse events, or the focus the second click dispatches.
+- **Platform coverage:** all.
+
 #### dashboard/lead-card
 
 ##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names, and the ` · Dispatcher` label, are bold light cyan, and a worker's name is not.

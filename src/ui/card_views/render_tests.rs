@@ -588,3 +588,61 @@ fn card_views_013_a_double_click_stays_on_the_card_its_first_press_selected() {
     deck.draw();
     assert_eq!(deck.press(other.x + 3, other.y + 1, after(300)), None);
 }
+
+/// Ten idle cards in Classic on a column that holds three, wheeled to cards 5
+/// to 7, with the first card still selected.
+fn classic_wheeled_to_card_five() -> TestDeck {
+    let names: Vec<String> = (1..=10).map(|n| format!("card-{n:02}")).collect();
+    let cards: Vec<(&str, SessionStatus)> = names
+        .iter()
+        .map(|name| (name.as_str(), SessionStatus::Idle))
+        .collect();
+    let mut deck = TestDeck::new(DeckKey::Dashboard, 20, &cards);
+    deck.ui.selected_index = Some(0);
+    deck.draw();
+    for _ in 0..4 {
+        assert!(deck.wheel(false, 3));
+        deck.draw();
+    }
+    let screen = deck.draw();
+    assert!(
+        shows(&screen, "card-05") && shows(&screen, "card-07") && !shows(&screen, "card-04"),
+        "{screen:#?}"
+    );
+    deck
+}
+
+/// Scenario: In Classic, wheel to cards 5 to 7, press card 6, wheel one notch
+/// down, draw and press the same place again. Card 7 is there now, and the
+/// second press is a single click on it.
+#[spec("dashboard/card-views/014")]
+#[test]
+fn card_views_014_classic_a_wheel_notch_between_presses_starts_a_new_click() {
+    let mut deck = classic_wheeled_to_card_five();
+    let card = deck.rect_of(5);
+    let now = std::time::Instant::now();
+    assert_eq!(deck.press(card.x + 3, card.y + 1, now), Some((5, 1)));
+    deck.draw();
+    assert!(deck.wheel(false, 3));
+    deck.draw();
+    assert_eq!(deck.rect_of(6), card, "the window moved");
+    let later = now + std::time::Duration::from_millis(100);
+    assert_eq!(deck.press(card.x + 3, card.y + 1, later), Some((6, 1)));
+}
+
+/// Scenario: In Classic, wheel to cards 5 to 7, then wheel one more notch and
+/// press card 6 before the deck is drawn again. The window moves on the next
+/// frame, and a second press in the same place is a double click on card 6.
+#[spec("dashboard/card-views/015")]
+#[test]
+fn card_views_015_classic_a_double_click_after_an_undrawn_notch_stays_on_its_card() {
+    let mut deck = classic_wheeled_to_card_five();
+    let card = deck.rect_of(5);
+    let now = std::time::Instant::now();
+    assert!(deck.wheel(false, 3));
+    assert_eq!(deck.press(card.x + 3, card.y + 1, now), Some((5, 1)));
+    deck.draw();
+    assert_eq!(deck.rect_of(6), card, "the window moved");
+    let later = now + std::time::Duration::from_millis(100);
+    assert_eq!(deck.press(card.x + 3, card.y + 1, later), Some((5, 2)));
+}
