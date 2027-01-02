@@ -53079,8 +53079,8 @@ mod tests {
     /// Scenario: draw an orchestrator's card, titled by its seat and then by a
     /// name the user typed, a dispatcher's card and a worker's card, 3 rows
     /// tall and taller. The orchestrator's and dispatcher's names are bold
-    /// light cyan and ` · Dispatcher` keeps its plain style, while the worker's
-    /// name stays light red and not bold.
+    /// light cyan, and so is ` · Dispatcher` after the dispatcher's, while the
+    /// worker's name stays light red and not bold.
     #[spec("dashboard/lead-card/001")]
     #[test]
     fn lead_card_001_orchestrator_and_dispatcher_names_are_bold_light_cyan() {
@@ -53119,7 +53119,7 @@ mod tests {
                 for x in start..start + drawn_width(" · Dispatcher") as u16 {
                     assert_eq!(
                         style(x, y),
-                        (text_primary().fg.unwrap_or(Color::Reset), false),
+                        (Color::LightCyan, true),
                         "label column {x}, height {height}:\n{drawn}"
                     );
                 }
