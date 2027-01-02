@@ -1598,3 +1598,58 @@ fn verdict_entry(fx: &Fixture, needle: &str) -> serde_json::Value {
         })
         .unwrap_or_else(|| panic!("no entry for {needle} in:\n{stdout}"))
 }
+
+/// Scenario: A team's worktree was given a copy of the untracked team file, and that copy was then edited. With the branch's pull request merged, `worktree reclaim` keeps the edited worktree and its file, and still removes a second one whose copy is as it was written.
+#[spec("worktree/reclaim/016")]
+#[test]
+#[cfg(unix)]
+fn worktree_reclaim_016_a_worktree_whose_copied_team_file_was_edited_is_kept() {
+    use dot_agent_deck::team_worktree::{Target, prepare};
+
+    const CONFIG: &str = ".dot-agent-deck.toml";
+    const TEAM: &str = "[[orchestrations]]\nname = \"team\"\n\n\
+                        [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"cat\"\nstart = true\n";
+
+    let fx = Fixture::new();
+    std::fs::write(fx.repo.join(CONFIG), TEAM).expect("write the team file");
+    // No `origin` while the worktrees are made, so nothing is fetched.
+    git(&fx.repo, &["remote", "remove", "origin"]);
+    let team = dot_agent_deck::project_config::load_project_config(&fx.repo)
+        .expect("load")
+        .expect("config")
+        .orchestrations
+        .remove(0);
+    let made = |name: &str| {
+        let target = Target::new(&fx.repo, name, &team).expect("a repository");
+        prepare(&target).expect("create").team_dir
+    };
+    let edited = made("edited");
+    let untouched = made("untouched");
+    git(
+        &fx.repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/test-org/test-repo.git",
+        ],
+    );
+    fx.set_pr_state("agent/team-edited", "MERGED");
+    fx.set_pr_state("agent/team-untouched", "MERGED");
+    let mine = format!("{TEAM}# edited in the worktree\n");
+    std::fs::write(edited.join(CONFIG), &mine).expect("edit the copy");
+
+    let out = fx.run(&["worktree", "reclaim", "--yes"]);
+    assert!(out.status.success(), "reclaim failed: {}", combined(&out));
+    assert_eq!(
+        std::fs::read_to_string(edited.join(CONFIG)).ok(),
+        Some(mine),
+        "the edited team file must survive reclaim:\n{}",
+        combined(&out)
+    );
+    assert!(
+        !untouched.exists(),
+        "an unedited copy is no work, so that worktree is reclaimed:\n{}",
+        combined(&out)
+    );
+}

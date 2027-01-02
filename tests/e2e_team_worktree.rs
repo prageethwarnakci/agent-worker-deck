@@ -394,3 +394,232 @@ fn team_018_a_cancelled_start_keeps_a_worktree_an_agent_works_in() {
     assert!(worktree.is_dir());
     assert!(git(deck.workdir(), &["branch", "--list", "agent/*"]).contains(BRANCH));
 }
+
+/// Start `cat` in `dir` through the daemon, as another client would.
+fn start_other_agent(deck: &TuiDeck, dir: &Path, tab_membership: Option<TabMembership>) {
+    let command = if tab_membership.is_some() {
+        "env TRUST_ROLE=orchestrator cat"
+    } else {
+        "cat"
+    };
+    let started = common::attach_request_on(
+        deck.attach_socket_path(),
+        &AttachRequest::StartAgent {
+            command: Some(command.to_string()),
+            cwd: Some(dir.to_string_lossy().into_owned()),
+            rows: 24,
+            cols: 80,
+            env: vec![("DOT_AGENT_DECK_PANE_ID".into(), "pane-other".into())],
+            display_name: Some("other".into()),
+            tab_membership,
+            agent_type: None,
+            seed: None,
+            authoring_kind: None,
+            client_seeded_kind: None,
+            remember_command: false,
+            from_snapshot: false,
+        },
+    )
+    .expect("StartAgent over the attach socket");
+    assert!(started.error.is_none(), "StartAgent: {:?}", started.error);
+}
+
+/// Submit the team and wait while its worktree is held in the stand-in
+/// `devbox`.
+fn submit_and_hold(deck: &TuiDeck, stand_ins: &StandIns) {
+    std::fs::write(stand_ins.path("hold"), "").expect("hold the preparation");
+    choose_team(deck);
+    deck.send_keys(b"\r");
+    deck.send_keys(b"\r");
+    wait_for_preparation(deck, stand_ins);
+}
+
+fn wait_for_preparation(deck: &TuiDeck, stand_ins: &StandIns) {
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+            stand_ins.ran().contains(&"devbox")
+        }),
+        "the worktree must be in preparation.\nGrid:\n{}",
+        deck.snapshot_grid()
+    );
+}
+
+/// The worktree and its branch are gone and no role runs.
+fn assert_taken_back(deck: &TuiDeck, worktree: &Path) {
+    let branches = || git(deck.workdir(), &["branch", "--list", "agent/*"]);
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+            !worktree.exists() && branches().is_empty()
+        }),
+        "no team started, so no worktree may stay; branches = {:?}\nGrid:\n{}",
+        branches(),
+        deck.snapshot_grid()
+    );
+    assert!(role_records(deck).is_empty(), "nothing may start");
+}
+
+/// Scenario: While a team's worktree is prepared, another client starts a team in it. Once the preparation ends, the submitted team is refused because a team is already running there, and none of its roles starts.
+#[spec("worktree/team/023")]
+#[test]
+fn team_023_a_team_started_meanwhile_refuses_the_prepared_one() {
+    let stand_ins = StandIns::new();
+    let deck = stand_ins
+        .first_on_path(TuiDeck::builder())
+        .with_pty_size(220, 50)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    stand_ins.commit_with_devbox(deck.workdir());
+    let worktree = team_worktree(&deck);
+    let _guard = SiblingGuard(worktree.clone());
+
+    submit_and_hold(&deck, &stand_ins);
+    start_other_agent(
+        &deck,
+        &worktree,
+        Some(TabMembership::Orchestration {
+            name: ORCH.to_string(),
+            role_index: 0,
+            role_name: "orchestrator".to_string(),
+            is_start_role: true,
+            orchestration_cwd: Some(worktree.to_string_lossy().into_owned()),
+            display_title: Some("other".to_string()),
+            orchestration_id: Some("orch-other".to_string()),
+        }),
+    );
+    assert_eq!(role_records(&deck).len(), 1, "precondition: the other team");
+    std::fs::remove_file(stand_ins.path("hold")).expect("let the preparation end");
+
+    let refused = || {
+        deck.snapshot_grid()
+            .contains("a team is already running in")
+    };
+    common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+        refused() || role_records(&deck).len() > 1
+    });
+    assert_eq!(
+        role_records(&deck).len(),
+        1,
+        "no second team may start in the worktree.\nGrid:\n{}",
+        deck.snapshot_grid()
+    );
+    assert!(refused(), "Grid:\n{}", deck.snapshot_grid());
+    assert!(worktree.is_dir());
+}
+
+/// Scenario: In an 80-column terminal, choose the team and type a long Name: the Folder line still shows the end of the folder, which is the part the Name changes.
+#[spec("worktree/team/025")]
+#[test]
+fn team_025_the_end_of_the_folder_shows_in_a_narrow_terminal() {
+    let deck = TuiDeck::builder()
+        .with_pty_size(80, 40)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    common::commit_fixture_repo(deck.workdir());
+
+    choose_team(&deck);
+    deck.send_keys(b"\r"); // Mode -> Name
+    deck.send_keys(&[0x7f; 80]); // clear the suggested name
+    deck.send_keys(b"a-long-name-that-pushes-the-folder-past-the-dialog-the-end");
+    deck.wait_until_grid("the end of the worktree's folder", |grid| {
+        grid.contains("the-end (worktree)")
+    });
+}
+
+/// Scenario: While a team's worktree is prepared, another client starts an agent in it and the team file stops matching the picked team, and Esc cancels. The worktree is kept, and the status line says an agent works in it.
+#[spec("worktree/team/026")]
+#[test]
+fn team_026_a_cancelled_and_refused_start_says_the_worktree_was_kept() {
+    let stand_ins = StandIns::new();
+    let deck = stand_ins
+        .first_on_path(TuiDeck::builder())
+        .with_pty_size(220, 50)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    stand_ins.commit_with_devbox(deck.workdir());
+    let worktree = team_worktree(&deck);
+    let _guard = SiblingGuard(worktree.clone());
+
+    cancel_while_preparing(&deck, &stand_ins, || {
+        start_other_agent(&deck, &worktree, None);
+        for dir in [deck.workdir(), worktree.as_path()] {
+            let path = dir.join(".dot-agent-deck.toml");
+            let text = std::fs::read_to_string(&path).expect("read the team file");
+            std::fs::write(
+                &path,
+                text.replace("TRUST_ROLE=coder", "TRUST_ROLE=changed"),
+            )
+            .expect("edit the team file");
+        }
+    });
+    deck.wait_for_string("an agent works in it");
+    assert!(worktree.is_dir());
+    assert!(role_records(&deck).is_empty(), "nothing may start");
+}
+
+/// Scenario: Approve a team, and while its worktree is prepared take the approval back, so the review opens again with the worktree there. Esc declines it: the worktree and its branch are removed and nothing starts.
+#[spec("worktree/team/032")]
+#[test]
+fn team_032_declining_after_the_worktree_exists_removes_it() {
+    let stand_ins = StandIns::new();
+    let deck = stand_ins
+        .first_on_path(TuiDeck::builder())
+        .without_trust_preapproval()
+        .with_pty_size(220, 50)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    stand_ins.commit_with_devbox(deck.workdir());
+    let worktree = team_worktree(&deck);
+    let _guard = SiblingGuard(worktree.clone());
+    let approvals = deck.workdir().join("state/project-trust/approvals.json");
+
+    std::fs::write(stand_ins.path("hold"), "").expect("hold the preparation");
+    choose_team(&deck);
+    deck.send_keys(b"\r");
+    deck.send_keys(b"\r");
+    wait_for_armed_prompt(&deck);
+    deck.send_keys(b"a");
+    wait_for_preparation(&deck, &stand_ins);
+    deck.wait_for_absence(PROMPT_TITLE);
+    assert!(worktree.is_dir(), "the worktree is being prepared");
+    std::fs::remove_file(&approvals).expect("take the approval back");
+    std::fs::remove_file(stand_ins.path("hold")).expect("let the preparation end");
+
+    wait_for_armed_prompt(&deck);
+    assert!(worktree.is_dir(), "the second review has its worktree");
+    deck.send_keys(b"\x1b");
+    deck.wait_for_string("not started: its commands were not approved.");
+    assert_taken_back(&deck, &worktree);
+}
+
+/// Scenario: The preparation leaves a file where the deck's folder belongs in the new worktree, so the team cannot be started there. The form says it was not started, and the worktree and its branch are removed.
+#[spec("worktree/team/033")]
+#[test]
+fn team_033_a_failed_start_after_the_worktree_exists_removes_it() {
+    let stand_ins = StandIns::new();
+    stand_ins.script(
+        "devbox",
+        &format!(
+            ": > '{}'\necho x > .dot-agent-deck",
+            stand_ins.path("devbox.ran").display()
+        ),
+    );
+    let deck = stand_ins
+        .first_on_path(TuiDeck::builder())
+        .with_pty_size(220, 50)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    let ignore = deck.workdir().join(".gitignore");
+    let mut ignored = std::fs::read_to_string(&ignore).unwrap_or_default();
+    ignored.push_str("\n.dot-agent-deck\n");
+    std::fs::write(&ignore, ignored).expect("ignore the file");
+    stand_ins.commit_with_devbox(deck.workdir());
+    let worktree = team_worktree(&deck);
+    let _guard = SiblingGuard(worktree.clone());
+
+    choose_team(&deck);
+    deck.send_keys(b"\r");
+    deck.send_keys(b"\r");
+    wait_for_preparation(&deck, &stand_ins);
+    deck.wait_for_string("Team not started:");
+    assert_taken_back(&deck, &worktree);
+}

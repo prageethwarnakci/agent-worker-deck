@@ -6260,6 +6260,106 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** the daemon's answer (`worktree/team/018`).
 - **Platform coverage:** mac+linux.
 
+##### worktree/team/021 — A listed worktree team holds back the saved one of the picked folder.
+- **Layer:** L1 (`src/ui.rs` unit tests, a real repository and team worktree in a tempdir).
+- **Agent:** none.
+- **Asserts:** with an interrupted team of the same configuration listed in the worktree, the saved team of the picked folder is `Unknown`; with its member elsewhere, `Absent`.
+- **Does not assert:** a real daemon restart.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/022 — A worktree kept for its work is said.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a worktree with a new file, and one with an edited copy of the team file, are kept and the answer names the worktree and says it was left.
+- **Does not assert:** where the screen shows the answer.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/023 — A team started meanwhile refuses the prepared one.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** a team another client started in the worktree during the preparation gets the submitted one refused, with no second role started.
+- **Does not assert:** a daemon that does not answer.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/024 — Offline without a local default branch, the fetched one is used.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** with `origin` unreachable and no local `main`, the worktree starts at `origin/main` as last fetched, not at the checked-out feature branch.
+- **Does not assert:** a local `main` older than `origin/main`.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/025 — The end of the folder shows in a narrow terminal.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** at 80 columns with a long Name, the end of the folder and `(worktree)` are on screen.
+- **Does not assert:** how the rest of the path is shortened or wrapped.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/026 — A cancelled and refused start says the worktree was kept.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** after `Esc`, with the team file refused and an agent in the worktree, the status line says an agent works in it.
+- **Does not assert:** a daemon that does not answer.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/027 — A linked exclude file is not written through.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a linked `info/exclude` leaves its target unchanged while the team file is still copied.
+- **Does not assert:** the size of the file.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/028 — A remote cannot forge or flood the log.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a failed fetch is logged with no line starting in the remote's text, no escape character and under 64 KiB.
+- **Does not assert:** the other git errors the module logs.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/029 — A private team file stays private.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a `0600` team file's copy and saved old file give group and others nothing.
+- **Does not assert:** a tracked file's mode.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/030 — A file already there is not deleted by the copy.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a file under the copy's temporary name is left as it was.
+- **Does not assert:** whether the copy then succeeds.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/031 — A note outside the picked repository is not believed.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a folder with its own `.git` file, git folder and note naming another repository is not read as picked there.
+- **Does not assert:** a forged note inside that repository.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/032 — Declining after the worktree exists removes it.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** with the approval removed during the preparation, `Esc` on the second review removes the worktree and branch and starts nothing.
+- **Does not assert:** a reused worktree.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/033 — A failed start after the worktree exists removes it.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** when the team's context cannot be published in the new worktree, the worktree and branch are removed and nothing starts.
+- **Does not assert:** a role whose command fails.
+- **Platform coverage:** mac+linux.
+
+#### worktree/live
+
+##### worktree/live/001 — A real worker writes into the team's worktree.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_team_worktree_live.rs`, `e2e-live`; runs on a developer's machine only).
+- **Agent:** interactive Claude Code on Haiku, as the worker.
+- **Asserts:** a file a delegated real worker writes in its current directory is in the team's worktree and not in the picked folder.
+- **Does not assert:** a real agent as orchestrator.
+- **Platform coverage:** mac+linux.
+
 #### worktree/reclaim
 
 ##### worktree/reclaim/001 — `dot-agent-deck worktree list` succeeds in a git repo and names the worktree it examined.
@@ -6365,6 +6465,13 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** none (a branch `agent/dispatch-reused` gets one commit and is deleted, as after its pull request merged; a new deck-owned, clean worktree is then created on a branch of the same name from `main`, and the stub `gh` reply lists one `MERGED` pull request whose `headRefOid` and only commit are the deleted branch's commit — the shape `gh pr list --head <branch>` returns for a reused dispatch name).
 - **Asserts:** a **fixture precondition** that the entry reads `owned: true` and `clean: true`; that `worktree list --json` reports `pr_state: "no_pr"` and `verdict: "keep"`; that the directory survives `worktree reclaim --yes`; and, as a **control**, that with the new branch's own `MERGED` pull request (its tip as the head) listed beside the earlier one the entry reads `merged` / `remove`. Pins issue #2510: the lookup matched on the branch name alone, so a live worktree on a reused name read the earlier branch's merge as its own and got the unattended `remove` verdict.
 - **Does not assert:** a pull request whose head moved on GitHub after the branch's last push, a branch with commits after its pull request merged, an open pull request counting by name, and the fail-closed cases (no tip, or no commits listed), all unit-tested as `parse_pr_state_ignores_a_merged_pull_request_of_an_earlier_branch_with_the_same_name` in `src/worktree_reclaim.rs`; the PR badge's side of the same decision (`session/pr/001`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/reclaim/016 — A worktree whose copied team file was edited is kept.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/worktree_reclaim.rs`, synthetic `gh`).
+- **Agent:** none.
+- **Asserts:** `reclaim --yes` keeps a merged team worktree whose untracked copy of the team file was edited, and removes one whose copy is untouched.
+- **Does not assert:** a `git worktree remove` the user runs.
 - **Platform coverage:** mac+linux.
 
 #### daemon/observing

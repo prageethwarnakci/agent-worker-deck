@@ -63274,6 +63274,40 @@ mod tests {
         serde_json::to_value(panes).expect("serialize")
     }
 
+    /// Scenario: a saved team of a repository's main checkout is held, and the
+    /// daemon lists an interrupted team of the same configuration whose member
+    /// is in the worktree made for a team picked in that checkout. Whether the
+    /// saved team is still wanted is unknown, so it is not started by itself;
+    /// a member in an unrelated folder leaves it absent.
+    #[cfg(unix)]
+    #[spec("worktree/team/021")]
+    #[test]
+    fn team_021_a_listed_worktree_team_holds_back_the_saved_one_of_the_picked_folder() {
+        let team = PickedTeam::new();
+        let saved = team.held(&team.picked, "One");
+        let snap = saved.orchestration.as_ref().expect("a team");
+        let verdict = |folder: &str| {
+            let list: crate::interrupted_work::InterruptedList =
+                serde_json::from_value(serde_json::json!({
+                    "items": [{
+                        "id": "w-abcdefgh-0000000000000001",
+                        "kind": "orchestration", "name": "team",
+                        "last_entry": {"kind": "attempt_ended", "ts_ms": 1},
+                        "agents": [{
+                            "attempt": "run/1", "folder": folder,
+                            "restore": {"kind": "resume"},
+                        }],
+                    }],
+                    "incomplete": false, "omitted": 0,
+                }))
+                .expect("a list");
+            saved_team_verdict(snap, &team.picked, std::iter::empty(), Some(&list))
+        };
+
+        assert_eq!(verdict(&team.elsewhere), SavedTeamVerdict::Absent);
+        assert_eq!(verdict(&team.worktree), SavedTeamVerdict::Unknown);
+    }
+
     /// Scenario: a team works in its worktree while saved teams are held. A
     /// session save keeps the live team and leaves out one held under the
     /// folder it was picked in, keeping a second alike, one under another
