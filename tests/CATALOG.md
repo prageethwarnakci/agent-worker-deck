@@ -6118,6 +6118,148 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** that restarts older than `RESTART_WINDOW` stop counting.
 - **Platform coverage:** mac+linux.
 
+#### worktree/team
+
+##### worktree/team/001 — A new team worktree is cut from the latest default branch of `origin` (issue 114).
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** with a default branch named `trunk`, a commit on `origin` that was not fetched and the checkout on another branch, `../proj-one` is created on `agent/team-one` at origin's newest commit, carries the ownership marker, and the checkout does not move.
+- **Does not assert:** the start screen (`worktree/team/010`); `worktree reclaim` on the result.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/002 — Without a reachable `origin` the local default branch is used, and said.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** with no `origin` and with an unreachable one the worktree is cut from local `main` and the note says why; a branch already holding the name is left and `-2` is used; a team picked in a subfolder works in that subfolder.
+- **Does not assert:** a fetch that times out.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/003 — A worktree already there is reused as it is.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** its commit and uncommitted file are unchanged after `main` moves on, nothing is offered for removal and the note says it was reused.
+- **Does not assert:** the orchestrator's own workspace sync.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/004 — Something else at the path, and a second team, are refused.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a plain directory, a file, another clone and another repository's worktree are each refused, unchanged, with no branch made; a live team folder at or inside the worktree marks it taken, a folder sharing only the prefix or the main checkout does not.
+- **Does not assert:** the daemon's list of live teams (`worktree/team/010`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/005 — Outside git, in a linked worktree or with no commit, no worktree is made.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** none of the three gets a target; a subfolder of a main checkout does.
+- **Does not assert:** the form's text for them.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/006 — A missing team file is copied into the worktree and excluded.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** the untracked file is copied, neither checkout's `git status` shows it, `info/exclude` lists it and the note says so; a worktree file declaring the same team is left as it is.
+- **Does not assert:** a repository whose own ignore rules take the exclusion back.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/007 — A differing tracked team file is replaced, and on reuse the old one is saved.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** the picked text is written, git shows it changed and the note says so; the next replacement saves the old text as `saved-team-file-1.toml` in the worktree's git folder and names it.
+- **Does not assert:** what the orchestrator or `reclaim` then does with the changed tree.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/008 — Linked team files are copied as text and never followed outward.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a picked link to a file inside the repository arrives as a regular file; a worktree link is saved as its target and replaced; a subfolder linking out of the worktree is refused with nothing written outside and no worktree left.
+- **Does not assert:** a picked link leaving the repository (`team_worktree` unit tests).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/009 — An unused worktree is removed only while it holds no work.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** an untouched one goes with its branch; one with a new file and one whose branch moved stay.
+- **Does not assert:** a copied team file edited since (`team_worktree` unit tests).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/010 — The start screen opens a team in its own worktree and refuses a second one there.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** the form names `<repo>-orchestrator-1 (worktree)` before anything exists; both roles run there on `agent/team-orchestrator-1` at the checkout's commit (no `origin`) and the status line names the branch; no same-folder warning on the next open, and a name leading to the same folder is refused with the form kept and no third role.
+- **Does not assert:** `Esc` while the worktree is prepared; closing the team; a real agent.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/011 — Nothing of the project runs before its review is approved.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** with a `devbox.json`, a stand-in `devbox`, and an ssh command and checkout filter in the repository's git configuration, there is no worktree, branch or run of any of them while the review is open or after `Esc`; approving runs all three and starts both roles in the worktree.
+- **Does not assert:** a reused worktree, which is not removed (`worktree/team/003`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/012 — A worktree an agent works in is not removed.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** kept, with the reason, when an agent's folder is the worktree or inside it and when the folders are not known; removed when agents are only elsewhere.
+- **Does not assert:** the daemon's answer (`worktree/team/018`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/013 — A save leaves out one held team of the picked folder.
+- **Layer:** L1 (`src/ui.rs` unit tests, a real repository and team worktree in a tempdir with a mock pane controller).
+- **Agent:** none.
+- **Asserts:** one for one by the picked folder, the worktree's own first; another title or folder stays.
+- **Does not assert:** the TUI's startup restore.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/014 — Closing the tab consumes one held team of the picked folder.
+- **Layer:** L1 (`src/ui.rs` unit tests, a real repository and team worktree in a tempdir with a mock pane controller).
+- **Agent:** none.
+- **Asserts:** one for one by the picked folder, the worktree's own first; another title or folder stays.
+- **Does not assert:** the worktree on disk (`worktree/team/016`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/015 — A rebuilt tab holds one saved team of the picked folder.
+- **Layer:** L1 (`src/ui.rs` unit tests, a real repository and team worktree in a tempdir with a mock pane controller).
+- **Agent:** none.
+- **Asserts:** one of two alike is claimed; another title or folder claims none.
+- **Does not assert:** a real daemon restart.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/016 — Closing a team keeps its worktree.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** after Ctrl+W on the team's tab the roles are gone and the worktree and branch stay.
+- **Does not assert:** `worktree reclaim`.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/017 — Esc while preparing leaves no worktree.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** with the preparation held in a stand-in `devbox`, `Esc` cancels, and the worktree and branch are removed once it ends.
+- **Does not assert:** cancelling during the fetch or checkout.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/018 — A cancelled start keeps a worktree an agent works in.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** an agent another client started in the worktree keeps it and its branch, and the status line says so.
+- **Does not assert:** a daemon that does not answer (`worktree/team/012`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/019 — Asking which repository a folder belongs to fetches nothing.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** on a partial clone lacking its checked-out commit, the repository is found and the configured ssh command does not run.
+- **Does not assert:** the New agent form.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/020 — A refused team file keeps a worktree an agent works in.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** kept, with the reason, when an agent works in it or that is not known; removed otherwise.
+- **Does not assert:** the daemon's answer (`worktree/team/018`).
+- **Platform coverage:** mac+linux.
+
 #### worktree/reclaim
 
 ##### worktree/reclaim/001 — `dot-agent-deck worktree list` succeeds in a git repo and names the worktree it examined.
@@ -11120,7 +11262,7 @@ without depending on the config struct API.
 ##### dispatch/single/001 — A `--single` unit runs the command its dispatcher was started with, as its dispatcher's agent, instead of the deck's `default_command` (issue #1602).
 - **Layer:** L2 PTY-attached, lane 1 (`TuiDeck` on the `minimal` fixture) driving the real new-pane form with a typed Command, then the REAL `dot-agent-deck dispatch --single` CLI through the deck's hook socket.
 - **Agent:** none. Two shell stand-ins that each record `<which>|<cwd>` to a launch log and then `exec cat`: the deck's `default_command`, and the caller's Command — a launcher whose name reveals no agent, standing in for `devbox run agent`, which announces itself as Claude Code through a real `dot-agent-deck hook` call only when an untracked marker sits in its directory. The marker is written after the fixture commit, so the caller announces and the unit, whose worktree is a HEAD checkout, does not.
-- **Asserts:** precondition, the caller registers, prints its ready marker and is recorded as Claude Code; the dispatch CLI succeeds; the launcher starts in the unit's worktree and the default command never starts anywhere; the unit's `ListAgents` record carries `agent_type = claude_code`, which only the dispatcher could have supplied because the unit never announced. Verified RED against the code before the fix: the launch log read `default|<worktree>`.
+- **Asserts:** precondition, the caller registers, prints its ready marker and is recorded as Claude Code; the dispatch CLI succeeds; the launcher starts in the unit's worktree and the default command never starts anywhere; with an `origin` whose default branch differs from the caller's `HEAD`, the unit's worktree is on `agent/dispatch-<unit>` at the caller's `HEAD` (issue 114 leaves `dispatch` as it was); the unit's `ListAgents` record carries `agent_type = claude_code`, which only the dispatcher could have supplied because the unit never announced. Verified RED against the code before the fix: the launch log read `default|<worktree>`.
 - **Does not assert:** the precedence order itself (`dispatch::tests::a_single_unit_runs_its_dispatchers_command_as_its_dispatchers_agent`, `…_falls_back_to_default_then_claude`); that the registry keeps the configured command rather than the wrapped exec line (`agent_pty::spawn_tests::configured_launch_of_reports_the_configured_command_and_its_agent`); a real agent or a real `devbox run`.
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]`; the stand-ins are POSIX shell).
 

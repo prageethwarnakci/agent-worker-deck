@@ -292,6 +292,8 @@ pub mod tab;
 pub mod tab_layout;
 pub mod task_completion;
 pub mod team_restore;
+// Issue 114: the worktree a team opened from the start screen works in.
+pub mod team_worktree;
 pub mod work_done_text;
 // PRD #1741: agent-run telemetry over OTLP, off unless an endpoint is set.
 pub mod telemetry;
