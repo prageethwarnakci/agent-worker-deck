@@ -124,6 +124,8 @@ pub enum Action {
     DismissWhatsNew,
     /// Issue #12: show or hide the cards' agent badges (command mode).
     ToggleAgentBadge,
+    /// Issue #104: cycle the tab's card view (command mode).
+    CycleCardView,
 }
 
 /// Static description of one action: which section it lives in, its config
@@ -498,6 +500,14 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "toggle_agent_badge",
         default: "b",
         description: "Show / hide agent badge",
+    },
+    // Issue #104: in a pane `Ctrl+a` still goes to the program.
+    ActionSpec {
+        action: Action::CycleCardView,
+        section: Section::Dashboard,
+        name: "cycle_card_view",
+        default: "Ctrl+a",
+        description: "Next card view",
     },
 ];
 

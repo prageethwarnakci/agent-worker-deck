@@ -2628,6 +2628,8 @@ struct UiState {
     /// a mouse Down/Up AFTER the button/tab rects — a single click selects the
     /// card, a double-click focuses its pane.
     card_rects: Vec<(usize, Rect)>,
+    /// Issue #104: each tab's card view and what its last frame drew.
+    card_views: card_views::CardViews,
     /// PRD #80 M5: screen rects of the clickable buttons in the currently
     /// shown modal/overlay (quit-confirm, config-gen, star-prompt, help),
     /// paired with the [`Action`] each fires. Repopulated each render by
@@ -3449,6 +3451,7 @@ impl UiState {
             tab_close_rects: Vec::new(),
             tab_header_rects: Vec::new(),
             card_rects: Vec::new(),
+            card_views: Default::default(),
             modal_button_rects: Vec::new(),
             picker_button_rects: Vec::new(),
             picker_row_rects: Vec::new(),
@@ -7561,6 +7564,10 @@ pub enum Action {
     /// Issue #12: show or hide the cards' agent badges (command-mode
     /// `toggle_agent_badge` key, default `b`).
     ToggleAgentBadge,
+    /// Issue #104: the tab's next card view.
+    CycleCardView,
+    /// Issue #104: a click on `+N idle` or `hide idle`.
+    ToggleIdleCards,
     /// PRD #385 M5: open copy mode on the focused pane (command-mode
     /// `copy_mode` key, default `v`).
     EnterCopyMode,
@@ -12101,6 +12108,8 @@ fn handle_normal_key(
                 None => 0,
                 Some(i) => (i + 1) % total,
             });
+            ui.card_views
+                .skip_hidden(&mut ui.selected_index, total, true);
         }
         return Action::Continue;
     }
@@ -12112,6 +12121,8 @@ fn handle_normal_key(
                 None => total - 1,
                 Some(i) => (i + total - 1) % total,
             });
+            ui.card_views
+                .skip_hidden(&mut ui.selected_index, total, false);
         }
         return Action::Continue;
     }
@@ -12179,6 +12190,9 @@ fn handle_normal_key(
     // Issue #12: the cards' agent badges (default `b`).
     if kb.matches(KbAction::ToggleAgentBadge, &key) {
         return Action::ToggleAgentBadge;
+    }
+    if kb.matches(KbAction::CycleCardView, &key) {
+        return Action::CycleCardView;
     }
     // PRD #1666 §6.4: the selected card's deck messages waiting on Retry or
     // Cancel (default `i`). The dispatcher resolves the card.
@@ -16094,6 +16108,10 @@ fn dispatch_action(
                 reader.request(DAEMON_REQUEST_TIMEOUT);
             }
         }
+        Action::CycleCardView => ui.card_views.cycle(deck_key(tab_manager.active_tab())),
+        Action::ToggleIdleCards => ui
+            .card_views
+            .toggle_idle(deck_key(tab_manager.active_tab())),
         Action::ToggleAgentBadge => {
             ui.agent_badge_hidden = !ui.agent_badge_hidden;
             let shown = if ui.agent_badge_hidden {
@@ -23185,6 +23203,7 @@ pub fn run_tui(
             clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
             ui.orchestration_tab_panes = tab_manager.orchestration_tab_panes();
             ui.split_stage = tab_manager.split_stage();
+            ui.card_views.show(deck_key(tab_manager.active_tab()));
             note_orchestrations_seen(&mut ui, pane.as_ref());
             note_dispatchers_seen(&mut ui, pane.as_ref());
             draw_frame(
@@ -23849,6 +23868,11 @@ pub fn run_tui(
                                             mouse.column,
                                             mouse.row,
                                         )
+                                    })
+                                    .or_else(|| {
+                                        ui.card_views
+                                            .toggle_at(mouse.column, mouse.row)
+                                            .then_some(Action::ToggleIdleCards)
                                     });
                         }
                         action
@@ -26035,6 +26059,21 @@ fn render_card_grid(
     // Issue #33: [`AppState::observing_agents`].
     observing_agents: &HashSet<String>,
 ) -> Rect {
+    // Issue #104: this repository's card views; Classic is what follows.
+    let deck = card_views::Deck {
+        sessions,
+        session_ids,
+        total_sessions,
+        tick,
+        now,
+        orchestrator_seats,
+        dispatcher_labels,
+        observing_agents,
+    };
+    if let Some(stats_area) = card_views::render(frame, area, ui, &deck) {
+        return stats_area;
+    }
+
     // 1 row for the title + 1 row for the stats bar at the bottom of the deck.
     let available_for_cards = area.height.saturating_sub(2);
     let GridLayout { cols, density } =
@@ -26474,6 +26513,7 @@ fn render_frame(
     // means non-dashboard views (and the zero-card dashboard) leave no stale
     // card rects for the mouse hit-test.
     ui.card_rects.clear();
+    ui.card_views.clear_frame();
 
     // PRD #313: is this frame's tab zoomed? Resolved once here and threaded into
     // every `render_terminal_panes` call below, so the three Cards paths (no
@@ -71481,6 +71521,9 @@ mod interrupted_work_view;
 // PRD #2905: the What's new hint, its list and Ask your agent.
 #[path = "ui_whats_new.rs"]
 mod whats_new_view;
+
+// This repository's card views (issue #104).
+mod card_views;
 
 // PRD #2974: the startup notice.
 #[path = "ui_startup_notice.rs"]
