@@ -1,0 +1,69 @@
+# Fixture for dashboard/density/013: an orchestrator and fifteen workers, each
+# running `cat` so the role panes stay open. No real LLM tokens spent.
+[[orchestrations]]
+name = "many-workers"
+
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "cat"
+start = true
+
+[[orchestrations.roles]]
+name = "worker-01"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-02"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-03"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-04"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-05"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-06"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-07"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-08"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-09"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-10"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-11"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-12"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-13"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-14"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-15"
+command = "cat"

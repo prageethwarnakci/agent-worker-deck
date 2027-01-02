@@ -4734,93 +4734,16 @@ fn density_005_spacious_idle_shows_flashing_dot_over_card_content() {
     insta::assert_snapshot!(flash_on);
 }
 
-/// Replicate the renderer's tier selection using the public
-/// `rendered_height` seam: pick the largest tier whose stacked card rows fit
-/// in `avail`, falling back to Compact. For a width that holds one card column this is what
-/// `src/ui.rs::choose_grid_layout` picks (issue #1568's Minimal tier included), so
-/// the orchestration capacity test tracks the same selection the renderer uses
-/// without depending on the private function.
-fn pick_density(n_decks: usize, cols: usize, avail: u16) -> CardDensityKind {
-    let rows = n_decks.div_ceil(cols.max(1)) as u16;
-    for density in [
-        CardDensityKind::Spacious,
-        CardDensityKind::Normal,
-        CardDensityKind::Compact,
-        CardDensityKind::Minimal,
-    ] {
-        if rows * density.rendered_height() <= avail {
-            return density;
-        }
-    }
-    CardDensityKind::Compact
-}
-
-/// Scenario: Model the single-column orchestration deck card area (the ~34%
-/// width column → one grid column) at a typical terminal where ~48 rows are
-/// available for cards, and compute the renderer's own capacity
-/// (`visible_rows = available / card_height`) for 7 decks; assert all 7 fit
-/// without scrolling and that the 7th deck actually renders in the visible
-/// slice, while a much larger deck count still engages scrolling. This locks in
-/// PRD #147: with the content-derived Compact height of 6, 48 / 6 = 8 rows fit
-/// so all 7 decks show. Before #147 the hardcoded Compact height of 7 fit only
-/// 48 / 7 = 6 rows, dropping the 7th deck to a scroll — the regression this
-/// test guards against.
+/// Scenario: Render 7 and then 20 cards into a 64-column card column with 48
+/// lines. Every card is on screen both times, with no scroll marker.
 #[spec("orchestration/layout/001")]
 #[test]
 fn layout_001_seven_decks_fit_single_column() {
-    // PRD #147 M2: on the orchestration tab decks stack in one column and
-    // density bottoms out at Compact. The renderer fits
-    // `visible_rows = available_for_density / card_height` rows (src/ui.rs
-    // ~7861); the rest scroll. We mirror that math through the public
-    // `rendered_height` seam, then confirm it with a real card render.
-
-    // Card-area rows available for cards (production: dashboard_area.height - 2,
-    // i.e. a ~50-row card column).
-    const AVAILABLE: u16 = 48;
-    const COLS: usize = 1;
-    const DECKS: usize = 7;
-
-    let density = pick_density(DECKS, COLS, AVAILABLE);
-    let card_height = density.rendered_height();
-    let visible_rows = (AVAILABLE / card_height).max(1) as usize;
-
-    // (1) Capacity: all 7 decks must fit in the single column with no scrolling.
-    assert!(
-        visible_rows >= DECKS,
-        "all {DECKS} orchestration decks must fit without scrolling at \
-         card-area height {AVAILABLE} (density={density:?}, card_height={card_height}); \
-         only {visible_rows} fit"
-    );
-
-    // (2) Buffer proof: the orchestration renderer draws only the first
-    //     `visible_rows` of the deck rows (src/ui.rs ~7871); render that visible
-    //     slice as real cards and assert the 7th deck shows. If the cards were
-    //     too tall to all fit, the 7th would be scrolled off and absent.
-    let visible = visible_rows.min(DECKS);
-    let session = filled_session();
-    let names: Vec<String> = (1..=visible).map(|i| format!("deck-{i}")).collect();
-    let cards: Vec<(&SessionState, Option<&str>)> =
-        names.iter().map(|n| (&session, Some(n.as_str()))).collect();
-    // PRD #113: `selected` is `Option<usize>`; this capacity test highlights
-    // nothing, so pass `None` (the old out-of-range `usize::MAX` sentinel).
-    let buffer = render_dashboard_cards_to_buffer(&cards, None, density, 0, render_now(), 64);
-    let text = buffer_to_text(&buffer);
-    assert!(
-        text.contains("deck-7"),
-        "the 7th orchestration deck must render in the visible card area \
-         (rendered {visible} of {DECKS} decks):\n{text}"
-    );
-
-    // (3) Over-correction guard: a deck count well past the (now tighter)
-    //     capacity must still engage scrolling — the fix right-sizes the cards,
-    //     it does not remove scrolling for genuinely too-many decks.
-    const MANY: usize = 20;
-    let many_density = pick_density(MANY, COLS, AVAILABLE);
-    let many_visible = (AVAILABLE / many_density.rendered_height()).max(1) as usize;
-    assert!(
-        many_visible < MANY,
-        "with {MANY} decks scrolling must still engage (only {many_visible} fit)"
-    );
+    for count in [7, 20] {
+        let rendered = fit_deck(&numbered_sessions(count), Some(0), 64, 48);
+        name_lines(&rendered, &card_names(count));
+        assert_no_scroll_marker(&rendered);
+    }
 }
 
 /// The longest prefix of `s` that fits in `max` bytes without splitting a
@@ -5725,68 +5648,93 @@ fn drawn_columns(rendered: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Scenario: Render the reported seven-role orchestration into a 90x27 deck —
-/// too short for seven single-column cards at any density — and assert every one
-/// of the seven role names is on screen. A 90x60 control deck, which already
-/// fitted them before the fix, renders the same seven.
+/// Render `sessions` as the deck's card column, `card_lines` lines below the
+/// title row (the deck area adds the title and stats rows), with `selected`
+/// highlighted. Returns the buffer as text.
+fn fit_deck(
+    sessions: &[SessionState],
+    selected: Option<usize>,
+    width: u16,
+    card_lines: u16,
+) -> String {
+    let cards = as_cards(sessions);
+    let (buffer, _) =
+        render_card_grid_to_buffer(&cards, selected, 0, render_now(), width, card_lines + 2);
+    buffer_to_text(&buffer)
+}
+
+/// `count` idle role cards named `card-01`, `card-02`, …
+fn numbered_sessions(count: usize) -> Vec<SessionState> {
+    (1..=count)
+        .map(|n| role_session(n, &format!("card-{n:02}")))
+        .collect()
+}
+
+fn card_names(count: usize) -> Vec<String> {
+    (1..=count).map(|n| format!("card-{n:02}")).collect()
+}
+
+/// The buffer line carrying each of `names`, in order; panics on a hidden card.
+fn name_lines(rendered: &str, names: &[String]) -> Vec<usize> {
+    names
+        .iter()
+        .map(|name| {
+            rendered
+                .lines()
+                .position(|line| line.contains(name.as_str()))
+                .unwrap_or_else(|| panic!("card {name:?} is hidden:\n{rendered}"))
+        })
+        .collect()
+}
+
+/// How many of [`REPORTED_ROLES`] share the busiest buffer line: the drawn
+/// column count, whether or not the cards have borders.
+fn drawn_name_columns(rendered: &str) -> usize {
+    rendered
+        .lines()
+        .map(|line| {
+            REPORTED_ROLES
+                .iter()
+                .filter(|role| line.contains(*role))
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn assert_no_scroll_marker(rendered: &str) {
+    let title = rendered.lines().next().expect("a rendered title row");
+    assert!(
+        !title.contains('↓') && !title.contains('↑'),
+        "the card column never scrolls, so the title carries no marker:\n{rendered}"
+    );
+}
+
+/// Scenario: Render the reported seven-role orchestration into a 90x27 deck,
+/// where one column gives each card three lines or more. All seven cards are
+/// drawn with borders in one column, since a second column is only taken when
+/// it is needed to keep cards bordered.
 #[spec("dashboard/grid/001")]
 #[test]
 fn grid_001_short_deck_still_paints_every_role() {
     let sessions = reported_role_sessions();
-    let cards = as_cards(&sessions);
-
-    // The reported geometry. 27 rows less the title and stats-bar rows leaves
-    // 25 for cards; seven single-column Compact cards need 7*6 = 42, so the old
-    // width-only column choice sliced to the rows that fit and painted
-    // `orchestrator … releaser`, dropping `researcher` and `documenter`. Two
-    // columns need only 7.div_ceil(2) * 6 = 24 rows, and 90 columns is two cards
-    // of 45 — comfortably past MIN_CARD_W.
-    let (buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 90, 27);
-    let rendered = buffer_to_text(&buffer);
+    let rendered = fit_deck(&sessions, Some(0), 90, 25);
 
     for role in REPORTED_ROLES {
-        assert!(
-            rendered.contains(role),
-            "every role of a seven-role orchestration must be painted on a 90x27 deck; \
-             `{role}` is missing:\n{rendered}"
-        );
+        assert!(rendered.contains(role), "`{role}` is missing:\n{rendered}");
     }
-    assert_eq!(
-        drawn_cards(&rendered),
-        REPORTED_ROLES.len(),
-        "no card may be sliced off when a layout exists that fits them all:\n{rendered}"
-    );
+    assert_eq!(drawn_cards(&rendered), REPORTED_ROLES.len(), "{rendered}");
     assert_eq!(
         drawn_columns(&rendered),
-        2,
-        "fitting seven cards in 25 rows takes a second column:\n{rendered}"
-    );
-    insta::assert_snapshot!(rendered);
-
-    // Control: the same seven roles on a deck tall enough that one column always
-    // fitted them. If this one failed too, the fixture — not the height — would
-    // be what the assertion above is really measuring.
-    let (tall_buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 90, 60);
-    let tall = buffer_to_text(&tall_buffer);
-    for role in REPORTED_ROLES {
-        assert!(
-            tall.contains(role),
-            "control: a tall deck must still paint `{role}`:\n{tall}"
-        );
-    }
-    assert_eq!(
-        drawn_columns(&tall),
         1,
-        "control: a deck that already fits one column must keep one column — \
-         widening is only ever spent on completeness:\n{tall}"
+        "25 lines give seven bordered cards in one column:\n{rendered}"
     );
-    assert_eq!(drawn_cards(&tall), REPORTED_ROLES.len());
+    assert_no_scroll_marker(&rendered);
 }
 
-/// Scenario: Sweep deck geometries from one column to an escalated two, and for
-/// each compare `UiState::columns` — the value left/right card navigation reads
-/// — against the number of card columns actually drawn in the buffer. Selection
-/// movement and the rendered grid must never disagree about the column count.
+/// Scenario: Sweep deck geometries, with and without borders, and for each
+/// compare `UiState::columns` (the value left/right card navigation reads)
+/// against the number of card columns the names are drawn in.
 #[spec("dashboard/grid/002")]
 #[test]
 fn grid_002_nav_columns_match_the_drawn_grid() {
@@ -5794,27 +5742,12 @@ fn grid_002_nav_columns_match_the_drawn_grid() {
 
     // (cards, width, height, what the case exercises)
     let cases: [(usize, u16, u16, &str); 6] = [
-        (3, 90, 40, "narrow deck, everything fits in one column"),
-        (
-            7,
-            90,
-            60,
-            "narrow deck, tall enough for seven single-column cards",
-        ),
-        (
-            7,
-            90,
-            27,
-            "narrow deck escalated to two columns to fit all seven",
-        ),
+        (3, 90, 40, "narrow deck, one column"),
+        (7, 90, 60, "narrow deck, tall cards in one column"),
+        (7, 90, 16, "narrow deck widened to keep borders"),
         (7, 120, 27, "wide deck already at two columns"),
         (7, 200, 20, "three columns from width alone"),
-        (
-            7,
-            90,
-            12,
-            "nothing fits — the grid stays sliced at one column",
-        ),
+        (7, 90, 12, "one-line cards without borders"),
     ];
 
     for (count, width, height, what) in cases {
@@ -5824,66 +5757,111 @@ fn grid_002_nav_columns_match_the_drawn_grid() {
         let rendered = buffer_to_text(&buffer);
         assert_eq!(
             probe.nav_columns,
-            drawn_columns(&rendered),
-            "{what}: card navigation reads {} columns while {} were drawn at {width}x{height} \
-             — arrow-key movement would step somewhere the user is not looking:\n{rendered}",
-            probe.nav_columns,
-            drawn_columns(&rendered),
+            drawn_name_columns(&rendered),
+            "{what}: navigation and the drawn grid disagree at {width}x{height}:\n{rendered}"
         );
     }
 }
 
-/// Scenario: Render seven roles into a 90x12 deck, too small for them at any
-/// column count the width allows, and assert the one card that does fit is
-/// accompanied by a `(↓6)` marker in the title. A hidden role must never be
-/// silently indistinguishable from a role that failed to start.
+/// Scenario: Render seven roles with only five lines for cards, so there are
+/// more cards than lines. Four cards and a `+3 more` line are drawn with no
+/// scroll marker, and selecting the last card keeps it among the visible ones.
+/// With seven lines every card is shown and there is no `more` line.
 #[spec("dashboard/grid/003")]
 #[test]
-fn grid_003_unavoidable_overflow_is_signalled() {
+fn grid_003_more_cards_than_lines_end_with_a_more_count() {
     let sessions = reported_role_sessions();
-    let cards = as_cards(&sessions);
+    let visible = |rendered: &str| {
+        REPORTED_ROLES
+            .iter()
+            .filter(|role| rendered.contains(*role))
+            .count()
+    };
 
-    // 12 rows less title and stats bar leaves 10: one Compact card. Two columns
-    // of Minimal would need 7.div_ceil(2) * 3 = 12, so no layout 90 columns
-    // allows fits.
-    let (buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 90, 12);
-    let rendered = buffer_to_text(&buffer);
-    let title = rendered.lines().next().expect("a rendered title row");
+    for selected in [0, 6] {
+        let rendered = fit_deck(&sessions, Some(selected), 90, 5);
+        assert_eq!(visible(&rendered), 4, "four of seven fit:\n{rendered}");
+        assert!(rendered.contains("+3 more"), "{rendered}");
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.starts_with('┃') && line.contains(REPORTED_ROLES[selected])),
+            "the selected card {selected} stays visible and marked:\n{rendered}"
+        );
+        assert_no_scroll_marker(&rendered);
+        assert!(rendered.contains("7 agent(s)"), "{rendered}");
+    }
 
+    let rendered = fit_deck(&sessions, Some(0), 90, 7);
+    assert_eq!(visible(&rendered), 7, "{rendered}");
+    assert!(!rendered.contains("more"), "{rendered}");
+}
+
+/// Scenario: Render decks of 5, 8, 10, 20 and 40 cards with 40 lines for
+/// cards, then 16 cards followed by 5 (as when cards close). Every card is
+/// drawn, each takes an equal share of the lines, no card is hidden, and a
+/// scroll offset left over from earlier changes nothing. Seven cards, which do
+/// not divide 40, give the odd lines to the earlier cards.
+#[spec("dashboard/grid/005")]
+#[test]
+fn grid_005_every_card_takes_an_equal_share_of_the_column() {
+    // Every case divides exactly, so no line is left over.
+    for (count, each) in [(5, 8), (8, 5), (10, 4), (20, 2), (40, 1), (16, 2), (5, 8)] {
+        let sessions = numbered_sessions(count);
+        let rendered = fit_deck(&sessions, Some(0), 80, (count * each) as u16);
+        let lines = name_lines(&rendered, &card_names(count));
+        assert!(
+            lines.windows(2).all(|pair| pair[1] - pair[0] == each),
+            "{count} cards: each must take {each} lines, names on {lines:?}:\n{rendered}"
+        );
+        if each >= 3 {
+            assert_eq!(
+                single_column_card_heights(&rendered),
+                vec![each; count],
+                "{count} cards:\n{rendered}"
+            );
+        } else {
+            assert_eq!(drawn_cards(&rendered), 0, "no borders:\n{rendered}");
+        }
+        assert_no_scroll_marker(&rendered);
+
+        let cards = as_cards(&sessions);
+        let height = (count * each) as u16 + 2;
+        let (stale, _) = render_card_grid_to_buffer(&cards, Some(0), 9, render_now(), 80, height);
+        assert_eq!(
+            buffer_to_text(&stale),
+            rendered,
+            "{count} cards, stale offset"
+        );
+    }
+
+    let rendered = fit_deck(&numbered_sessions(7), Some(0), 80, 40);
     assert_eq!(
-        drawn_cards(&rendered),
-        1,
-        "fixture must genuinely overflow — six of the seven cards unpainted — \
-         or this test proves nothing:\n{rendered}"
+        single_column_card_heights(&rendered),
+        vec![6, 6, 6, 6, 6, 5, 5],
+        "{rendered}"
     );
-    assert!(
-        title.contains("(↓6)"),
-        "a sliced grid must count the cards it is not showing in its title:\n{title}"
-    );
-    assert!(
-        title.contains("7 agent(s)"),
-        "the title must still name the full role count:\n{title}"
-    );
-    assert_eq!(
-        drawn_columns(&rendered),
-        1,
-        "when no layout fits, the deck keeps the columns it has always had — \
-         narrowing every card buys nothing once completeness is out of reach:\n{rendered}"
-    );
-    insta::assert_snapshot!(rendered);
+}
 
-    // Scrolled to the bottom: the marker must flip to counting what is above.
-    let (scrolled, _) = render_card_grid_to_buffer(&cards, Some(6), 0, render_now(), 90, 12);
-    let scrolled_title = buffer_to_text(&scrolled)
-        .lines()
-        .next()
-        .expect("a rendered title row")
-        .to_string();
-    assert!(
-        scrolled_title.contains("(↑6)"),
-        "selecting the last card scrolls six cards above the window, and the \
-         title must say so:\n{scrolled_title}"
-    );
+/// Scenario: Render seven roles on a 90-column deck. With 14 lines a second
+/// column is taken because it keeps the cards bordered; with 10 lines no column
+/// count can, so the deck stays at one column of one-line cards.
+#[spec("dashboard/grid/006")]
+#[test]
+fn grid_006_widening_is_spent_only_on_keeping_borders() {
+    let sessions = reported_role_sessions();
+
+    let rendered = fit_deck(&sessions, Some(0), 90, 14);
+    assert_eq!(drawn_columns(&rendered), 2, "{rendered}");
+    assert_eq!(drawn_cards(&rendered), 7, "{rendered}");
+
+    let rendered = fit_deck(&sessions, Some(0), 90, 10);
+    assert_eq!(drawn_cards(&rendered), 0, "{rendered}");
+    assert_eq!(drawn_name_columns(&rendered), 1, "{rendered}");
+    for role in REPORTED_ROLES {
+        assert!(rendered.contains(role), "`{role}` is hidden:\n{rendered}");
+    }
+    assert_no_scroll_marker(&rendered);
 }
 
 // ---------------------------------------------------------------------------
@@ -5930,8 +5908,8 @@ fn card_rows<'a>(rendered: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 /// Scenario: Render the seven-role orchestration into a 79-column deck — one
-/// column, since 79 columns cannot hold two cards — that is 25 rows tall, too
-/// short for seven 6-row Compact cards. Every card is drawn at 3 rows with its
+/// column, since 79 columns cannot hold two cards — that is 23 rows tall, three
+/// lines for each of the seven cards. Every card is drawn at 3 rows with its
 /// status on the top border, its name and `Dir:` on the one row, and `Last:` /
 /// `Tools:` counters on the bottom border, and nothing scrolls. A 44-row control
 /// deck, where Compact fits, still draws every card at Compact's 6 rows.
@@ -5957,8 +5935,8 @@ fn density_006_minimal_cards_replace_scrolling_when_compact_cannot_fit() {
     );
     insta::assert_snapshot!("density_006_compact_control", control);
 
-    // 25 rows leaves 23: seven Compact cards need 42, seven Minimal cards 21.
-    let (buffer, probe) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 25);
+    // 23 rows leave 21 lines for cards: three for each of seven.
+    let (buffer, probe) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 23);
     let rendered = buffer_to_text(&buffer);
     let title = rendered.lines().next().expect("a rendered title row");
 
@@ -5992,7 +5970,6 @@ fn density_006_minimal_cards_replace_scrolling_when_compact_cannot_fit() {
             "{role}: the bottom border keeps its counters:\n{rendered}"
         );
     }
-    insta::assert_snapshot!("density_006_minimal", rendered);
 }
 
 /// Scenario: Render the seven-role deck at the Minimal height with the second
@@ -6014,7 +5991,7 @@ fn density_007_minimal_status_row_takes_the_dir_rows_place() {
     sessions[2].orchestration_orphaned = true;
     let cards = as_cards(&sessions);
 
-    let (buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 25);
+    let (buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 23);
     let rendered = buffer_to_text(&buffer);
     assert_eq!(
         single_column_card_heights(&rendered),
@@ -6052,34 +6029,207 @@ fn density_007_minimal_status_row_takes_the_dir_rows_place() {
             "{role}: a card with no status row keeps its Dir row:\n{rendered}"
         );
     }
-    insta::assert_snapshot!(rendered);
 }
 
-/// Scenario: Render the seven-role deck into a 79x20 deck, too short for seven
-/// cards even at the 3-row Minimal height. The grid scrolls exactly as it did
-/// before Minimal existed: three 6-row Compact cards are drawn and the title
-/// counts the four below the window.
+/// Scenario: Render the seven-role deck with 14 lines for cards and the second
+/// card selected. Every card is two lines without borders: number, name and
+/// status, then an indented agent type and directory. The selected card has a
+/// thick bar at its left edge.
 #[spec("dashboard/density/008")]
 #[test]
-fn density_008_a_deck_too_large_for_minimal_scrolls_at_compact() {
+fn density_008_a_deck_too_large_for_borders_uses_two_line_rows() {
     let sessions = reported_role_sessions();
-    let cards = as_cards(&sessions);
+    let rendered = fit_deck(&sessions, Some(1), 79, 14);
+    let lines: Vec<&str> = rendered.lines().collect();
 
-    // 20 rows leaves 18: seven Minimal cards need 21.
-    let (buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 20);
-    let rendered = buffer_to_text(&buffer);
-    let title = rendered.lines().next().expect("a rendered title row");
+    assert_eq!(drawn_cards(&rendered), 0, "no borders:\n{rendered}");
+    assert_no_scroll_marker(&rendered);
+    for (i, role) in REPORTED_ROLES.iter().enumerate() {
+        let first = lines[1 + 2 * i];
+        let second = lines[2 + 2 * i];
+        let opening = first.trim_start_matches(['┃', '▸', ' ']);
+        assert!(
+            opening.starts_with(&format!("{} {role}", i + 1)),
+            "{role}: line 1 opens with number and name:\n{rendered}"
+        );
+        assert!(
+            first.trim_end().ends_with("Idle"),
+            "{role}: status at the right of line 1:\n{rendered}"
+        );
+        assert!(
+            second.starts_with([' ', '┃']) && second.contains("ClaudeCode"),
+            "{role}: line 2 is indented and names the agent:\n{rendered}"
+        );
+        assert!(
+            second.contains("dot-agent-deck"),
+            "{role}: line 2 names the directory:\n{rendered}"
+        );
+        assert_eq!(
+            first.starts_with('┃'),
+            i == 1,
+            "{role}: only the selected card has the thick bar:\n{rendered}"
+        );
+    }
+}
 
-    assert_eq!(
-        single_column_card_heights(&rendered),
-        vec![6; 3],
-        "an overflowing deck keeps Compact's 6-row cards, three of which fit:\n{rendered}"
+/// Scenario: Render one card with three prompts and three tools at every height
+/// from 3 to 14 lines. The card fills the column with a border, and its inner
+/// lines gain, in order, the directory row, the last prompt, one to three tool
+/// lines, a blank separator and the second and third prompts.
+#[spec("dashboard/density/010")]
+#[test]
+fn density_010_a_bordered_card_fills_the_height_it_is_given() {
+    const BASH: &str = "Bash — cargo test";
+    const EDIT: &str = "Edit — src/ui.rs";
+    const READ: &str = "Read — src/main.rs";
+    const LAST: &str = "Prmt: third prompt";
+    let session = filled_session();
+
+    for height in 3..=14u16 {
+        let expected: Vec<&str> = match height {
+            3 => vec!["fill"],
+            4 => vec!["fill", "Dir:"],
+            5 => vec!["fill", "Dir:", LAST],
+            6 => vec!["fill", "Dir:", LAST, BASH],
+            7 => vec!["fill", "Dir:", LAST, EDIT, BASH],
+            8 => vec!["fill", "Dir:", LAST, READ, EDIT, BASH],
+            9 => vec!["fill", "Dir:", LAST, "", READ, EDIT, BASH],
+            10 => vec![
+                "fill",
+                "Dir:",
+                "Prmt: second prompt",
+                "third prompt",
+                "",
+                READ,
+                EDIT,
+                BASH,
+            ],
+            _ => vec![
+                "fill",
+                "Dir:",
+                "Prmt: first prompt",
+                "second prompt",
+                "third prompt",
+                "",
+                READ,
+                EDIT,
+                BASH,
+            ],
+        };
+        let cards = [(&session, Some("fill"))];
+        let (buffer, _) = render_card_grid_to_buffer(&cards, None, 0, render_now(), 80, height + 2);
+        let rendered = buffer_to_text(&buffer);
+        assert_eq!(
+            single_column_card_heights(&rendered),
+            vec![usize::from(height)],
+            "the only card takes all {height} lines:\n{rendered}"
+        );
+        let inner: Vec<&str> = rendered
+            .lines()
+            .skip(2)
+            .take(usize::from(height) - 2)
+            .map(|line| line.trim_end().trim_matches('│').trim_end())
+            .collect();
+        for (i, line) in inner.iter().enumerate() {
+            let needle = expected.get(i).copied().unwrap_or("");
+            if needle.is_empty() {
+                assert!(line.is_empty(), "height {height}, line {i}:\n{rendered}");
+            } else {
+                assert!(
+                    line.contains(needle),
+                    "height {height}, line {i} must carry {needle:?}:\n{rendered}"
+                );
+            }
+        }
+        if height == 3 {
+            assert!(inner[0].contains("Dir:"), "one inner line:\n{rendered}");
+        }
+    }
+}
+
+/// A question an agent raised at [`render_now`] and still waits on.
+fn waiting_question() -> dot_agent_deck::question::PendingQuestion {
+    dot_agent_deck::question::claude_permission_request(
+        "q-fit".to_string(),
+        "Bash",
+        None,
+        Some("touch x".into()),
+        None,
+        None,
+        render_now().timestamp_millis(),
+        None,
+    )
+    .question
+}
+
+/// Four cards for the small-card tests: plain, with two queued messages,
+/// orphaned, and waiting on a question.
+fn small_card_sessions() -> Vec<SessionState> {
+    let mut queued = inbox_card_session(2, 0, false);
+    queued.display_name = Some("card-02".to_string());
+    let mut orphaned = role_session(3, "card-03");
+    orphaned.orchestration_orphaned = true;
+    let mut asking = role_session(4, "card-04");
+    asking.status = SessionStatus::WaitingForInput;
+    asking.pending_question = Some(waiting_question());
+    vec![role_session(1, "card-01"), queued, orphaned, asking]
+}
+
+/// Scenario: Render four cards with one line each, the first selected. Each
+/// line has the number, the name and the status at the right, with the inbox
+/// count beside them; a warning or a waiting question takes the status's place.
+#[spec("dashboard/density/011")]
+#[test]
+fn density_011_one_line_cards() {
+    let rendered = fit_deck(&small_card_sessions(), Some(0), 80, 4);
+    let lines: Vec<&str> = rendered.lines().collect();
+
+    assert_eq!(drawn_cards(&rendered), 0, "no borders:\n{rendered}");
+    assert_no_scroll_marker(&rendered);
+    for (i, name) in card_names(4).iter().enumerate() {
+        let row = lines[1 + i].trim_start_matches(['┃', '▸', ' ']);
+        assert!(
+            row.starts_with(&format!("{} {name}", i + 1)),
+            "line {i}:\n{rendered}"
+        );
+        assert_eq!(lines[1 + i].starts_with('┃'), i == 0, "{rendered}");
+    }
+    assert!(lines[1].trim_end().ends_with("Idle"), "{rendered}");
+    assert!(lines[2].contains("✉2"), "inbox count:\n{rendered}");
+    assert!(
+        lines[3].contains("Orphaned") && !lines[3].contains("Idle"),
+        "the warning takes the status's place:\n{rendered}"
     );
     assert!(
-        title.contains("(↓4)"),
-        "the title counts the cards below the window:\n{title}"
+        lines[4].contains("QUESTION") && !lines[4].contains("Needs Input"),
+        "the question takes the status's place:\n{rendered}"
     );
-    insta::assert_snapshot!(rendered);
+}
+
+/// Scenario: Render four cards with two lines each. The second line ends with
+/// the inbox line for the card that has messages, and on the orphaned and the
+/// asking card the warning or question takes the directory's place.
+#[spec("dashboard/density/012")]
+#[test]
+fn density_012_two_line_cards_carry_inbox_and_warnings() {
+    let rendered = fit_deck(&small_card_sessions(), Some(0), 80, 8);
+    let lines: Vec<&str> = rendered.lines().collect();
+
+    assert_eq!(drawn_cards(&rendered), 0, "no borders:\n{rendered}");
+    name_lines(&rendered, &card_names(4));
+    assert!(lines[2].contains("dot-agent-deck"), "{rendered}");
+    assert!(
+        lines[4].trim_end().ends_with("✉2 queued") && lines[4].contains("api-svc"),
+        "the inbox line ends line 2:\n{rendered}"
+    );
+    assert!(
+        lines[6].contains("Orphaned") && !lines[6].contains("dot-agent-deck"),
+        "the warning takes the directory's place:\n{rendered}"
+    );
+    assert!(
+        lines[8].contains("QUESTION") && !lines[8].contains("dot-agent-deck"),
+        "the question takes the directory's place:\n{rendered}"
+    );
 }
 
 /// Scenario: Feed Inbox broadcasts through the real TUI subscriber, followed by ordinary tool events as ordered ingestion barriers. The rendered card must count a queued message once, keep that count when fetched, and replace it with delivered on acknowledgement without a ListAgents refresh.

@@ -52990,9 +52990,241 @@ mod tests {
     /// The width [`lead_card_grid`] draws at: 68 inner columns.
     const LEAD_DECK_WIDTH: u16 = 70;
 
+    /// What leads a card of [`fit_grid`].
+    #[derive(Clone, Copy)]
+    enum Lead {
+        Orchestrator,
+        Dispatcher,
+    }
+
+    /// Draw `count` idle cards named `card-01`, … through the card grid with
+    /// `card_lines` lines for cards, the cards at the indexes in `leads` being
+    /// an orchestrator or a dispatcher. Returns the buffer and each card's
+    /// click target.
+    fn fit_grid(
+        count: usize,
+        leads: &[(usize, Lead)],
+        selected: Option<usize>,
+        width: u16,
+        card_lines: u16,
+    ) -> (ratatui::buffer::Buffer, Vec<(usize, Rect)>) {
+        let cards: Vec<SessionState> = (1..=count)
+            .map(|n| {
+                let mut card = make_session(SessionStatus::Idle);
+                card.session_id = format!("session-{n:02}");
+                card.pane_id = Some(format!("pane-{n:02}"));
+                card
+            })
+            .collect();
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.selected_index = selected;
+        for (i, card) in cards.iter().enumerate() {
+            ui.display_names
+                .insert(card.session_id.clone(), format!("card-{:02}", i + 1));
+        }
+        let mut seats = HashMap::new();
+        let mut dispatchers = HashMap::new();
+        for (index, lead) in leads {
+            let pane = format!("pane-{:02}", index + 1);
+            match lead {
+                Lead::Orchestrator => {
+                    seats.insert(
+                        pane,
+                        OrchestratorSeat {
+                            name: format!("card-{:02}", index + 1),
+                            roles: vec![format!("card-{:02}", index + 1)],
+                        },
+                    );
+                }
+                Lead::Dispatcher => {
+                    dispatchers.insert(pane, "Dispatcher".to_string());
+                }
+            }
+        }
+        let sessions: Vec<&SessionState> = cards.iter().collect();
+        let ids: Vec<&String> = cards.iter().map(|card| &card.session_id).collect();
+        let backend = ratatui::backend::TestBackend::new(width, card_lines + 2);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_card_grid(
+                    frame,
+                    frame.area(),
+                    &mut ui,
+                    &sessions,
+                    &ids,
+                    sessions.len(),
+                    0,
+                    Utc::now(),
+                    Some(&seats),
+                    Some(&dispatchers),
+                    &HashSet::new(),
+                );
+            })
+            .unwrap();
+        (terminal.backend().buffer().clone(), ui.card_rects)
+    }
+
+    fn fit_heights(rects: &[(usize, Rect)]) -> Vec<u16> {
+        rects.iter().map(|(_, rect)| rect.height).collect()
+    }
+
+    /// The `workers`' heights in column order with a lead card of height `lead`
+    /// put at index `at`.
+    fn with_lead(at: usize, lead: u16, workers: &[u16]) -> Vec<u16> {
+        let mut heights = workers.to_vec();
+        heights.insert(at, lead);
+        heights
+    }
+
+    /// Scenario: Draw a card column 40 lines high for an orchestrator or a
+    /// dispatcher with 4, 6, 9 and 15 workers. The lead gets about twice a
+    /// worker's share wherever it stands, and the workers split the rest, the
+    /// earlier ones taking the odd lines. Then check two dispatchers, a short
+    /// column where the lead is capped, a column of leads only, one with no
+    /// lead and one three columns wide.
+    #[spec("dashboard/lead-card/003")]
+    #[test]
+    fn lead_card_003_the_lead_takes_two_shares_of_the_column() {
+        let check = |count: usize, leads: &[(usize, Lead)], lines: u16, want: &[u16]| {
+            let (buffer, rects) = fit_grid(count, leads, Some(0), 80, lines);
+            assert_eq!(
+                fit_heights(&rects),
+                want,
+                "{count} cards in {lines} lines:\n{}",
+                buffer_to_string(&buffer)
+            );
+        };
+
+        // (lead, workers in column order)
+        let table: [(u16, Vec<u16>); 4] = [
+            (13, vec![7, 7, 7, 6]),
+            (10, vec![5; 6]),
+            (7, [[4; 6].as_slice(), &[3; 3]].concat()),
+            (5, [[3; 5].as_slice(), &[2; 10]].concat()),
+        ];
+        for lead in [Lead::Orchestrator, Lead::Dispatcher] {
+            for (height, workers) in &table {
+                for at in [0, 2] {
+                    let want = with_lead(at, *height, workers);
+                    check(want.len(), &[(at, lead)], 40, &want);
+                }
+            }
+        }
+
+        // Two dispatchers and five workers: 40 * 2 / 9 rounds to 9 each.
+        let both = [(1, Lead::Dispatcher), (3, Lead::Dispatcher)];
+        check(7, &both, 40, &[5, 9, 5, 9, 4, 4, 4]);
+
+        // 10 lines, 7 workers: two shares would be 2, which leaves the workers
+        // 8, so the lead keeps 2; with 8 lines it is capped at 1.
+        let one = [(0, Lead::Orchestrator)];
+        check(8, &one, 10, &with_lead(0, 2, &[2, 1, 1, 1, 1, 1, 1]));
+        check(8, &one, 8, &[1; 8]);
+
+        // Leads only, and no lead: an even split, the odd lines to the earlier.
+        let all = [
+            (0, Lead::Dispatcher),
+            (1, Lead::Dispatcher),
+            (2, Lead::Dispatcher),
+        ];
+        check(3, &all, 10, &[4, 3, 3]);
+        check(7, &[], 40, &[6, 6, 6, 6, 6, 5, 5]);
+
+        // Three columns: 7 cards are a lead row and two worker rows.
+        let (buffer, rects) = fit_grid(7, &one, Some(0), 200, 40);
+        let drawn = buffer_to_string(&buffer);
+        assert_eq!(rects.len(), 7, "{drawn}");
+        assert_eq!(rects[0].1.height, 20, "the lead's row:\n{drawn}");
+        // The height of the cards beside the lead is left open.
+        for (index, rect) in &rects[3..] {
+            assert_eq!(rect.height, 10, "card {index}:\n{drawn}");
+        }
+    }
+
+    /// Scenario: Draw 16 cards in 40 lines, so most workers are two borderless
+    /// lines, and then 16 in 16 lines, so each is one. Every card has a click
+    /// target on its own lines that the mouse hit-test maps back to it, and no
+    /// two overlap. With 5 lines only the visible cards have targets, the
+    /// selected one among them, and the `+12 more` line is no target.
+    #[spec("dashboard/lead-card/004")]
+    #[test]
+    fn lead_card_004_small_cards_are_clickable_where_they_are_drawn() {
+        let table: [(u16, Vec<u16>); 2] = [
+            (40, with_lead(0, 5, &[[3; 5].as_slice(), &[2; 10]].concat())),
+            (16, vec![1; 16]),
+        ];
+        for (card_lines, want) in table {
+            let (buffer, rects) = fit_grid(16, &[(0, Lead::Orchestrator)], Some(0), 80, card_lines);
+            let drawn = buffer_to_string(&buffer);
+            let lines: Vec<&str> = drawn.lines().collect();
+            assert_eq!(rects.len(), 16, "every card has a target:\n{drawn}");
+            assert_eq!(fit_heights(&rects), want, "{drawn}");
+            let mut next = 1;
+            for (index, (card, rect)) in rects.iter().enumerate() {
+                assert_eq!(*card, index, "{drawn}");
+                assert_eq!(rect.y, next, "targets are contiguous:\n{drawn}");
+                next += rect.height;
+                let name = format!("card-{:02}", index + 1);
+                assert!(
+                    (rect.y..rect.bottom()).any(|y| lines[usize::from(y)].contains(&name)),
+                    "{name} is drawn inside its target:\n{drawn}"
+                );
+                for y in rect.y..rect.bottom() {
+                    assert_eq!(hit_test_card(&rects, rect.x + 4, y), Some(index), "{drawn}");
+                }
+            }
+        }
+
+        let (buffer, rects) = fit_grid(16, &[(0, Lead::Orchestrator)], Some(15), 80, 5);
+        let drawn = buffer_to_string(&buffer);
+        assert!(drawn.contains("+12 more"), "{drawn}");
+        assert_eq!(rects.len(), 4, "{drawn}");
+        assert!(rects.iter().any(|(card, _)| *card == 15), "{drawn}");
+        let more = drawn.lines().position(|line| line.contains("+12 more"));
+        assert_eq!(
+            hit_test_card(&rects, 4, more.unwrap() as u16),
+            None,
+            "{drawn}"
+        );
+    }
+
+    /// Scenario: Draw an orchestrator, a dispatcher and five workers in 7 and
+    /// in 11 lines, so every card is one or two lines. The orchestrator's and
+    /// dispatcher's names stay bold light cyan and the workers' stay light red.
+    #[spec("dashboard/lead-card/005")]
+    #[test]
+    fn lead_card_005_small_lead_cards_keep_their_name_style() {
+        let leads = [(0, Lead::Orchestrator), (1, Lead::Dispatcher)];
+        for card_lines in [7u16, 11] {
+            let (buffer, _) = fit_grid(7, &leads, None, 80, card_lines);
+            let drawn = buffer_to_string(&buffer);
+            assert!(!drawn.contains('┌'), "no borders:\n{drawn}");
+            for (n, colour, bold) in [
+                (1, palette::LEAD_NAME, true),
+                (2, palette::LEAD_NAME, true),
+                (3, palette::ROLE_NAME, false),
+            ] {
+                let name = format!("card-{n:02}");
+                let (y, line) = drawn
+                    .lines()
+                    .enumerate()
+                    .find(|(_, line)| line.contains(&name))
+                    .unwrap_or_else(|| panic!("{name} is hidden:\n{drawn}"));
+                let x = drawn_width(&line[..line.find(&name).unwrap()]) as u16;
+                let cell = &buffer[(x, y as u16)];
+                assert_eq!(
+                    (cell.fg, cell.modifier.contains(Modifier::BOLD)),
+                    (colour, bold),
+                    "{name}:\n{drawn}"
+                );
+            }
+        }
+    }
+
     /// The deck heights at which three cards are drawn 3 rows tall, and at
     /// [`CardDensity::Normal`]'s 9.
-    const LEAD_DECK_HEIGHTS: [u16; 2] = [11, 29];
+    const LEAD_DECK_HEIGHTS: [u16; 2] = [9, 29];
 
     /// Draw, through the card grid, an orchestrator's card (its pane holds a
     /// seat, and `typed` is the name the user gave it, if any), a dispatcher's
@@ -53077,8 +53309,8 @@ mod tests {
     }
 
     /// Scenario: draw an orchestrator's card, titled by its seat and then by a
-    /// name the user typed, a dispatcher's card and a worker's card, 3 rows
-    /// tall and taller. The orchestrator's and dispatcher's names are bold
+    /// name the user typed, a dispatcher's card and a worker's card, the lead
+    /// cards 3 rows tall and taller. The orchestrator's and dispatcher's names are bold
     /// light cyan, and so is ` · Dispatcher` after the dispatcher's, while the
     /// worker's name stays light red and not bold.
     #[spec("dashboard/lead-card/001")]
@@ -53096,8 +53328,15 @@ mod tests {
                 // `x` runs from 1, the first column inside the left border.
                 let columns = |name: &str| 1..=drawn_width(name) as u16;
 
-                let (y, _) = lead_name_row(&buffer, "coder");
-                for x in columns("coder") {
+                // The worker's card has one line on the short deck, no border.
+                let (y, line) = drawn
+                    .lines()
+                    .enumerate()
+                    .find(|(_, line)| line.contains("coder"))
+                    .unwrap_or_else(|| panic!("no worker card:\n{drawn}"));
+                let y = y as u16;
+                let start = drawn_width(&line[..line.find("coder").unwrap()]) as u16;
+                for x in start..start + drawn_width("coder") as u16 {
                     assert_eq!(
                         style(x, y),
                         (palette::ROLE_NAME, false),
@@ -53128,7 +53367,7 @@ mod tests {
     }
 
     /// Scenario: draw an orchestrator's, a dispatcher's and a worker's card
-    /// with two messages queued, 3 rows tall and taller. On the orchestrator's
+    /// with two messages queued, the lead cards 3 rows tall and taller. On the orchestrator's
     /// and dispatcher's cards the inbox line ends at the last inner column of
     /// the name row, after `Dir:` or a warning where the card is 3 rows tall,
     /// and a long directory is cut two spaces short of it; on the worker's it
@@ -53155,10 +53394,6 @@ mod tests {
         }
 
         let buffer = lead_card_grid(&queued, None, "api-svc", short_card);
-        assert_eq!(
-            lead_name_row(&buffer, "coder").1.trim_end(),
-            "coder  ✉2 queued  Dir: api-svc"
-        );
         for left in leads {
             assert_eq!(
                 lead_name_row(&buffer, left).1,
@@ -53590,84 +53825,6 @@ mod tests {
     // Card density tests
     // ---------------------------------------------------------------------------
 
-    #[test]
-    fn choose_grid_layout_density_ladder() {
-        // Spacious=11, Normal=9, Compact=6. Widths pick the starting column
-        // count: <100 -> 1, >=100 -> 2 (see `grid_columns`).
-
-        // 1 card, 1 col, plenty of height -> Spacious
-        assert_eq!(
-            choose_grid_layout(1, 90, 20),
-            GridLayout {
-                cols: 1,
-                density: CardDensity::Spacious
-            }
-        );
-
-        // 2 cards, 2 cols = 1 row, height 11 -> Spacious (1*11=11)
-        assert_eq!(
-            choose_grid_layout(2, 100, 11),
-            GridLayout {
-                cols: 2,
-                density: CardDensity::Spacious
-            }
-        );
-
-        // 2 cards, 2 cols = 1 row, height 10 -> Normal (1*9=9 fits)
-        assert_eq!(
-            choose_grid_layout(2, 100, 10),
-            GridLayout {
-                cols: 2,
-                density: CardDensity::Normal
-            }
-        );
-
-        // 4 cards, 2 cols = 2 rows, height 18 -> Normal (2*9=18)
-        assert_eq!(
-            choose_grid_layout(4, 100, 18),
-            GridLayout {
-                cols: 2,
-                density: CardDensity::Normal
-            }
-        );
-
-        // 4 cards, 2 cols = 2 rows, height 17 -> Compact (2*6=12 fits)
-        assert_eq!(
-            choose_grid_layout(4, 100, 17),
-            GridLayout {
-                cols: 2,
-                density: CardDensity::Compact
-            }
-        );
-
-        // Edge: 0 cards -> Spacious (0 rows needed)
-        assert_eq!(
-            choose_grid_layout(0, 90, 10),
-            GridLayout {
-                cols: 1,
-                density: CardDensity::Spacious
-            }
-        );
-    }
-
-    #[test]
-    fn choose_grid_layout_density_boundaries() {
-        // Density is a function of card count, columns, and height only once the
-        // column count is settled. Spacious=11, Normal=9, Compact=6.
-
-        // 1 card, height 11 -> Spacious (1*11=11)
-        assert_eq!(choose_grid_layout(1, 90, 11).density, CardDensity::Spacious);
-
-        // 1 card, height 10 -> Normal (1*9=9)
-        assert_eq!(choose_grid_layout(1, 90, 10).density, CardDensity::Normal);
-
-        // 2 cards, 1 col, height 19 -> Normal (2*9=18)
-        assert_eq!(choose_grid_layout(2, 90, 19).density, CardDensity::Normal);
-
-        // 2 cards, 1 col, height 18 -> Normal (2*9=18)
-        assert_eq!(choose_grid_layout(2, 90, 18).density, CardDensity::Normal);
-    }
-
     /// Issue #588: `MIN_CARD_W` may only ever *widen* the search. If the ceiling
     /// it derives ever fell below `grid_columns`, a deck that fits today would
     /// lose a column — the fix would have become a regression. Swept rather than
@@ -53683,48 +53840,6 @@ mod tests {
                 grid_columns(width),
             );
         }
-    }
-
-    /// Issue #588's reported case and its neighbours. Seven roles on a
-    /// 90-column deck: one column needs 7*6 = 42 rows at Compact, two
-    /// columns need 7.div_ceil(2)*6 = 24.
-    #[test]
-    fn choose_grid_layout_widens_only_to_fit_every_card() {
-        // 42 rows available: one column already fits all seven, so nothing is
-        // spent. This is the property that keeps every existing layout intact.
-        assert_eq!(choose_grid_layout(7, 90, 42).cols, 1);
-
-        // 25 rows — the reported geometry. One column fits five of seven at
-        // Compact; a second column fits all seven with room to spare.
-        assert_eq!(
-            choose_grid_layout(7, 90, 25),
-            GridLayout {
-                cols: 2,
-                density: CardDensity::Compact
-            }
-        );
-
-        // 41 rows: one column misses Compact by a single row. The second column
-        // buys back enough height for Normal — the issue's open question
-        // answered as it suggests, richer cards over a narrower grid.
-        assert_eq!(
-            choose_grid_layout(7, 90, 41),
-            GridLayout {
-                cols: 2,
-                density: CardDensity::Normal
-            }
-        );
-
-        // 10 rows: two columns still need 24, and 90 columns allows no third at
-        // MIN_CARD_W. Nothing fits, so the deck keeps the column count it has
-        // always had and the caller signals the overflow instead.
-        assert_eq!(
-            choose_grid_layout(7, 90, 10),
-            GridLayout {
-                cols: 1,
-                density: CardDensity::Compact
-            }
-        );
     }
 
     /// A card is never narrowed past [`MIN_CARD_W`] in pursuit of completeness:
@@ -53758,17 +53873,6 @@ mod tests {
         assert_eq!(scroll_indicator(12, 0), "  (\u{2191}12)");
         assert_eq!(scroll_indicator(0, 34), "  (\u{2193}34)");
         assert_eq!(scroll_indicator(12, 34), "  (\u{2191}12 \u{2193}34)");
-    }
-
-    /// Acceptance criterion 1: `card_height` is derived from rendered content,
-    /// so it returns exactly Compact=6 / Normal=9 / Spacious=11. Locks the
-    /// three density-derived values against future drift.
-    #[test]
-    fn card_height_001_content_derived_values() {
-        assert_eq!(CardDensity::Minimal.card_height(), 3);
-        assert_eq!(CardDensity::Compact.card_height(), 6);
-        assert_eq!(CardDensity::Normal.card_height(), 9);
-        assert_eq!(CardDensity::Spacious.card_height(), 11);
     }
 
     /// Issue #1368: a status row is fitted inside the density's height — the
@@ -53805,66 +53909,6 @@ mod tests {
         // for `Dir:`, which rides that row instead.
         assert_eq!(plan(CardDensity::Minimal, 0), row(false, 0, false));
         assert_eq!(plan(CardDensity::Minimal, 1), row(false, 0, false));
-    }
-
-    /// Issue #1568: Minimal is taken only when Compact fails at EVERY column
-    /// count the width allows, so it replaces scrolling and never Compact.
-    #[test]
-    fn choose_grid_layout_takes_minimal_only_when_compact_fits_nowhere() {
-        // 90 columns allows two card columns. 25 rows: one column of Compact
-        // misses (42) but two fit (24). One column of Minimal (21) would fit too,
-        // and must not be preferred over the layout this deck already had.
-        assert_eq!(
-            choose_grid_layout(7, 90, 25),
-            GridLayout {
-                cols: 2,
-                density: CardDensity::Compact
-            }
-        );
-
-        // 79 columns holds one card column. 23 rows: Compact needs 42, Minimal 21.
-        assert_eq!(
-            choose_grid_layout(7, 79, 23),
-            GridLayout {
-                cols: 1,
-                density: CardDensity::Minimal
-            }
-        );
-
-        // 90 columns, 14 rows: Compact needs 24 even at two columns; Minimal needs
-        // 21 at one column and 12 at two, so the deck widens to stay complete.
-        assert_eq!(
-            choose_grid_layout(7, 90, 14),
-            GridLayout {
-                cols: 2,
-                density: CardDensity::Minimal
-            }
-        );
-
-        // 79 columns, 20 rows: not even Minimal fits (21), so the deck scrolls at
-        // Compact exactly as it did before Minimal existed.
-        assert_eq!(
-            choose_grid_layout(7, 79, 20),
-            GridLayout {
-                cols: 1,
-                density: CardDensity::Compact
-            }
-        );
-    }
-
-    /// Review finding S1: the card grid must re-clamp a stale scroll offset
-    /// when a resize grows `visible_rows`. While content still overflows the
-    /// window a valid offset is left alone; once everything (or more) fits, the
-    /// offset is reduced so no rows scroll off the top leaving a blank tail.
-    #[test]
-    fn clamp_scroll_offset_reclamps_on_resize_grow() {
-        // Overflow, offset still valid (7 rows, window 3, max offset 7-3=4):
-        // scrolled to 4 stays 4.
-        assert_eq!(clamp_scroll_offset(4, 7, 3), 4);
-
-        // Resize grew the window to 10 so all 7 rows fit: the stale offset 4
-        // must clamp back to 0 (7.saturating_sub(10) == 0).
-        assert_eq!(clamp_scroll_offset(4, 7, 10), 0);
     }
 
     #[test]

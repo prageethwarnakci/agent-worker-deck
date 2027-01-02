@@ -3677,7 +3677,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L1 (ratatui `TestBackend`, buffer inspection).
 - **Agent:** none.
 - **Asserts:** a fully-populated session card (3 prompts + 3 tools) rendered at each tier's own `rendered_height` in an 80-column wide viewport has zero blank inner rows between its last content line and the bottom border on Minimal, Compact, Normal, and Spacious — reserved card height equals rendered content height.
-- **Does not assert:** the exact `card_height` value per tier (covered by `card_height_001_content_derived_values`); the mid-card blank separator line on Normal/Spacious (intentional content, not a trailing row).
+- **Does not assert:** the exact `card_height` value per tier (the height a card is given is covered by `dashboard/density/010`); the mid-card blank separator line on Normal/Spacious (intentional content, not a trailing row).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/density/005 — A Spacious idle card shows the flashing-dot indicator over ordinary card content, the same as Normal and Compact (issue #519).
@@ -3687,55 +3687,83 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the removed art path itself (deleted, with no seam left to drive); the flash period, covered by the `flash_dot` unit test.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/density/006 — When Compact cannot fit every card, the grid draws every card at the 3-row Minimal density instead of scrolling (issue #1568).
-- **Layer:** L1 (ratatui `TestBackend` + `insta`, through the real `render_card_grid` via `render_card_grid_to_buffer`).
-- **Agent:** none (the seven synthetic idle role cards of `dashboard/grid/001`).
-- **Asserts:** control first: on a 79x44 deck (one card column, 42 rows for cards) the seven cards are each 6 rows tall, nothing is hidden, and the buffer matches its snapshot. Then on a 79x25 deck, where seven Compact cards need 42 of the 23 card rows, all seven cards are drawn, each exactly 3 rows (heights measured from the drawn corners), the title carries no `↑`/`↓` marker, and every card has its status badge on the top border, its name and `Dir:` on its one inner row, and `Last:` / `Tools:` on the bottom border.
-- **Does not assert:** the two-pass column search that keeps Minimal from displacing a wider Compact layout (`choose_grid_layout_takes_minimal_only_when_compact_fits_nowhere` unit test); status rows at Minimal (`dashboard/density/007`).
-- **Platform coverage:** mac+linux+windows.
-
-##### dashboard/density/007 — At Minimal density a Blocked reason or `Orphaned` row takes `Dir:`'s place beside the name (issue #1568).
-- **Layer:** L1 (ratatui `TestBackend` + `insta`, through `render_card_grid_to_buffer`).
-- **Agent:** none (seven synthetic role cards; the second Blocked on depleted credits, the third orphaned).
-- **Asserts:** on the 79x25 deck every card is 3 rows; the Blocked card keeps its `Blocked` badge on the top border and shows its `⚠ Credits …` reason after its name with no `Dir:`; the orphaned card shows `Orphaned — delegation unavailable` after its name with no `Dir:`; the other five cards keep `Dir:`.
-- **Does not assert:** a card that is both Blocked and orphaned (at Minimal it shows the `Orphaned` row, the first status row — `fit_card_rows`' doc); Blocked text truncation or reset formatting (`status/badge/002`, `status/badge/003`).
-- **Platform coverage:** mac+linux+windows.
-
-##### dashboard/density/008 — A deck too large even for Minimal scrolls at Compact exactly as before (issue #1568).
-- **Layer:** L1 (ratatui `TestBackend` + `insta`, through `render_card_grid_to_buffer`).
+##### dashboard/density/006 — Three lines a card is enough for a border; six lines a card renders as before (issue #104).
+- **Layer:** L1 (ratatui `TestBackend` + `insta` for the control, through `render_card_grid_to_buffer`).
 - **Agent:** none.
-- **Asserts:** seven role cards on a 79x20 deck, where even Minimal needs 21 of the 18 card rows, draw three 6-row Compact cards and a title carrying `(↓4)`; the buffer matches its snapshot.
-- **Does not assert:** scrolling by selection (`dashboard/grid/003`).
+- **Asserts:** on a 79x44 deck seven cards are each 6 rows tall and match their snapshot; on a 79x23 deck they are each 3 rows, with status on the top border, name and `Dir:` on the inner row and `Last:` / `Tools:` on the bottom border, and no scroll marker.
+- **Does not assert:** uneven divisions (`dashboard/grid/005`).
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/density/009 — The real binary draws every card at Minimal when Compact cannot fit them (issue #1568).
+##### dashboard/density/007 — On a 3-row card a Blocked reason or `Orphaned` row takes `Dir:`'s place beside the name (issue #1568).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** on a 79x23 deck every card is 3 rows; the Blocked card shows its `⚠ Credits …` reason and the orphaned card `Orphaned — delegation unavailable` after the name with no `Dir:`; the other five keep `Dir:`.
+- **Does not assert:** the borderless rows (`dashboard/density/011`, `012`).
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/density/008 — Below three lines a card, cards are two borderless lines (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** seven cards in 14 lines: no borders, no scroll marker; line 1 is number, name and status at the right, line 2 indented agent type and directory; only the selected card starts with `┃`.
+- **Does not assert:** warnings and inbox lines (`dashboard/density/012`).
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/density/009 — The real binary draws eight cards with borders in a 30-row terminal (issue #104).
 - **Layer:** L2 (PTY + vt100, real `dot-agent-deck` binary, `tests/e2e_card_density.rs`).
-- **Agent:** none — eight synthetic Claude Code `SessionStart` hook events written to the deck's hook socket.
-- **Asserts:** in a 79x30 terminal, which holds eight cards at the 3-row Minimal height but not at Compact's 6, all eight cards appear, each 3 rows tall (measured from the drawn corners), each with its name, a `Dir:` and a `Last:` counter, and the deck title carries no `↑`/`↓` marker.
-- **Does not assert:** a real agent's card content (density selection does not depend on what reports the session); status rows at Minimal (`dashboard/density/007`).
+- **Agent:** none.
+- **Asserts:** eight synthetic `SessionStart` hooks in a 79x30 terminal give eight bordered cards, each at least 3 rows, with name, `Dir:` and `Last:`, and no scroll marker.
+- **Does not assert:** the exact share of lines (`dashboard/grid/005`).
 - **Platform coverage:** mac+linux (`#[cfg(unix)]`, for the hook socket).
+
+##### dashboard/density/010 — A bordered card's content grows with the height it is given (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** one card at every height from 3 to 14 fills the column; its inner lines gain `Dir:`, the last prompt, one to three tools, a blank separator, then the second and third prompts, and stay blank beyond.
+- **Does not assert:** status rows.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/density/011 — One-line cards show number, name, inbox count and status (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** four cards in 4 lines: status at the right, `✉2` for queued messages, an orphaned warning or a waiting question in the status's place, `┃` on the selected one.
+- **Does not assert:** colours.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/density/012 — Two-line cards carry the inbox line and warnings on line 2 (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** four cards in 8 lines: the inbox line ends line 2; an orphaned warning or a waiting question takes the directory's place.
+- **Does not assert:** colours.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/density/013 — The real binary fits an orchestrator and fifteen workers on one screen (issue #104).
+- **Layer:** L2 (PTY + vt100, real binary, `tests/e2e_card_density.rs`, fixture `orch-many-workers`).
+- **Agent:** none.
+- **Asserts:** in a 160x45 terminal all fifteen workers are on screen with no scroll marker, two or three lines each, the orchestrator bordered at about twice that; a click on a worker in command mode puts `┃` on its line.
+- **Does not assert:** how the lines left over are shared (`dashboard/lead-card/003`); real agents.
+- **Platform coverage:** mac+linux.
 
 #### dashboard/grid
 
-##### dashboard/grid/001 — A deck too short for its cards in one column widens to a second rather than painting a subset (issue #588).
-- **Layer:** L1 (ratatui `TestBackend` + `insta`).
-- **Agent:** none (seven synthetic idle role-card fixtures, named for the roles in the report).
-- **Asserts:** the reported geometry, seven roles on a 90x27 deck, whose 25 usable rows cannot hold seven single-column Compact cards (7x6 = 42), paints all seven role names, draws all seven cards (corner glyphs counted in the buffer, so the count is of what reached the screen), and does so in two columns. Control: the same seven on a 90x60 deck, which one column always fitted, still paints all seven **in one column**, since widening is spent only on completeness, never gratuitously.
-- **Does not assert:** the `(↑a ↓b)` overflow indicator (covered by `dashboard/grid/003`); the `UiState::columns` navigation agreement (`dashboard/grid/002`); the density ladder's own thresholds (`dashboard/density/*` and the `choose_grid_layout_density_*` unit tests); the stats-bar row the grid reserves but does not draw.
+##### dashboard/grid/001 — A short deck keeps one column while every card can have a border (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** seven roles on a 90x27 deck are all drawn, bordered, in one column, with no scroll marker.
+- **Does not assert:** widening (`dashboard/grid/006`).
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/grid/002 — The column count left/right card navigation reads always equals the column count drawn (issue #588).
-- **Layer:** L1 (ratatui `TestBackend`, buffer inspection).
+##### dashboard/grid/002 — The column count left/right card navigation reads equals the column count drawn (issue #588).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
 - **Agent:** none.
-- **Asserts:** across six deck geometries — one column, one column tall enough for every card, a deck escalated to two columns, a deck already at two from width, three columns from width alone, and a deck nothing fits — `UiState::columns` after the render equals the number of card top-border glyphs counted in the rendered buffer. The count is derived from the drawn cells, so it is an independent witness rather than a re-run of the layout code. Guards the desync a render-path-only fix produces: the grid looks right and arrow-key movement steps somewhere the user is not looking.
-- **Does not assert:** what a left/right keypress does with that count (the dashboard's own `h`/`l` switch tabs — this pins the value, not its consumers); the selection-follows-scroll behaviour (`dashboard/selection/*`).
+- **Asserts:** across six geometries, bordered and borderless, `UiState::columns` equals the number of card names on the busiest line.
+- **Does not assert:** what a left/right keypress does.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/grid/003 — When no layout fits, the deck title counts the cards it is not showing (issue #588).
-- **Layer:** L1 (ratatui `TestBackend` + `insta`).
+##### dashboard/grid/003 — More cards than lines end with a `+K more` line (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
 - **Agent:** none.
-- **Asserts:** seven roles on a 90x12 deck, too small at every column count 90 columns allows, genuinely overflows (one of seven cards drawn) and carries `(↓6)` in a title that still names all `7 agent(s)`; the column count is **not** escalated, since narrowing every card buys nothing once completeness is out of reach. Selecting the last card scrolls the window down and flips the marker to `(↑6)`. Closes the asymmetry the issue names: the scheduled-tasks header signalled its hidden rows while the card grid rendered its title plain.
-- **Does not assert:** which key scrolls the grid (selection movement does, via `dashboard/selection/*`); the indicator's format, pinned by the `scroll_indicator_reports_only_what_is_hidden` unit test shared with the scheduled-tasks modal.
+- **Asserts:** seven cards in 5 lines draw four and `+3 more`, with no scroll marker; the selected card stays visible; 7 lines draw all seven.
+- **Does not assert:** which unselected cards are the visible ones.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/grid/004 — Every card carries its number, past 9 too.
@@ -3744,6 +3772,20 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** twelve cards are titled 1 to 12.
 - **Does not assert:** what a digit key does (`dashboard/selection/003`).
 - **Platform coverage:** all.
+
+##### dashboard/grid/005 — Every card takes an equal share of the column and none is hidden (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** 5, 8, 10, 16, 20 and 40 cards in an exactly divisible column take 8, 5, 4, 2, 2 and 1 lines each; seven in 40 lines take 6, 6, 6, 6, 6, 5, 5; a leftover scroll offset changes nothing.
+- **Does not assert:** a column with a lead card (`dashboard/lead-card/003`).
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/grid/006 — A second column is taken only to keep cards bordered (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** seven cards on a 90-column deck use two columns with 14 lines and one column with 10.
+- **Does not assert:** decks wide enough for two columns already.
+- **Platform coverage:** mac+linux+windows.
 
 #### dashboard/order
 
@@ -3817,15 +3859,36 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names, and the ` · Dispatcher` label, are bold light cyan, and a worker's name is not.
 - **Layer:** Fast (`src/ui.rs`, `render_card_grid` into a ratatui `TestBackend`).
 - **Agent:** none.
-- **Asserts:** 3 rows tall and taller, an orchestrator's name (its seat's, or one the user typed) and a dispatcher's are drawn bold in light cyan; the ` · Dispatcher` label after a dispatcher's name is bold light cyan too; a worker's name stays `palette::ROLE_NAME`, not bold.
+- **Asserts:** on lead cards 3 rows tall and taller, an orchestrator's name (its seat's, or one the user typed) and a dispatcher's are drawn bold in light cyan; the ` · Dispatcher` label after a dispatcher's name is bold light cyan too; a worker's name stays `palette::ROLE_NAME`, not bold.
 - **Does not assert:** a selected card, or which panes hold a seat or are dispatchers (`orchestration/card-names/*`, `dispatch/card-label/*`).
 - **Platform coverage:** all.
 
 ##### dashboard/lead-card/002 — An orchestrator's and a dispatcher's inbox line ends the name row, and a worker's follows its name.
 - **Layer:** Fast (`src/ui.rs`, `render_card_grid` into a ratatui `TestBackend`).
 - **Agent:** none.
-- **Asserts:** the inbox line of an orchestrator's or dispatcher's card ends at the last inner column of the name row, on a taller card and, after `Dir:` or the orphaned warning, on a 3-row card, where a long directory is cut two spaces short of it; a worker's line stays two spaces after its name.
+- **Asserts:** the inbox line of an orchestrator's or dispatcher's card ends at the last inner column of the name row, on a taller card and, after `Dir:` or the orphaned warning, on a 3-row card, where a long directory is cut two spaces short of it; on the taller deck a worker's line stays two spaces after its name.
 - **Does not assert:** rows too narrow for the whole line, or which parts are cut first (`inbox/status/048`).
+- **Platform coverage:** all.
+
+##### dashboard/lead-card/003 — The lead card takes two shares of the column and the workers split the rest (issue #104).
+- **Layer:** L1 (in-module `src/ui.rs` test, through `render_card_grid`).
+- **Agent:** none.
+- **Asserts:** with 40 lines, 4, 6, 9 and 15 workers give leads of 13, 10, 7 and 5 lines wherever the lead stands, the workers splitting the rest with the odd lines to the earlier ones; two dispatchers get 9 each; a short column caps the lead so workers keep a line; leads only, or no lead, split evenly; in three columns the lead's row gets two shares.
+- **Does not assert:** the height of cards sharing the lead's row in two or more columns.
+- **Platform coverage:** all.
+
+##### dashboard/lead-card/004 — Small cards are clickable on the lines they are drawn on (issue #104).
+- **Layer:** L1 (in-module `src/ui.rs` test, through `render_card_grid`).
+- **Agent:** none.
+- **Asserts:** with 16 cards in 40 and 16 lines, the click targets are contiguous, hold their card's name and hit-test to it; with 5 lines only visible cards have targets and the `+12 more` line has none.
+- **Does not assert:** what a click then does (`dashboard/density/013`).
+- **Platform coverage:** all.
+
+##### dashboard/lead-card/005 — Small lead cards keep the bold light cyan name (issue #104).
+- **Layer:** L1 (in-module `src/ui.rs` test, through `render_card_grid`).
+- **Agent:** none.
+- **Asserts:** with every card one or two lines, orchestrator and dispatcher names are bold light cyan and a worker's light red.
+- **Does not assert:** other colours.
 - **Platform coverage:** all.
 
 #### dashboard/selection
@@ -10338,11 +10401,11 @@ without depending on the config struct API.
 
 #### orchestration/layout
 
-##### orchestration/layout/001 — Seven decks fit the single-column orchestration card area without scrolling (PRD #147).
-- **Layer:** L1 (ratatui `TestBackend`, buffer inspection + capacity math via the public `rendered_height` seam).
+##### orchestration/layout/001 — Seven and twenty cards are all on screen in one orchestration card column (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
 - **Agent:** none.
-- **Asserts:** in the ~34%-width single-column orchestration card area at a typical ~48-row card height, the renderer's `visible_rows = available / card_height` fits all 7 decks with no scrolling and the 7th deck actually renders in the visible slice; a much larger deck count (20) still engages scrolling, so right-sizing the card height does not remove the scroll fallback.
-- **Does not assert:** the full orchestration-tab frame (tab bar, side panes, stats bar); the `ORCHESTRATION_LEFT_PERCENT` width split or `grid_columns` thresholds (out of scope per PRD #147).
+- **Asserts:** 7 and 20 cards in a 64-column, 48-line column are all drawn with no scroll marker.
+- **Does not assert:** the full orchestration-tab frame.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/002 — In a 7-role orchestration tab, the focused pane's rect covers the full pane-column height and no collapsed title-bar frames are drawn for the other 6 roles (PRD #311).
