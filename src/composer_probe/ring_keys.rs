@@ -1311,7 +1311,7 @@ fn is_codex_program(name: &str) -> bool {
 }
 
 /// Whether Codex's arguments make it a server that runs beside its screen.
-#[cfg(any(test, target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows))]
 fn is_server(args: &[String]) -> bool {
     args.first()
         .is_some_and(|arg| arg == "app-server" || arg == "mcp-server")
