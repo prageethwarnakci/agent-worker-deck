@@ -1272,6 +1272,9 @@ struct NewPaneFormState {
     /// it starts, beyond the hidden fields. `None` on the `Ctrl+n` and
     /// schedule forms.
     preset: Option<FormPreset>,
+    /// Issue 114: the repository a selected team gets a worktree of; `None`
+    /// when it works in `dir` itself.
+    team_repo: Option<crate::team_worktree::Repo>,
 }
 
 /// PRD #2905: the fields a caller of the New Agent form hides. Command is
@@ -1348,6 +1351,7 @@ impl NewPaneFormState {
             name_prefill,
             hidden: HiddenFields::default(),
             preset: None,
+            team_repo: None,
         }
     }
 
@@ -1495,7 +1499,10 @@ impl NewPaneFormState {
     /// option never warns: the shared-resource risk is specific
     /// to a second orchestration's role files and workers.
     fn same_cwd_orchestration_warning(&self) -> bool {
-        self.selected_orchestration().is_some() && self.live_orchestration_in_same_cwd
+        self.selected_orchestration().is_some()
+            && self.live_orchestration_in_same_cwd
+            // Issue 114: with a worktree of its own it does not share `dir`.
+            && self.team_repo.is_none()
     }
 
     /// PRD #170 (unify): build the new-pane form MODE-LOCKED to schedule
@@ -1545,6 +1552,7 @@ impl NewPaneFormState {
                 ..Default::default()
             },
             preset: None,
+            team_repo: None,
         };
         // Lock the selection onto the built-in schedule option (index 1 with no
         // orchestrations) so the existing schedule spawn branch fires.
@@ -2431,6 +2439,8 @@ struct UiState {
     /// doors, taken (and so cleared) at the top of every `SpawnPane`, and
     /// restored only on the title-in-use refusal.
     submitted_orchestration_form: Option<NewPaneFormState>,
+    /// Issue 114: a team waiting for its worktree.
+    team_start: team_start::TeamStart,
     pane_names: HashMap<String, String>,
     /// Maps pane_id → display name; survives session restarts (e.g. /clear).
     pane_display_names: HashMap<String, String>,
@@ -3354,6 +3364,7 @@ impl UiState {
             dir_picker_intent: DirPickerIntent::NewPane,
             new_pane_form: None,
             submitted_orchestration_form: None,
+            team_start: Default::default(),
             pane_names: HashMap::new(),
             pane_display_names: HashMap::new(),
             deck_attention: None,
@@ -13348,10 +13359,15 @@ fn transition_after_dir_pick(ui: &mut UiState) {
             };
             // Issue #2895: one `lstat` per ancestor, decided once here.
             let in_git_repo = crate::directory_listing::in_git_work_tree(&dir);
-            NewPaneFormState::new(dir, name, command, orchestrations)
+            let team_repo = (!orchestrations.is_empty())
+                .then(|| crate::team_worktree::detect(&dir))
+                .flatten();
+            let mut form = NewPaneFormState::new(dir, name, command, orchestrations)
                 .with_live_orchestration_cwds(live_orch_cwds)
                 .with_live_orchestration_names(live_orch_names)
-                .with_dispatcher_default(in_git_repo)
+                .with_dispatcher_default(in_git_repo);
+            form.team_repo = team_repo;
+            form
         }
         // PRD #170: the picked dir is pre-seeded as the schedule's working_dir;
         // the Command field pre-fills from the resolved authoring command so a
@@ -15332,6 +15348,12 @@ fn dispatch_action(
             let submitted_orchestration_form = ui.submitted_orchestration_form.take();
             if pane.is_available() {
                 let dir_str = req.dir.display().to_string();
+
+                // Issue 114: first its worktree, which sends this action again.
+                if let Some(target) = team_start::target(&req) {
+                    team_start::begin(ui, target, req, submitted_orchestration_form);
+                    return Flow::Continue;
+                }
 
                 // PRD #1885: an orchestration opens only when the daemon says its
                 // commands and prompts are approved as they now read, and what
@@ -23048,6 +23070,17 @@ pub fn run_tui(
             open_next_trust_restore(&mut ui);
             // Issue #2330: and so does one the daemon refused to start.
             poll_trust_requests(&mut ui, &snapshot, &*pane);
+            // Issue 114: start the team whose worktree is ready.
+            let frame_area = terminal.get_frame().area();
+            team_start::tick(
+                &mut ui,
+                &*pane,
+                &state,
+                &mut tab_manager,
+                &snapshot,
+                &filtered,
+                frame_area,
+            );
             // PRD #1886 part B: and the one-time stop question.
             poll_agent_permissions(&mut ui, &snapshot, &*pane);
             // Before the draw, so the frame says why keys are ignored.
@@ -23405,6 +23438,11 @@ pub fn run_tui(
                 // the new PTY sizes — no PTY work happens in the event handler.
                 if let Event::Resize(_w, _h) = ev {
                     break; // re-render; layout-driven resize handles PTY sizing
+                }
+
+                // Issue 114: the form takes no input while its worktree is made.
+                if team_start::swallows(&mut ui, &ev) {
+                    break;
                 }
 
                 // PRD #385: a pane drag held while the terminal loses focus is
@@ -33079,6 +33117,7 @@ fn render_new_pane_form(
     let desired_w = chip_row_w
         .max(warning_w)
         .max(preset_w)
+        .max(team_start::folder_line(form).map_or(0, |line| line.chars().count() as u16))
         .saturating_add(4)
         .max(56);
     // PRD #168: `modal_rect` sizes each axis independently, so the width is
@@ -33131,7 +33170,8 @@ fn render_new_pane_form(
     // the locked schedule form drops the whole mode block.
     let mode_extra: u16 = if form.hidden.mode { 0 } else { mode_lines + 1 };
     // The directory row and the blank one below it.
-    let dir_rows: u16 = if show_dir { 2 } else { 0 };
+    let team_folder = team_start::folder_line(form);
+    let dir_rows: u16 = if show_dir { 2 } else { 0 } + u16::from(team_folder.is_some());
     let desired_h = 7
         + dir_rows
         + intro_lines.len() as u16
@@ -33172,6 +33212,9 @@ fn render_new_pane_form(
             format!("  Dir: {dir_display}"),
             Style::default().fg(Color::Yellow),
         ));
+        if let Some(line) = team_folder {
+            lines.push(Line::styled(line, Style::default().fg(Color::Yellow)));
+        }
         lines.push(Line::from(""));
     }
 
@@ -71473,6 +71516,10 @@ mod one_shot_protocol_gate_tests {
 #[cfg(all(test, unix))]
 #[path = "ui_panic_teardown_tests.rs"]
 mod panic_teardown_tests;
+
+// Issue 114: a team opened from the start screen works in its own worktree.
+#[path = "ui_team_start.rs"]
+mod team_start;
 
 // PRD #1790 stage 2: the interrupted work list, its footer row and overlay.
 #[path = "ui_interrupted_work.rs"]

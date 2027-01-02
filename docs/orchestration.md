@@ -74,12 +74,28 @@ The Dashboard shows an **ORCHESTRATION** group with a row per role and an **ORCH
 1. Run `dot-agent-deck` and press `Ctrl+n`.
 2. Use `Enter` to step into directories and `Space` to select the project directory.
 3. On the **Mode** field, press `Left`/`Right` (or `h`/`l`) until it shows `Orch: team`, then press `Enter`.
+4. Optionally change the **Name**, check the **Folder** line if there is one ([the team's worktree](#the-teams-own-worktree-tui)), and press `Enter` again.
 
 A tab named after the orchestration opens with one pane per role, the role cards in the left sidebar, and the orchestrator's pane focused. The orchestrator's card is titled **Orchestrator**, or **Orchestrator(A)**, **(B)** and so on when [several are open](orchestration-delegation.md#find-the-orchestrator).
 
 The first time, and again after its roles' commands, descriptions or prompts change, both clients show **Review project commands** before anything starts: read it, then press **Approve and start** in the desktop app or `a` in the TUI ([Approving Project Commands](project-trust.md)).
 
-**Check:** `dot-agent-deck daemon status` lists the roles as `orchestrator (orchestrator)`, `coder` and `reviewer`, with the project directory as CWD.
+**Check:** `dot-agent-deck daemon status` lists the roles as `orchestrator (orchestrator)`, `coder` and `reviewer`, with the project directory (in the TUI, the team's worktree if it has one) as CWD.
+
+### The team's own worktree (TUI)
+
+A team you open with `Ctrl+n` in a git repository works in a git worktree of its own, beside the repository, so it does not share files with you or with other teams. The form's **Folder** line shows it: `../<repository>-<name>`, from the **Name** field, or the team's name when **Name** is empty (a Name that already starts with `<repository>-` is not doubled).
+
+- **A new name** gets a new worktree on a branch `agent/team-<name>`, cut from the latest default branch of `origin`. If `origin` cannot be reached, or there is none, it is cut from your local default branch and the status line says so.
+- **A worktree already there** is used again, as it is. The orchestrator updates it when that is safe.
+- **Closing the team** keeps the worktree. `dot-agent-deck worktree reclaim` removes it once its branch's pull request is merged.
+
+While the worktree is prepared the form takes no input; `Esc` cancels. The team stays in the folder you picked when that folder is not a git repository, is already a linked worktree, or is a repository with no commit yet. Files git does not track, such as `.env`, are not in a new worktree.
+
+The team does not start, and the form says why, when:
+
+- the team in the worktree's `.dot-agent-deck.toml` differs from the one you picked, or the file is not there: commit and push the file, or update your checkout, so both read the same;
+- a team is already running in that worktree, or something else is at that path: choose another name.
 
 ### 4. Give the orchestrator a request
 
@@ -189,9 +205,9 @@ A project can define several `[[orchestrations]]` blocks; the desktop app's **Mo
 
 ### Running several at the same time
 
-Orchestrations in different directories run side by side. For parallel work on one project, give each its own git worktree (`git worktree add ../myproject-feature-x -b feature-x`) and start the orchestration there; a [dispatcher](dispatcher-mode.md) does this for you.
+Orchestrations in different directories run side by side. For parallel work on one project, give each its own git worktree: the TUI does this when you [open a team with another name](#the-teams-own-worktree-tui), and so does a [dispatcher](dispatcher-mode.md). In the desktop app, create one first (`git worktree add ../myproject-feature-x -b feature-x`) and start the orchestration there.
 
-Two orchestrations in the same directory route tasks correctly but share the working tree and the task and report files, so two `coder` roles overwrite each other's. The TUI's New Agent form warns `This directory already runs an orchestration.` before you start one, and the desktop app's **New agent** shows a similar warning.
+Two orchestrations in the same directory route tasks correctly but share the working tree and the task and report files, so two `coder` roles overwrite each other's. Where the team would share the folder, the TUI's New Agent form warns `This directory already runs an orchestration.` before you start one, and the desktop app's **New agent** shows a similar warning.
 
 ## When something goes wrong
 

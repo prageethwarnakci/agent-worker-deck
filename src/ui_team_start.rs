@@ -1,0 +1,215 @@
+//! Issue 114: the start screen's side of [`crate::team_worktree`]. A team
+//! picked in a repository's main checkout is started once its worktree is
+//! ready, by sending the same `Action::SpawnPane` again with that folder, so
+//! the trust check and the published context read the worktree.
+//!
+//! While the worktree is prepared the form stays open and takes no input but
+//! `Esc`, which cancels. A worktree created here in which no team was then
+//! started (cancelled, not approved, refused) is removed again.
+
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+
+use super::*;
+use crate::team_worktree::{Job, Prepared, Target};
+
+/// What is under way between a submitted form and its team.
+#[derive(Default)]
+pub(super) struct TeamStart {
+    pending: Option<Pending>,
+    /// A worktree whose team has been asked for and has not yet started.
+    handed_over: Option<Prepared>,
+}
+
+struct Pending {
+    job: Job,
+    req: Box<NewPaneRequest>,
+    status: String,
+    cancelled: bool,
+    /// The job's answer, held while another dialog is over the form.
+    answer: Option<Result<Prepared, String>>,
+}
+
+/// The worktree `req`'s team needs, when it needs one.
+pub(super) fn target(req: &NewPaneRequest) -> Option<Target> {
+    let chosen = req.orchestration_config.as_ref()?;
+    Target::new(&req.dir, &req.name, chosen)
+}
+
+/// Start preparing `target`, keeping the submitted form on screen.
+pub(super) fn begin(
+    ui: &mut UiState,
+    target: Target,
+    req: Box<NewPaneRequest>,
+    form: Option<NewPaneFormState>,
+) {
+    let shown = escape(&target.worktree_dir().to_string_lossy());
+    let refusal = if ui.team_start.pending.is_some() {
+        Some("a cancelled worktree is still being finished; try again in a moment".to_string())
+    } else if target.is_taken(&live_orchestration_cwds_and_titles().0) {
+        Some(format!(
+            "a team is already running in {shown}; choose another name"
+        ))
+    } else {
+        None
+    };
+    if let Some(why) = refusal {
+        restore_form_after_refusal(ui, form, team_not_started(&why));
+        return;
+    }
+    let status = format!("Preparing the worktree {shown}\u{2026} (Esc cancels)");
+    ui.pending_last_command = None;
+    restore_form_after_refusal(ui, form, status.clone());
+    ui.team_start.pending = Some(Pending {
+        job: Job::spawn(target),
+        req,
+        status,
+        cancelled: false,
+        answer: None,
+    });
+}
+
+/// Whether `ev` is to be dropped because the form's worktree is being
+/// prepared. `Esc` cancels; `Ctrl+c` still asks to quit.
+pub(super) fn swallows(ui: &mut UiState, ev: &Event) -> bool {
+    if ui.mode != UiMode::NewPaneForm {
+        return false;
+    }
+    let Some(pending) = ui.team_start.pending.as_mut().filter(|p| !p.cancelled) else {
+        return false;
+    };
+    match ev {
+        Event::Key(key)
+            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
+            false
+        }
+        Event::Key(key) => {
+            if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc {
+                pending.cancelled = true;
+                ui.status_message = Some((
+                    "Team not started: cancelled.".to_string(),
+                    std::time::Instant::now(),
+                ));
+            }
+            true
+        }
+        Event::Mouse(_) | Event::Paste(_) => true,
+        _ => false,
+    }
+}
+
+/// Once a frame: start the team whose worktree is ready, and settle one that
+/// was asked for.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn tick(
+    ui: &mut UiState,
+    pane: &dyn PaneController,
+    state: &SharedState,
+    tab_manager: &mut TabManager,
+    snapshot: &AppState,
+    filtered: &[(&String, &SessionState)],
+    frame_area: Rect,
+) {
+    settle(ui);
+    let Some(pending) = ui.team_start.pending.as_mut() else {
+        return;
+    };
+    let Some(answer) = pending.answer.take().or_else(|| pending.job.poll()) else {
+        if !pending.cancelled {
+            ui.status_message = Some((pending.status.clone(), std::time::Instant::now()));
+        }
+        return;
+    };
+    if !pending.cancelled && !matches!(ui.mode, UiMode::NewPaneForm | UiMode::Normal) {
+        pending.answer = Some(answer);
+        return;
+    }
+    let Some(Pending {
+        mut req, cancelled, ..
+    }) = ui.team_start.pending.take()
+    else {
+        return;
+    };
+    match answer {
+        Ok(prepared) if cancelled => remove_created(&prepared),
+        Err(_) if cancelled => {}
+        Err(why) => {
+            let form = ui.new_pane_form.take();
+            restore_form_after_refusal(ui, form, team_not_started(&why));
+        }
+        Ok(prepared) => {
+            req.dir = prepared.team_dir.clone();
+            req.orchestration_config = Some(prepared.config.clone());
+            ui.submitted_orchestration_form = ui.new_pane_form.take();
+            ui.mode = UiMode::Normal;
+            ui.status_message = None;
+            ui.team_start.handed_over = Some(prepared);
+            let opened = dispatch_action(
+                Action::SpawnPane(req),
+                ui,
+                pane,
+                state,
+                tab_manager,
+                snapshot,
+                filtered,
+                None,
+                frame_area,
+            );
+            // The review opens by itself here, after a wait: a key already on
+            // its way must not answer it.
+            let _ = wait_before_answering(ui, opened);
+            settle(ui);
+        }
+    }
+}
+
+/// Decide what became of the worktree handed to `Action::SpawnPane`: its team
+/// is open, the trust prompt is still asking, or nothing was started.
+fn settle(ui: &mut UiState) {
+    if ui.trust_prompt.is_some() {
+        return;
+    }
+    let Some(prepared) = ui.team_start.handed_over.take() else {
+        return;
+    };
+    let dir = prepared.team_dir.display().to_string();
+    let started = ui.pane_metadata.values().any(|saved| {
+        saved
+            .orchestration
+            .as_ref()
+            .is_some_and(|team| team.project_path == dir)
+    });
+    if !started {
+        remove_created(&prepared);
+    } else if let Some(note) = prepared.note {
+        let said = ui
+            .status_message
+            .take()
+            .map_or_else(String::new, |(text, _)| format!("{text}. "));
+        ui.status_message = Some((
+            format!("{said}{}", escape(&note)),
+            std::time::Instant::now(),
+        ));
+    }
+}
+
+fn remove_created(prepared: &Prepared) {
+    if let Some(created) = &prepared.created {
+        created.remove();
+    }
+}
+
+fn escape(text: &str) -> String {
+    crate::untrusted_text::escape_control_and_bidi(text)
+}
+
+/// The start screen's line naming the worktree a selected team will work in.
+pub(super) fn folder_line(form: &NewPaneFormState) -> Option<String> {
+    let repo = form.team_repo.as_ref()?;
+    let team = form.selected_orchestration()?;
+    let dir = repo.team_dir(&form.name, &team.name);
+    Some(format!(
+        "  Folder: {} (worktree)",
+        escape(&dir.to_string_lossy())
+    ))
+}
