@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use spec::spec;
+
 use super::*;
 use crate::agent_pty::AgentPtyRegistry;
 use crate::daemon_protocol::CallerClaim;
@@ -494,6 +496,87 @@ fn journal_restore_287_a_reclaim_leaves_a_symlink_a_claimed_agent_is_reached_thr
             .set_status_for_test(settled, Vec::new());
         let dry = reclaim(&registry, root.to_string(), true, false).await;
         assert_eq!(dry.verdict, ReclaimVerdict::WouldRemove, "{dry:?}");
+    });
+}
+
+/// Scenario: A team opened from the start screen reuses a dispatched unit's
+/// clean worktree and copies the untracked team file into it, and the copy is
+/// then edited. The Interrupted work screen's Reclaim of the unit, dry run or
+/// not, keeps the worktree and the edited file.
+#[cfg(unix)]
+#[spec("worktree/team/040")]
+#[test]
+fn team_040_the_interrupted_work_reclaim_keeps_an_edited_team_file() {
+    use crate::team_worktree::{Target, prepare};
+    const CONFIG: &str = ".dot-agent-deck.toml";
+    const TEAM: &str = "[[orchestrations]]\nname = \"team\"\n\n\
+                        [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"cat\"\n\
+                        start = true\n\n\
+                        [[orchestrations.roles]]\nname = \"coder\"\ncommand = \"cat\"\n";
+    rt().block_on(async {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let root_dir = std::fs::canonicalize(tmp.path()).unwrap();
+        let repo = root_dir.join("repo");
+        // Where the team named `x` works.
+        let wt = root_dir.join("repo-x");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = crate::git_env::fixture_git(dir, &root_dir)
+                .args(args)
+                .output()
+                .expect("git available");
+            assert!(out.status.success(), "git {args:?} failed: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&repo, &["init", "-q", "."]);
+        crate::worktree_owner::pin_fixture_eol(&repo, &root_dir);
+        std::fs::write(repo.join("a.txt"), "hi").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-qm", "init"]);
+        let path = wt.to_string_lossy().into_owned();
+        git(
+            &repo,
+            &["worktree", "add", "-q", "-b", "agent/dispatch-x", &path],
+        );
+        // Untracked, so the worktree gets its own copy, excluded from status.
+        std::fs::write(repo.join(CONFIG), TEAM).unwrap();
+        let team = crate::project_config::load_project_config(&repo)
+            .expect("load")
+            .expect("config")
+            .orchestrations
+            .remove(0);
+
+        let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
+        let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
+        mark_naming(&wt, &root);
+        let target = Target::new(&repo, "x", &team).expect("a repository");
+        prepare(&target).expect("reuse the worktree");
+        assert_eq!(std::fs::read_to_string(wt.join(CONFIG)).unwrap(), TEAM);
+
+        let control = reclaim(&registry, root.to_string(), true, false).await;
+        assert_eq!(
+            control.verdict,
+            ReclaimVerdict::WouldRemove,
+            "control: an unedited copy holds no work: {control:?}"
+        );
+
+        let mine = format!("{TEAM}# my edit\n");
+        std::fs::write(wt.join(CONFIG), &mine).unwrap();
+        assert_eq!(
+            git(&wt, &["status", "--porcelain"]),
+            "",
+            "precondition: git status does not show the edit"
+        );
+        let dry = reclaim(&registry, root.to_string(), true, false).await;
+        let real = reclaim(&registry, root.to_string(), false, false).await;
+        assert_eq!(
+            std::fs::read_to_string(wt.join(CONFIG)).ok(),
+            Some(mine),
+            "the edited team file must be kept: {real:?}"
+        );
+        assert_ne!(dry.verdict, ReclaimVerdict::WouldRemove, "{dry:?}");
+        assert_ne!(real.verdict, ReclaimVerdict::Removed, "{real:?}");
+        assert!(closes(&registry).is_empty());
     });
 }
 

@@ -797,3 +797,98 @@ fn team_031_a_note_outside_the_picked_repository_is_not_believed() {
     };
     assert_eq!(picked_in(&team), None);
 }
+
+/// Scenario: A repository holds a submodule with a team file. Asking for a worktree from the submodule folder, or from a folder inside it, gets none, so the team works where it was picked; the superproject still gets one.
+#[spec("worktree/team/034")]
+#[test]
+fn team_034_a_submodule_folder_is_used_as_it_is() {
+    let fx = Fixture::new("main");
+    let library = Fixture::new("main");
+    let url = library.repo.to_string_lossy().into_owned();
+    fx.git(
+        &fx.repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &url,
+            "mod",
+        ],
+    );
+    fx.commit(&fx.repo, "add the submodule");
+    let submodule = fx.repo.join("mod");
+    std::fs::create_dir_all(submodule.join("inner")).expect("create");
+    assert!(
+        submodule.join(".git").is_file(),
+        "precondition: a submodule"
+    );
+
+    let team = fx.team_in(&submodule);
+    for dir in [submodule.clone(), submodule.join("inner")] {
+        assert_eq!(
+            detect(&dir),
+            None,
+            "a submodule folder gets no worktree: {}",
+            dir.display()
+        );
+        assert!(Target::new(&dir, "one", &team).is_none());
+    }
+    assert!(detect(&fx.repo).is_some());
+}
+
+/// A repository whose `origin/main`, fetched and then out of reach, is one
+/// commit ahead of local `main`. Answers the fetched commit.
+fn fetched_ahead_of_main(fx: &Fixture) -> String {
+    let origin = fx.add_origin("main");
+    let url = origin.to_string_lossy().into_owned();
+    fx.git(&fx.root, &["clone", "-q", &url, "other"]);
+    let other = fx.root.join("other");
+    let newest = fx.commit(&other, "newer on origin");
+    fx.git(&other, &["push", "-q", "origin", "main"]);
+    fx.git(&fx.repo, &["fetch", "-q", "origin"]);
+    let gone = fx.root.join("gone.git").to_string_lossy().into_owned();
+    fx.git(&fx.repo, &["remote", "set-url", "origin", &gone]);
+    newest
+}
+
+/// Scenario: `origin` was fetched and is now unreachable, and local `main` is behind the fetched `origin/main`. The worktree is cut from the fetched commit. After local `main` takes that commit in and adds its own, a second worktree is cut from local `main`.
+#[spec("worktree/team/035")]
+#[test]
+fn team_035_offline_the_newest_main_on_the_machine_is_used() {
+    let fx = Fixture::new("main");
+    let fetched = fetched_ahead_of_main(&fx);
+    assert_ne!(fx.git(&fx.repo, &["rev-parse", "main"]), fetched);
+
+    let prepared = prepare(&fx.target("one")).expect("create");
+    assert_eq!(
+        fx.git(&prepared.team_dir, &["rev-parse", "HEAD"]),
+        fetched,
+        "local main is behind, so the fetched origin/main is the newest; note: {:?}",
+        prepared.note
+    );
+    let note = note_of(&prepared);
+    assert!(note.contains("origin/main"), "{note:?}");
+
+    fx.git(&fx.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    let local = fx.commit(&fx.repo, "only here");
+    let prepared = prepare(&fx.target("two")).expect("create");
+    assert_eq!(fx.git(&prepared.team_dir, &["rev-parse", "HEAD"]), local);
+    let note = note_of(&prepared);
+    assert!(note.contains("local main"), "{note:?}");
+}
+
+/// Scenario: `origin` is unreachable, and local `main` and the fetched `origin/main` have each moved on. Local `main` does not contain the fetched commit, so the worktree is cut from `origin/main`.
+#[spec("worktree/team/036")]
+#[test]
+fn team_036_offline_a_diverged_local_main_gives_way_to_origin() {
+    let fx = Fixture::new("main");
+    let fetched = fetched_ahead_of_main(&fx);
+    let local = fx.commit(&fx.repo, "only here");
+
+    let prepared = prepare(&fx.target("one")).expect("create");
+    let head = fx.git(&prepared.team_dir, &["rev-parse", "HEAD"]);
+    assert_ne!(local, fetched, "precondition: the two commits differ");
+    assert_eq!(head, fetched, "note: {:?}", prepared.note);
+}

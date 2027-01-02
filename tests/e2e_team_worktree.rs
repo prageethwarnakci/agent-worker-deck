@@ -623,3 +623,231 @@ fn team_033_a_failed_start_after_the_worktree_exists_removes_it() {
     deck.wait_for_string("Team not started:");
     assert_taken_back(&deck, &worktree);
 }
+
+/// Wait for the team to be refused or to start, and assert that it was refused.
+/// `roles_on` is where the daemon is asked for its agents.
+fn assert_refused_without_roles(deck: &TuiDeck, roles_on: &Path, when: &str) {
+    let roles = || {
+        common::agent_records_on(roles_on)
+            .into_iter()
+            .filter(|r| matches!(r.tab_membership, Some(TabMembership::Orchestration { .. })))
+            .count()
+    };
+    common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+        deck.snapshot_grid().contains("Team not started:") || roles() > 0
+    });
+    assert_eq!(
+        roles(),
+        0,
+        "{when}: no role may start.\nGrid:\n{}",
+        deck.snapshot_grid()
+    );
+    deck.wait_for_string("Team not started:");
+}
+
+/// Stand between the TUI and its daemon for new connections: everything is
+/// passed on, except that a connection asking for the list of agents is closed
+/// unanswered. Connections already open are left alone.
+struct ListingRefused {
+    /// Where the daemon itself is still reached.
+    daemon: PathBuf,
+    refused: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ListingRefused {
+    fn install(socket: &Path) -> Self {
+        use std::io::{Read as _, Write as _};
+        use std::net::Shutdown;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::sync::atomic::Ordering;
+
+        let daemon = socket.with_file_name("real.sock");
+        std::fs::rename(socket, &daemon).expect("move the attach socket");
+        let listener = UnixListener::bind(socket).expect("listen in its place");
+        let refused = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (real, count) = (daemon.clone(), refused.clone());
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(mut client) = client else { break };
+                let Ok(mut server) = UnixStream::connect(&real) else {
+                    continue;
+                };
+                let mut answers = server.try_clone().expect("clone");
+                let mut back = client.try_clone().expect("clone");
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut answers, &mut back);
+                    let _ = back.shutdown(Shutdown::Write);
+                });
+                let count = count.clone();
+                std::thread::spawn(move || {
+                    let mut header = [0u8; 5];
+                    while client.read_exact(&mut header).is_ok() {
+                        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+                        let mut body = vec![0u8; len as usize];
+                        if client.read_exact(&mut body).is_err() {
+                            break;
+                        }
+                        let listing = header[0] == dot_agent_deck::daemon_protocol::KIND_REQ
+                            && serde_json::from_slice::<serde_json::Value>(&body)
+                                .is_ok_and(|request| request["op"] == "list-agents");
+                        if listing {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            let _ = client.shutdown(Shutdown::Both);
+                            break;
+                        }
+                        if server.write_all(&header).is_err() || server.write_all(&body).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = server.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        Self { daemon, refused }
+    }
+}
+
+/// Scenario: While a team's worktree is prepared, the daemon stops answering the question of which agents run. Once the preparation ends, the team does not start, and the deck says it could not tell whether a team is running there.
+#[spec("worktree/team/037")]
+#[test]
+fn team_037_a_team_does_not_start_while_running_teams_are_unknown() {
+    let stand_ins = StandIns::new();
+    let deck = stand_ins
+        .first_on_path(TuiDeck::builder())
+        .with_pty_size(220, 50)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    stand_ins.commit_with_devbox(deck.workdir());
+    let worktree = team_worktree(&deck);
+    let _guard = SiblingGuard(worktree.clone());
+
+    submit_and_hold(&deck, &stand_ins);
+    let proxy = ListingRefused::install(deck.attach_socket_path());
+    std::fs::remove_file(stand_ins.path("hold")).expect("let the preparation end");
+
+    assert_refused_without_roles(&deck, &proxy.daemon, "running teams unknown");
+    assert!(
+        proxy.refused.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "precondition: the deck asked and got no answer"
+    );
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains("running"), "it must say why.\nGrid:\n{grid}");
+}
+
+/// Scenario: A single agent, not part of a team, works in the folder a team would open in. Submitting the team starts none of its roles, and the deck says it was not started because of the agent.
+#[spec("worktree/team/038")]
+#[test]
+fn team_038_a_single_agent_in_the_folder_stops_a_team() {
+    let deck = TuiDeck::builder()
+        .with_pty_size(220, 50)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    common::commit_fixture_repo(deck.workdir());
+    let worktree = team_worktree(&deck);
+    let _guard = SiblingGuard(worktree.clone());
+
+    choose_team(&deck);
+    let path = worktree.to_string_lossy().into_owned();
+    git(
+        deck.workdir(),
+        &["worktree", "add", "-q", "-b", BRANCH, &path],
+    );
+    start_other_agent(&deck, &worktree, None);
+    deck.send_keys(b"\r");
+    deck.send_keys(b"\r");
+
+    assert_refused_without_roles(&deck, deck.attach_socket_path(), "an agent works there");
+    let grid = deck.snapshot_grid();
+    assert!(grid.contains("agent"), "it must say why.\nGrid:\n{grid}");
+    assert!(worktree.is_dir());
+}
+
+/// Scenario: While a team's worktree is prepared, another client starts a single agent in it. Once the preparation ends, none of the team's roles starts, the deck says so, and the worktree stays.
+#[spec("worktree/team/039")]
+#[test]
+fn team_039_a_single_agent_started_meanwhile_stops_the_team() {
+    let stand_ins = StandIns::new();
+    let deck = stand_ins
+        .first_on_path(TuiDeck::builder())
+        .with_pty_size(220, 50)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    stand_ins.commit_with_devbox(deck.workdir());
+    let worktree = team_worktree(&deck);
+    let _guard = SiblingGuard(worktree.clone());
+
+    submit_and_hold(&deck, &stand_ins);
+    start_other_agent(&deck, &worktree, None);
+    std::fs::remove_file(stand_ins.path("hold")).expect("let the preparation end");
+
+    assert_refused_without_roles(&deck, deck.attach_socket_path(), "an agent works there");
+    assert!(worktree.is_dir());
+}
+
+/// Scenario: Quit the deck while a team's worktree is being prepared. The worktree and its branch stay, and preparing the same team again reuses the folder.
+#[spec("worktree/team/041")]
+#[test]
+fn team_041_quitting_while_preparing_keeps_the_folder() {
+    let stand_ins = StandIns::new();
+    let mut deck = stand_ins
+        .first_on_path(TuiDeck::builder())
+        .with_pty_size(220, 50)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    stand_ins.commit_with_devbox(deck.workdir());
+    let worktree = team_worktree(&deck);
+    let _guard = SiblingGuard(worktree.clone());
+
+    submit_and_hold(&deck, &stand_ins);
+    deck.send_keys(b"\x03");
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_keys(b"\r");
+    assert_eq!(
+        deck.wait_for_exit_within(common::child_boot_budget()),
+        Some(true),
+        "the deck must quit"
+    );
+    std::fs::remove_file(stand_ins.path("hold")).expect("let the preparation end");
+
+    assert!(worktree.is_dir());
+    assert!(git(deck.workdir(), &["branch", "--list", "agent/*"]).contains(BRANCH));
+    let team = dot_agent_deck::project_config::load_project_config(deck.workdir())
+        .expect("load")
+        .expect("a project config")
+        .orchestrations
+        .remove(0);
+    let target =
+        dot_agent_deck::team_worktree::Target::new(deck.workdir(), "orchestrator-1", &team)
+            .expect("a repository");
+    let again = dot_agent_deck::team_worktree::prepare(&target).expect("reuse");
+    assert_eq!(again.created, None, "the folder is reused");
+    assert_eq!(
+        std::fs::canonicalize(again.team_dir).expect("exists"),
+        worktree
+    );
+}
+
+/// Scenario: Cancel a team while its worktree is being prepared and submit it again before the preparation ends. The deck says the cancelled one is still being finished, and no role starts.
+#[spec("worktree/team/042")]
+#[test]
+fn team_042_another_team_waits_for_a_cancelled_preparation() {
+    let stand_ins = StandIns::new();
+    let deck = stand_ins
+        .first_on_path(TuiDeck::builder())
+        .with_pty_size(220, 50)
+        .launch_with_fixture("config-trust");
+    deck.wait_for_string("No active agents");
+    stand_ins.commit_with_devbox(deck.workdir());
+    let worktree = team_worktree(&deck);
+    let _guard = SiblingGuard(worktree.clone());
+
+    submit_and_hold(&deck, &stand_ins);
+    deck.wait_for_string("Preparing the worktree");
+    deck.send_keys(b"\x1b");
+    deck.wait_for_string("Team not started: cancelled.");
+    deck.send_keys(b"\r");
+    deck.wait_for_string("a cancelled worktree is still being finished");
+    assert!(role_records(&deck).is_empty(), "nothing may start");
+    std::fs::remove_file(stand_ins.path("hold")).expect("let the preparation end");
+    assert_taken_back(&deck, &worktree);
+}

@@ -1069,3 +1069,168 @@ fn card_views_021_the_idle_line_appearing_under_a_double_click_is_not_clicked() 
     let after = now + std::time::Duration::from_millis(900);
     assert!(!press_repeats(&deck.ui, column, row, after));
 }
+
+/// An orchestrator and a worker at work, a second worker to turn `Idle`, and
+/// one that is `Idle` from the first frame.
+fn deck_with_a_worker_to_rest(height: u16, view: usize) -> TestDeck {
+    let mut deck = TestDeck::new(
+        ORCHESTRATION,
+        height,
+        &[
+            ("captain", SessionStatus::Working),
+            ("builder", SessionStatus::Working),
+            ("sleeper", SessionStatus::Working),
+            ("resting", SessionStatus::Idle),
+        ],
+    )
+    .with_lead("captain");
+    deck.cycle(view);
+    deck
+}
+
+/// Give the card on `deck` at `index` `status` at `millis` after `start`, the
+/// deck's clock moved there, and draw.
+fn at(
+    deck: &mut TestDeck,
+    start: DateTime<Utc>,
+    millis: i64,
+    status: Option<(usize, SessionStatus)>,
+) -> Vec<String> {
+    deck.now = start + chrono::Duration::milliseconds(millis);
+    if let Some((index, status)) = status {
+        deck.sessions[index].status = status;
+        deck.sessions[index].last_activity = deck.now;
+    }
+    deck.draw()
+}
+
+/// Scenario: On an orchestration tab in Ext 2, one worker is `Idle` from the
+/// first frame and another turns `Idle` later, by the clock the deck is drawn
+/// with. The first is hidden at once; the second stays for 5 seconds and is
+/// then hidden.
+#[spec("dashboard/card-views/024")]
+#[test]
+fn card_views_024_ext2_hides_a_card_only_after_5_seconds_idle() {
+    let mut deck = deck_with_a_worker_to_rest(44, 2);
+    let start = deck.now;
+    let screen = at(&mut deck, start, 0, None);
+    assert!(
+        shows(&screen, "+1 idle") && !shows(&screen, "resting") && shows(&screen, "sleeper"),
+        "a card Idle when first seen is hidden at once: {screen:#?}"
+    );
+
+    for millis in [1_000, 3_000, 5_900] {
+        let status = (millis == 1_000).then_some((2, SessionStatus::Idle));
+        let screen = at(&mut deck, start, millis, status);
+        assert!(
+            shows(&screen, "sleeper") && shows(&screen, "+1 idle"),
+            "Idle for {} ms, the card must still be shown:\n{}",
+            millis - 1_000,
+            screen.join("\n")
+        );
+    }
+    let screen = at(&mut deck, start, 6_100, None);
+    assert!(
+        !shows(&screen, "sleeper") && shows(&screen, "+2 idle"),
+        "Idle for 5.1 s, the card is hidden:\n{}",
+        screen.join("\n")
+    );
+}
+
+/// Scenario: In Ext 2, a worker turns `Idle`, goes back to work 3 seconds later
+/// and turns `Idle` again. It is on screen on every frame until 5 seconds after
+/// the second `Idle`, and then hidden.
+#[spec("dashboard/card-views/025")]
+#[test]
+fn card_views_025_a_card_back_at_work_within_5_seconds_never_moves() {
+    let mut deck = deck_with_a_worker_to_rest(44, 2);
+    let start = deck.now;
+    at(&mut deck, start, 0, None);
+    let card = deck.rect_of(2);
+
+    for (millis, status) in [
+        (1_000, Some(SessionStatus::Idle)),
+        (4_000, Some(SessionStatus::Working)),
+        (5_000, Some(SessionStatus::Idle)),
+        (6_500, None),
+        (9_900, None),
+    ] {
+        let screen = at(&mut deck, start, millis, status.map(|status| (2, status)));
+        assert!(
+            shows(&screen, "sleeper") && shows(&screen, "+1 idle"),
+            "at {millis} ms the card must still be shown:\n{}",
+            screen.join("\n")
+        );
+        assert_eq!(deck.rect_of(2), card, "at {millis} ms the card never moves");
+    }
+    let screen = at(&mut deck, start, 10_100, None);
+    assert!(
+        !shows(&screen, "sleeper") && shows(&screen, "+2 idle"),
+        "5.1 s after the second Idle the card is hidden:\n{}",
+        screen.join("\n")
+    );
+}
+
+/// Scenario: In Ext 1, a worker that is `Idle` from the first frame is drawn
+/// two lines tall at once. A working one that turns `Idle` keeps its height for
+/// 5 seconds and then shrinks to two lines.
+#[spec("dashboard/card-views/026")]
+#[test]
+fn card_views_026_ext1_shrinks_a_card_only_after_5_seconds_idle() {
+    let mut deck = deck_with_a_worker_to_rest(24, 1);
+    let start = deck.now;
+    at(&mut deck, start, 0, None);
+    let working = deck.rect_of(2).height;
+    assert!(working > 2, "a working card is taller: {working}");
+    assert_eq!(deck.rect_of(3).height, 2, "first seen Idle, shrunk at once");
+
+    for millis in [1_000, 3_000, 5_900] {
+        let status = (millis == 1_000).then_some((2, SessionStatus::Idle));
+        let screen = at(&mut deck, start, millis, status);
+        assert_eq!(
+            deck.rect_of(2).height,
+            working,
+            "Idle for {} ms, the card keeps its height:\n{}",
+            millis - 1_000,
+            screen.join("\n")
+        );
+    }
+    let screen = at(&mut deck, start, 6_100, None);
+    assert_eq!(
+        deck.rect_of(2).height,
+        2,
+        "Idle for 5.1 s, the card shrinks:\n{}",
+        screen.join("\n")
+    );
+}
+
+/// Scenario: On an orchestration tab in Ext 2, apply a `/` filter that two idle
+/// workers match. Both are shown, with no `+N idle` line.
+#[spec("dashboard/card-views/027")]
+#[test]
+fn card_views_027_ext2_shows_the_idle_cards_a_filter_matches() {
+    let mut deck = TestDeck::new(
+        ORCHESTRATION,
+        30,
+        &[
+            ("captain", SessionStatus::Working),
+            ("sleeper-a", SessionStatus::Idle),
+            ("sleeper-b", SessionStatus::Idle),
+        ],
+    )
+    .with_lead("captain");
+    deck.cycle(2);
+    let screen = deck.draw();
+    assert!(shows(&screen, "+2 idle"), "{screen:#?}");
+
+    // As the run loop hands the deck over with the filter applied: the text,
+    // and only the cards that match it.
+    deck.ui.filter_text = "sleeper".to_string();
+    deck.sessions.remove(0);
+    let screen = deck.draw();
+    assert!(
+        shows(&screen, "sleeper-a") && shows(&screen, "sleeper-b") && !shows(&screen, " idle"),
+        "every card the filter matches is shown:\n{}",
+        screen.join("\n")
+    );
+}

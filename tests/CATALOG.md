@@ -3975,6 +3975,41 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the agent's wording, or card heights.
 - **Platform coverage:** mac+linux.
 
+##### dashboard/card-views/024 — Ext 2 hides a card only after 5 seconds of `Idle`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`, its `now` as the clock).
+- **Agent:** none.
+- **Asserts:** a card `Idle` when first seen is hidden at once; one that turns `Idle` is shown up to 4.9 s and hidden at 5.1 s.
+- **Does not assert:** the run loop redrawing on its own (`dashboard/card-views/028`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/025 — A card back at work within 5 seconds never moves.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`, its `now` as the clock).
+- **Agent:** none.
+- **Asserts:** `Idle`, work and `Idle` again: the card keeps its place until 5 s after the second `Idle`.
+- **Does not assert:** Ext 1.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/026 — Ext 1 shrinks a card only after 5 seconds of `Idle`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`, its `now` as the clock).
+- **Agent:** none.
+- **Asserts:** a card `Idle` when first seen takes 2 lines at once; one that turns `Idle` keeps its height up to 4.9 s and takes 2 lines at 5.1 s.
+- **Does not assert:** the heights of the other cards.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/027 — Ext 2 shows the idle cards a `/` filter matches.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`, its `now` as the clock).
+- **Agent:** none.
+- **Asserts:** with the filter applied both matching idle workers are shown and no `+N idle` line.
+- **Does not assert:** the filter's own matching.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/028 — The real TUI hides an idle card 5 seconds later with no other event.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views` fixture).
+- **Agent:** none (`cat` stand-in roles with hook events sent for one).
+- **Asserts:** after the `idle` hook and nothing else, the card is hidden, no sooner than 5 s later.
+- **Does not assert:** the exact delay above 5 s.
+- **Platform coverage:** mac+linux.
+
 #### dashboard/lead-card
 
 ##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names, and the ` · Dispatcher` label, are bold light cyan, and a worker's name is not.
@@ -6349,6 +6384,69 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** none.
 - **Asserts:** when the team's context cannot be published in the new worktree, the worktree and branch are removed and nothing starts.
 - **Does not assert:** a role whose command fails.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/034 — A submodule folder gets no worktree.
+- **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** a submodule folder and a folder inside it get none, and the superproject does.
+- **Does not assert:** the start screen.
+- **Platform coverage:** all.
+
+##### worktree/team/035 — Offline, the newest `main` on the machine is used.
+- **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** a local `main` behind the fetched `origin/main` gives way to it; one that contains it is used.
+- **Does not assert:** a reachable `origin` (`worktree/team/001`).
+- **Platform coverage:** all.
+
+##### worktree/team/036 — Offline, a diverged local `main` gives way to `origin/main`.
+- **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** the worktree starts at the fetched `origin/main`.
+- **Does not assert:** the note's wording.
+- **Platform coverage:** all.
+
+##### worktree/team/037 — A team does not start while running teams are unknown.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** with the daemon not answering the agent list, no role starts and the deck says why.
+- **Does not assert:** the exact wording.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/038 — A single agent in the folder stops a team.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** an agent already in the worktree at submit leaves the team unstarted, with the reason shown.
+- **Does not assert:** a folder that gets no worktree.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/039 — A single agent started meanwhile stops the team.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** no role starts and the worktree stays.
+- **Does not assert:** the wording (`worktree/team/038`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/040 — The Interrupted work Reclaim keeps an edited team file.
+- **Layer:** Fast (`src/interrupted_work_daemon_tests.rs`, the daemon's `reclaim` on a real worktree).
+- **Agent:** none.
+- **Asserts:** with the copied, excluded team file edited, neither the dry run nor the reclaim removes the worktree.
+- **Does not assert:** the verdict's name, or `worktree reclaim`.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/041 — Quitting while preparing keeps the folder.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** the worktree and branch stay after the deck exits, and preparing again reuses them.
+- **Does not assert:** a second deck launch.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/042 — Another team waits for a cancelled preparation.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** a submit during a cancelled preparation is refused and starts nothing.
+- **Does not assert:** a submit after it ends.
 - **Platform coverage:** mac+linux.
 
 #### worktree/live

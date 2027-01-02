@@ -213,3 +213,59 @@ fn card_views_022_a_mouse_double_click_focuses_a_card_in_ext1_and_ext2() {
         c.contains("▸ 6 ") && c.contains("hide idle")
     });
 }
+
+/// Scenario: In Ext 2, a hidden worker is put to work by its hooks and then
+/// turns `Idle`, with nothing else sent to the deck afterwards. Its card stays
+/// for 5 seconds and is then hidden by itself.
+#[spec("dashboard/card-views/028")]
+#[test]
+fn card_views_028_ext2_hides_an_idle_card_5_seconds_later_by_itself() {
+    let (deck, width) = open_orchestration(40);
+    deck.send_keys(CTRL_D);
+    deck.wait_for_absence(PANE_INPUT_HINT);
+    deck.send_keys(CTRL_A);
+    deck.send_keys(CTRL_A);
+    let wait = |what: &str, pred: &dyn Fn(&str) -> bool| {
+        deck.wait_until_grid(what, |grid| pred(&cards(grid, width)));
+    };
+    wait("Ext 2 hides the idle workers", &|c| c.contains("+9 idle"));
+
+    let worker = common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|record| record.display_name.as_deref() == Some("worker-2"))
+        .expect("the second worker is registered with the daemon");
+    let send = |event_type: &str| {
+        let event = serde_json::json!({
+            "session_id": "card-views-028",
+            "agent_type": "claude_code",
+            "event_type": event_type,
+            "timestamp": chrono::Utc::now(),
+            "pane_id": worker.pane_id_env,
+            "agent_id": worker.id,
+        });
+        common::write_hook_line(deck.hook_socket_path(), &event.to_string())
+            .expect("write the hook event");
+    };
+    send("session_start");
+    send("tool_start");
+    wait("the working card is shown", &|c| {
+        c.contains("worker-2") && c.contains("Working") && c.contains("+8 idle")
+    });
+
+    // Taken before the event, so the deck sees `Idle` no earlier than this.
+    let turned_idle = std::time::Instant::now();
+    send("idle");
+    assert!(
+        common::wait_until(
+            common::load_scaled(std::time::Duration::from_secs(30)),
+            || cards(&deck.snapshot_grid(), width).contains("+9 idle")
+        ),
+        "the idle card must be hidden with no further event.\nGrid:\n{}",
+        deck.snapshot_grid()
+    );
+    let after = turned_idle.elapsed();
+    assert!(
+        after >= std::time::Duration::from_secs(5),
+        "the card was hidden {after:?} after it turned Idle, not after 5 seconds"
+    );
+}
