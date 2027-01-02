@@ -6389,7 +6389,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### worktree/team/034 — A submodule folder gets no worktree.
 - **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir).
 - **Agent:** none.
-- **Asserts:** a submodule folder and a folder inside it get none, and the superproject does.
+- **Asserts:** a submodule folder and a folder inside it get none, also an old-style one listed in `.gitmodules` and one no longer listed whose git folder is the superproject's; the superproject gets one.
 - **Does not assert:** the start screen.
 - **Platform coverage:** all.
 
@@ -6452,7 +6452,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### worktree/team/043 — Asking for the repository runs nothing with an older git.
 - **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir, a stand-in `git` on `PATH`).
 - **Agent:** none.
-- **Asserts:** an ssh command the outer repository names does not run when `GIT_NO_LAZY_FETCH` is ignored.
+- **Asserts:** the folder's repository is answered, and neither an ssh command nor a credential helper the outer repository names runs, with `fetch.bundleURI` and a proxy set and `GIT_NO_LAZY_FETCH` ignored.
 - **Does not assert:** a real older git.
 - **Platform coverage:** mac+linux.
 

@@ -804,7 +804,7 @@ fn team_031_a_note_outside_the_picked_repository_is_not_believed() {
     assert_eq!(picked_in(&team), None);
 }
 
-/// Scenario: A repository holds a submodule with a team file. Asking for a worktree from the submodule folder, or from a folder inside it, gets none, so the team works where it was picked; the superproject still gets one.
+/// Scenario: A repository holds a submodule with a team file, and an old-style one with its own `.git` folder listed in `.gitmodules`. Asking for a worktree from either, or from a folder inside, gets none, even after the first is dropped from `.gitmodules`; the superproject still gets one.
 #[spec("worktree/team/034")]
 #[test]
 fn team_034_a_submodule_folder_is_used_as_it_is() {
@@ -842,6 +842,40 @@ fn team_034_a_submodule_folder_is_used_as_it_is() {
         assert!(Target::new(&dir, "one", &team).is_none());
     }
     assert!(detect(&fx.repo).is_some());
+
+    let old_style = fx.repo.join("vendor/old");
+    std::fs::create_dir_all(old_style.join("inner")).expect("create");
+    fx.git(&old_style, &["init", "-q"]);
+    fx.commit(&old_style, "init");
+    assert!(
+        detect(&old_style).is_some(),
+        "precondition: nothing lists it yet"
+    );
+    fx.git(
+        &fx.repo,
+        &[
+            "config",
+            "--file",
+            ".gitmodules",
+            "submodule.old.path",
+            "vendor/old",
+        ],
+    );
+    for dir in [old_style.clone(), old_style.join("inner")] {
+        assert_eq!(
+            detect(&dir),
+            None,
+            "a listed submodule gets no worktree: {}",
+            dir.display()
+        );
+    }
+
+    std::fs::remove_file(fx.repo.join(".gitmodules")).expect("remove .gitmodules");
+    assert_eq!(
+        detect(&submodule),
+        None,
+        "its git folder is still the superproject's"
+    );
 }
 
 /// A repository whose `origin/main`, fetched and then out of reach, is one
@@ -899,7 +933,7 @@ fn team_036_offline_a_diverged_local_main_gives_way_to_origin() {
     assert_eq!(head, fetched, "note: {:?}", prepared.note);
 }
 
-/// Scenario: A folder holds a repository of its own inside a partial clone with a sparse index, a missing folder object and an ssh command that leaves a mark. With a `git` that ignores `GIT_NO_LAZY_FETCH`, as git before 2.45 does, asking for the folder's repository does not run the command.
+/// Scenario: A folder holds a repository of its own inside a partial clone with a sparse index, a missing folder object, and an ssh command and a credential helper (behind a bundle address and a proxy) that each leave a mark. With a `git` that ignores `GIT_NO_LAZY_FETCH`, as git before 2.45 does, asking for the folder's repository answers it and runs neither.
 #[spec("worktree/team/043")]
 #[test]
 fn team_043_asking_runs_nothing_when_git_ignores_the_lazy_fetch_switch() {
@@ -913,6 +947,13 @@ fn team_043_asking_runs_nothing_when_git_ignores_the_lazy_fetch_switch() {
     let marker = fx.root.join("ssh-ran");
     let ssh = fx.root.join("ssh.sh");
     script(&ssh, format!("touch '{}'\nexit 1", marker.display()));
+    let helper_marker = fx.root.join("helper-ran");
+    let helper = fx.root.join("helper.sh");
+    script(
+        &helper,
+        format!("touch '{}'\nexit 1", helper_marker.display()),
+    );
+    let helper = format!("!{}", helper.display());
 
     fx.write("kept/file", "kept");
     fx.write("left/file", "left");
@@ -932,6 +973,9 @@ fn team_043_asking_runs_nothing_when_git_ignores_the_lazy_fetch_switch() {
         ("remote.origin.url", "ssh://example.invalid/proj"),
         ("remote.origin.promisor", "true"),
         ("core.sshCommand", ssh.to_str().expect("utf-8")),
+        ("fetch.bundleURI", "http://127.0.0.1:9/bundle"),
+        ("http.proxy", "http://user@127.0.0.1:9"),
+        ("credential.helper", helper.as_str()),
     ] {
         fx.git(&fx.repo, &["config", key, value]);
     }
@@ -955,10 +999,23 @@ fn team_043_asking_runs_nothing_when_git_ignores_the_lazy_fetch_switch() {
         .expect("join PATH");
     // SAFETY: nextest runs each test in a process of its own, and the stand-in
     // passes every call on to the real git.
-    unsafe { std::env::set_var("PATH", shimmed) };
+    unsafe {
+        std::env::set_var("PATH", shimmed);
+        // An exemption for 127.0.0.1 would bypass the proxy that asks for the
+        // password.
+        std::env::remove_var("no_proxy");
+        std::env::remove_var("NO_PROXY");
+    }
 
-    let _ = detect(&picked);
+    assert!(
+        detect(&picked).is_some(),
+        "a repository of its own gets a worktree"
+    );
     assert!(!marker.exists(), "nothing the configuration names may run");
+    assert!(
+        !helper_marker.exists(),
+        "nothing the configuration names may run"
+    );
 
     // The set-up is armed: the same question, unguarded, runs the command.
     let _ = fx
@@ -967,4 +1024,5 @@ fn team_043_asking_runs_nothing_when_git_ignores_the_lazy_fetch_switch() {
         .output()
         .expect("run git");
     assert!(marker.exists());
+    assert!(helper_marker.exists());
 }

@@ -111,20 +111,14 @@ pub fn detect(dir: &Path) -> Option<Repo> {
     if !crate::directory_listing::in_git_work_tree(dir) {
         return None;
     }
-    // To name a superproject git lists that repository's index, which would run
-    // its `core.fsmonitor` program.
     let answer = git_before_approval(
         dir,
         &[
-            "-c",
-            "core.fsmonitor=false",
             "rev-parse",
             "--show-toplevel",
             "--git-dir",
             "--git-common-dir",
             "--show-prefix",
-            // Prints a line only in a submodule, so it is asked last.
-            "--show-superproject-working-tree",
         ],
     )
     .ok()?;
@@ -133,8 +127,8 @@ pub fn detect(dir: &Path) -> Option<Repo> {
     let git_dir = dir.join(lines.next()?);
     let common_dir = dir.join(lines.next()?);
     let prefix = lines.next().unwrap_or_default().to_string();
-    let submodule = lines.next().is_some_and(|line| !line.is_empty());
-    if submodule || !same_path(&git_dir, &common_dir) || root.parent().is_none() {
+    if !same_path(&git_dir, &common_dir) || root.parent().is_none() || is_submodule(&root, &git_dir)
+    {
         return None;
     }
     // Not `HEAD^{commit}`, which opens the commit: a partial clone that lacks
@@ -144,6 +138,59 @@ pub fn detect(dir: &Path) -> Option<Repo> {
         root,
         prefix,
         dir: dir.to_path_buf(),
+    })
+}
+
+/// Whether the repository at `root`, whose git folder is `git_dir`, is another's
+/// submodule: its git folder is in a repository's `modules`, or the repository
+/// around it lists it in `.gitmodules`. Told from files because git names a
+/// superproject by reading its index, which in a partial clone can fetch a
+/// missing object and so run what its configuration names, before the user
+/// approved anything.
+fn is_submodule(root: &Path, git_dir: &Path) -> bool {
+    let in_modules = std::fs::canonicalize(git_dir).is_ok_and(|git_dir| {
+        git_dir.ancestors().any(|dir| {
+            dir.file_name().is_some_and(|name| name == "modules")
+                && dir
+                    .parent()
+                    .is_some_and(|parent| parent.join("HEAD").is_file())
+        })
+    });
+    in_modules || listed_in_gitmodules(root)
+}
+
+/// Whether the nearest repository around `root` names it in its `.gitmodules`.
+fn listed_in_gitmodules(root: &Path) -> bool {
+    let Some(outer) = root
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join(".git").exists())
+    else {
+        return false;
+    };
+    let Ok(relative) = root.strip_prefix(outer) else {
+        return false;
+    };
+    let file = outer.join(".gitmodules");
+    // Anything but a plain file, a FIFO say, is not read.
+    if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let file = file.to_string_lossy();
+    // Given a file, git reads that file alone: no include, and no object.
+    let args = [
+        "config",
+        "--file",
+        &file,
+        "-z",
+        "--get-regexp",
+        r"^submodule\..*\.path$",
+    ];
+    git_before_approval(root, &args).is_ok_and(|entries| {
+        entries
+            .split('\0')
+            .filter_map(|entry| entry.split_once('\n'))
+            .any(|(_, path)| Path::new(path) == relative)
     })
 }
 
