@@ -6,14 +6,23 @@ use crate::inbox::attach;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub(crate) fn quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
+/// Issue #112: the base wait for a stand-in to publish a report, before
+/// [`common::load_scaled`] widens it. A report is further off than the one
+/// child's first byte [`common::child_boot_budget`] bounds: the deck's launch
+/// preparation (for Codex, installing and trusting its hooks) and a Python
+/// start-up come first. A stall that begins during the wait does not widen a
+/// ceiling already computed, so the base carries that margin itself.
+const PUBLISH_BASE: Duration = Duration::from_secs(20);
+
 pub(crate) fn read_json(path: &Path) -> Value {
     assert!(
-        common::wait_until(common::child_boot_budget(), || {
+        common::wait_until(common::load_scaled(PUBLISH_BASE), || {
             std::fs::read(path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
