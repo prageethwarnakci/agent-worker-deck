@@ -3812,6 +3812,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** exact Claude prose beyond the discovered sentinel filename; exact elapsed-time text; multiple cards or density changes caused by terminal height.
 - **Platform coverage:** mac+linux.
 
+#### dashboard/lead-card
+
+##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names are bold light cyan, and a worker's is not.
+- **Layer:** Fast (`src/ui.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** 3 rows tall and taller, an orchestrator's name (its seat's, or one the user typed) and a dispatcher's are drawn bold in light cyan; the ` · Dispatcher` label is not bold and keeps the text colour; a worker's name stays `palette::ROLE_NAME`, not bold.
+- **Does not assert:** a selected card, or which panes hold a seat or are dispatchers (`orchestration/card-names/*`, `dispatch/card-label/*`).
+- **Platform coverage:** all.
+
+##### dashboard/lead-card/002 — An orchestrator's and a dispatcher's inbox line ends the name row, and a worker's follows its name.
+- **Layer:** Fast (`src/ui.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the inbox line of an orchestrator's or dispatcher's card ends at the last inner column of the name row, on a taller card and, after `Dir:` or the orphaned warning, on a 3-row card, where a long directory is cut two spaces short of it; a worker's line stays two spaces after its name.
+- **Does not assert:** rows too narrow for the whole line, or which parts are cut first (`inbox/status/048`).
+- **Platform coverage:** all.
+
 #### dashboard/selection
 
 ##### dashboard/selection/001 — While the selection is active, `j` / `Down` selects the next card and wraps at the end.

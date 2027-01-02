@@ -117,7 +117,7 @@ If Blocked never appears for Claude Code or OpenCode, the hook or plugin may be 
 
 ## Message delivery
 
-The desktop tile and the TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` once the agent has received them. On a TUI card the line follows the agent's name on the name row; a long name is shortened with `…` to make room, and narrow cards shorten the line to `✉N` or leave it out. A message that cannot be delivered shows **Error** and a `not delivered: …` notice. The `Prmt:` line shows `✉ <subject>` for a deck message. Delivery means receipt, not that the task is finished.
+The desktop tile and the TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` once the agent has received them. On a TUI card the line is on the name row, after the agent's name, or at the row's right edge on an orchestrator's or dispatcher's card; a long name is shortened with `…` to make room, and narrow cards shorten the line to `✉N` or leave it out. A message that cannot be delivered shows **Error** and a `not delivered: …` notice. The `Prmt:` line shows `✉ <subject>` for a deck message. Delivery means receipt, not that the task is finished.
 
 - A task reported as not delivered can still arrive, so check the agent's pane before posting it again.
 - A message Claude Code, OpenCode or Pi has kept for an hour without starting on it shows a one-time reminder with **Retry** and **Cancel**; the agent may still be working on it.
@@ -131,7 +131,7 @@ The desktop tile and the TUI card show `✉N queued` for messages awaiting ackno
 *This section is about the TUI. The desktop app's rows are described on [Desktop app → Dashboard](desktop/dashboard.md#rows-and-columns).*
 
 - **Title row**: the card number, the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it; on a card too narrow for the whole title, the model is left out first), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot and the status. Keys `1`-`9` jump to cards 1 to 9. A card past 9 cannot be opened by number: after a jump with the number keys (the default jump keys), a digit that would spell such a card's number is ignored, along with the digits and `Enter` typed right after it.
-- **Name row**: the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card) and the [inbox line](#message-delivery).
+- **Name row**: the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card) and the [inbox line](#message-delivery). An orchestrator's and a dispatcher's names are bold light cyan, other cards' names light red.
 - **`Dir:`**: the working directory's basename.
 - **`Background:`**: [work left running after a turn](#work-left-running-after-a-turn).
 - **`Prmt:`**: the most recent prompt or prompts.
