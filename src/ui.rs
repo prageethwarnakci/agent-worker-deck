@@ -2628,6 +2628,8 @@ struct UiState {
     /// a mouse Down/Up AFTER the button/tab rects — a single click selects the
     /// card, a double-click focuses its pane.
     card_rects: Vec<(usize, Rect)>,
+    /// Issue #104: each tab's card view and what its last frame drew.
+    card_views: card_views::CardViews,
     /// PRD #80 M5: screen rects of the clickable buttons in the currently
     /// shown modal/overlay (quit-confirm, config-gen, star-prompt, help),
     /// paired with the [`Action`] each fires. Repopulated each render by
@@ -3449,6 +3451,7 @@ impl UiState {
             tab_close_rects: Vec::new(),
             tab_header_rects: Vec::new(),
             card_rects: Vec::new(),
+            card_views: Default::default(),
             modal_button_rects: Vec::new(),
             picker_button_rects: Vec::new(),
             picker_row_rects: Vec::new(),
@@ -7561,6 +7564,10 @@ pub enum Action {
     /// Issue #12: show or hide the cards' agent badges (command-mode
     /// `toggle_agent_badge` key, default `b`).
     ToggleAgentBadge,
+    /// Issue #104: the tab's next card view.
+    CycleCardView,
+    /// Issue #104: a click on `+N idle` or `hide idle`.
+    ToggleIdleCards,
     /// PRD #385 M5: open copy mode on the focused pane (command-mode
     /// `copy_mode` key, default `v`).
     EnterCopyMode,
@@ -12101,6 +12108,8 @@ fn handle_normal_key(
                 None => 0,
                 Some(i) => (i + 1) % total,
             });
+            ui.card_views
+                .skip_hidden(&mut ui.selected_index, total, true);
         }
         return Action::Continue;
     }
@@ -12112,6 +12121,8 @@ fn handle_normal_key(
                 None => total - 1,
                 Some(i) => (i + total - 1) % total,
             });
+            ui.card_views
+                .skip_hidden(&mut ui.selected_index, total, false);
         }
         return Action::Continue;
     }
@@ -12179,6 +12190,9 @@ fn handle_normal_key(
     // Issue #12: the cards' agent badges (default `b`).
     if kb.matches(KbAction::ToggleAgentBadge, &key) {
         return Action::ToggleAgentBadge;
+    }
+    if kb.matches(KbAction::CycleCardView, &key) {
+        return Action::CycleCardView;
     }
     // PRD #1666 §6.4: the selected card's deck messages waiting on Retry or
     // Cancel (default `i`). The dispatcher resolves the card.
@@ -16094,6 +16108,10 @@ fn dispatch_action(
                 reader.request(DAEMON_REQUEST_TIMEOUT);
             }
         }
+        Action::CycleCardView => ui.card_views.cycle(deck_key(tab_manager.active_tab())),
+        Action::ToggleIdleCards => ui
+            .card_views
+            .toggle_idle(deck_key(tab_manager.active_tab())),
         Action::ToggleAgentBadge => {
             ui.agent_badge_hidden = !ui.agent_badge_hidden;
             let shown = if ui.agent_badge_hidden {
@@ -23185,6 +23203,7 @@ pub fn run_tui(
             clear_selection_on_tab_switch(&mut ui, deck_key(tab_manager.active_tab()));
             ui.orchestration_tab_panes = tab_manager.orchestration_tab_panes();
             ui.split_stage = tab_manager.split_stage();
+            ui.card_views.show(deck_key(tab_manager.active_tab()));
             note_orchestrations_seen(&mut ui, pane.as_ref());
             note_dispatchers_seen(&mut ui, pane.as_ref());
             draw_frame(
@@ -23620,7 +23639,11 @@ pub fn run_tui(
                     // swallow scroll-wheel events so they don't scroll the pane
                     // behind the overlay. Scroll in Normal / PaneInput is left
                     // untouched below (pane scroll + child-app forwarding).
-                    if is_scroll && overlay_blocks_mouse(&ui.mode) {
+                    // Issue #104: with no overlay, the wheel over the card column
+                    // scrolls the cards and goes no further.
+                    if is_scroll
+                        && (overlay_blocks_mouse(&ui.mode) || card_views::wheel(&mut ui, &mouse))
+                    {
                         if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
@@ -23828,6 +23851,7 @@ pub fn run_tui(
                     // the bottom bar collapses the banner — it is the surface whose
                     // buttons are the mouse equivalent of a command-mode binding.
                     let mut hit_bottom_bar = false;
+                    let now = std::time::Instant::now();
                     let mouse_action = if !(is_down || is_up) {
                         None
                     } else {
@@ -23849,6 +23873,16 @@ pub fn run_tui(
                                             mouse.column,
                                             mouse.row,
                                         )
+                                    })
+                                    .or_else(|| {
+                                        (ui.card_views.toggle_at(mouse.column, mouse.row)
+                                            && !card_views::press_repeats(
+                                                &ui,
+                                                mouse.column,
+                                                mouse.row,
+                                                now,
+                                            ))
+                                        .then_some(Action::ToggleIdleCards)
                                     });
                         }
                         action
@@ -23902,33 +23936,19 @@ pub fn run_tui(
                     // (the same Action::Focus the Enter key dispatches). The paired
                     // Up is consumed. Cards are their own rect region, so this
                     // coexists with the in-pane text-selection multi-click path.
+                    // Issue #104: a down goes through the card views, which keep
+                    // a double click on the card its first press selected.
                     if !modal_active
                         && !text_input_mode
                         && (is_down || is_up)
-                        && let Some(card_idx) =
+                        && let Some((card_idx, click_count)) = if is_down {
+                            card_views::press(&mut ui, mouse.column, mouse.row, now, &filtered)
+                        } else {
                             hit_test_card(&ui.card_rects, mouse.column, mouse.row)
+                                .map(|card| (card, 0))
+                        }
                     {
                         if is_down {
-                            // Region-aware double-click discrimination: same row,
-                            // within 3 columns, inside the 400ms window, AND the
-                            // previous click was also on a card (PRD #80 review
-                            // FIX 4).
-                            let now = std::time::Instant::now();
-                            let click_count = LastClick::next_count(
-                                ui.last_click,
-                                now,
-                                mouse.column,
-                                mouse.row,
-                                ClickRegion::Card,
-                            );
-                            ui.last_click = Some(LastClick {
-                                at: now,
-                                col: mouse.column,
-                                row: mouse.row,
-                                count: click_count,
-                                region: ClickRegion::Card,
-                            });
-
                             let frame_area = terminal.get_frame().area();
                             // Single click → select exactly this card.
                             dispatch_action(
@@ -26035,6 +26055,21 @@ fn render_card_grid(
     // Issue #33: [`AppState::observing_agents`].
     observing_agents: &HashSet<String>,
 ) -> Rect {
+    // Issue #104: this repository's card views; Classic is what follows.
+    let deck = card_views::Deck {
+        sessions,
+        session_ids,
+        total_sessions,
+        tick,
+        now,
+        orchestrator_seats,
+        dispatcher_labels,
+        observing_agents,
+    };
+    if let Some(stats_area) = card_views::render(frame, area, ui, &deck) {
+        return stats_area;
+    }
+
     // 1 row for the title + 1 row for the stats bar at the bottom of the deck.
     let available_for_cards = area.height.saturating_sub(2);
     let GridLayout { cols, density } =
@@ -26053,7 +26088,7 @@ fn render_card_grid(
     // Adjust scroll offset to keep selected row visible. PRD #113: only when a
     // card is actively highlighted — an inactive selection (`None`) leaves the
     // scroll position alone.
-    if let Some(sel) = ui.selected_index {
+    if let Some(sel) = ui.card_views.follow(ui.selected_index, ui.mode) {
         let selected_row = sel / cols;
         if selected_row < ui.scroll_offset {
             ui.scroll_offset = selected_row;
@@ -26474,6 +26509,7 @@ fn render_frame(
     // means non-dashboard views (and the zero-card dashboard) leave no stale
     // card rects for the mouse hit-test.
     ui.card_rects.clear();
+    ui.card_views.clear_frame();
 
     // PRD #313: is this frame's tab zoomed? Resolved once here and threaded into
     // every `render_terminal_panes` call below, so the three Cards paths (no
@@ -31289,6 +31325,10 @@ fn render_help_overlay(
             "  {:<16}Show / hide agent badge",
             n(KbAction::ToggleAgentBadge)
         )),
+        Line::from(format!(
+            "  {:<16}Next card view",
+            n(KbAction::CycleCardView)
+        )),
     ];
 
     let column_width: u16 = 50;
@@ -33627,7 +33667,7 @@ fn scroll_focused_agent_pane(
 ///
 /// A wheel event reaches the focused agent pane only while the pointer is inside
 /// that pane's content area ([`pane_inner_coords`]). **Of everything that reaches
-/// this function, anything else — the deck's card list, the stats bar, the tab
+/// this function, anything else — the stats bar, the tab
 /// bar, the bottom button bar, a pane's border, a non-focused pane — is
 /// dropped**, exactly as a click that lands on no hit-testable rect is dropped.
 ///
@@ -33650,18 +33690,10 @@ fn scroll_focused_agent_pane(
 /// So both branches take the same test, and the deck matches every other pointer
 /// affordance it has.
 ///
-/// ## Why "dropped" rather than "scrolls the card list"
+/// ## The card column
 ///
-/// Because scrolling the card list is not a behaviour that exists to route to.
-/// `UiState::scroll_offset` is written only inside [`render_card_grid`] — by the
-/// keep-selection-visible clamp and by [`clamp_scroll_offset`] — plus the
-/// `#[doc(hidden)]` seam that drives that same renderer. No input path writes it
-/// at all, so the grid scrolls purely as a consequence of moving the selection,
-/// and a wheel-driven write would be re-clamped by the next frame. A wheel over
-/// the deck's cards was a no-op for the deck before this change too — the focused
-/// pane moved, not the grid — so nothing is taken away; giving the card grid its
-/// own scroll model is a feature, and belongs to whoever wants it rather than to
-/// this fix.
+/// A wheel over the deck's cards scrolls them (issue #104). [`card_views::wheel`]
+/// takes that event before this function is reached.
 #[allow(clippy::too_many_arguments)]
 fn wheel_over_focused_pane(
     embedded: &EmbeddedPaneController,
@@ -71481,6 +71513,9 @@ mod interrupted_work_view;
 // PRD #2905: the What's new hint, its list and Ask your agent.
 #[path = "ui_whats_new.rs"]
 mod whats_new_view;
+
+// This repository's card views (issue #104).
+mod card_views;
 
 // PRD #2974: the startup notice.
 #[path = "ui_startup_notice.rs"]

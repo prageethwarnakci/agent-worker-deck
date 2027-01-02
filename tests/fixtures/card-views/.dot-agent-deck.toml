@@ -1,0 +1,45 @@
+# Fixture for issue #104: an orchestrator and nine workers, all `cat` stand-ins,
+# more cards than a short card column holds.
+[[orchestrations]]
+name = "demo-orch"
+
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "cat"
+start = true
+
+[[orchestrations.roles]]
+name = "worker-1"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-2"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-3"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-4"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-5"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-6"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-7"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-8"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-9"
+command = "cat"

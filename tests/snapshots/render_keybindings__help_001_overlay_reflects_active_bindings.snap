@@ -40,7 +40,7 @@ expression: text
         │  a / c              Restart notice: list / dismiss  Cards                                           │         
         │  I / X              Interrupted work: list / hide                                                   │         
         │  PageUp / PageDown  Scroll focused pane             b               Show / hide agent badge         │         
-        │  v                  Copy mode (select & copy)                                                       │         
+        │  v                  Copy mode (select & copy)       Ctrl+a          Next card view                  │         
         │  F1                 Toggle this help                                                                │         
         │  [Close]                                                                                            │         
         │  Press ? or Esc to close                                                                            │         
