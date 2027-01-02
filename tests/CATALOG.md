@@ -3919,6 +3919,97 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the terminal's mouse events, or the focus the second click dispatches.
 - **Platform coverage:** all.
 
+##### dashboard/card-views/016 — A wheel notch over cards that all fit does not hold the window.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** in all three views, after such a notch a shorter column still shows the selected last card, and added cards do not push the selected first card off.
+- **Does not assert:** a wheel notch over cards that overflow (`dashboard/card-views/007`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/017 — `o`, `T` or `Enter` on a card the wheel hid brings it back into view.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `handle_key_event` and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** in all three views each key answers for the selected card, and the next frame shows it; `Enter` is pressed on a view-only card, which stays in command mode.
+- **Does not assert:** opening a browser, sending a saved task, or `Enter` focusing a live pane.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/018 — A model name holding `QUESTION ` does not hide an Ext 1 card's question.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** at each width from 24 to 100 where the card shows the question with a plain model name, it shows it with such a name too.
+- **Does not assert:** how the title itself is cut.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/019 — Ext 1 cards of 2 and 3 lines label their directory `Dir:`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** at 2, 3 and 4 lines a card reads `Dir:` before the directory.
+- **Does not assert:** columns too narrow for the label.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/020 — Very small sizes and unusual card text draw in all three views without a panic.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** long, control-character, wide and combining text, on a Dashboard and an orchestration tab, at sizes down to nothing, with a wheel notch and a press.
+- **Does not assert:** what is drawn.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/021 — The `+N idle` line appearing under a double click is not clicked.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the line lands under the pointer after the first press, and the two conditions the run loop checks read the second press as the card's.
+- **Does not assert:** the run loop's own routing: over a PTY this needs a redraw between the presses inside the 400 ms double-click window, which load can miss.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/022 — A mouse double click focuses a card in Ext 1 and in Ext 2.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** both clicks of each pair, sent as SGR reports in one write, focus the clicked worker's pane and leave the view.
+- **Does not assert:** a redraw between the two clicks (`dashboard/card-views/013`).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/card-views/023 — A real agent shows as working under Ext 1 and Ext 2.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_card_views_live.rs`, `orch-real-worker` fixture).
+- **Agent:** REAL interactive Claude Code on `claude-haiku-4-5-20251001`, with onboarding and folder trust seeded and `--allowedTools Bash`.
+- **Asserts:** the worker's card reads `Working` then `Idle` in Ext 1, is hidden behind `+1 idle` in Ext 2, returns while it works and hides again; each task writes its proof file from the sentinel.
+- **Does not assert:** the agent's wording, or card heights.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/card-views/024 — Ext 2 hides a card only after 5 seconds of `Idle`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`, its `now` as the clock).
+- **Agent:** none.
+- **Asserts:** a card `Idle` when first seen is hidden at once; one that turns `Idle` is shown up to 4.9 s and hidden at 5.1 s.
+- **Does not assert:** the run loop redrawing on its own (`dashboard/card-views/028`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/025 — A card back at work within 5 seconds never moves.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`, its `now` as the clock).
+- **Agent:** none.
+- **Asserts:** `Idle`, work and `Idle` again: the card keeps its place until 5 s after the second `Idle`.
+- **Does not assert:** Ext 1.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/026 — Ext 1 shrinks a card only after 5 seconds of `Idle`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`, its `now` as the clock).
+- **Agent:** none.
+- **Asserts:** a card `Idle` when first seen takes 2 lines at once; one that turns `Idle` keeps its height up to 4.9 s and takes 2 lines at 5.1 s.
+- **Does not assert:** the heights of the other cards.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/027 — Ext 2 shows the idle cards a `/` filter matches.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`, its `now` as the clock).
+- **Agent:** none.
+- **Asserts:** with the filter applied both matching idle workers are shown and no `+N idle` line.
+- **Does not assert:** the filter's own matching.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/028 — The real TUI hides an idle card 5 seconds later with no other event.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views-hooks` fixture).
+- **Agent:** none (`cat` stand-in roles with hook events sent for one).
+- **Asserts:** after the `idle` hook and nothing else, the card is hidden, no sooner than 5 s later.
+- **Does not assert:** the exact delay above 5 s.
+- **Platform coverage:** mac+linux.
+
 #### dashboard/lead-card
 
 ##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names, and the ` · Dispatcher` label, are bold light cyan, and a worker's name is not.
@@ -6204,6 +6295,190 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** the daemon's answer (`worktree/team/018`).
 - **Platform coverage:** mac+linux.
 
+##### worktree/team/021 — A listed worktree team holds back the saved one of the picked folder.
+- **Layer:** L1 (`src/ui.rs` unit tests, a real repository and team worktree in a tempdir).
+- **Agent:** none.
+- **Asserts:** with an interrupted team of the same configuration listed in the worktree, the saved team of the picked folder is `Unknown`; with its member elsewhere, `Absent`.
+- **Does not assert:** a real daemon restart.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/022 — A worktree kept for its work is said.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a worktree with a new file, and one with an edited copy of the team file, are kept and the answer names the worktree and says it was left.
+- **Does not assert:** where the screen shows the answer.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/023 — A team started meanwhile refuses the prepared one.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** a team another client started in the worktree during the preparation gets the submitted one refused, with no second role started.
+- **Does not assert:** a daemon that does not answer.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/024 — Offline without a local default branch, the fetched one is used.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** with `origin` unreachable and no local `main`, the worktree starts at `origin/main` as last fetched, not at the checked-out feature branch.
+- **Does not assert:** a local `main` older than `origin/main`.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/025 — The end of the folder shows in a narrow terminal.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** at 80 columns with a long Name, the end of the folder and `(worktree)` are on screen.
+- **Does not assert:** how the rest of the path is shortened or wrapped.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/026 — A cancelled and refused start says the worktree was kept.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** after `Esc`, with the team file refused and an agent in the worktree, the status line says an agent works in it.
+- **Does not assert:** a daemon that does not answer.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/027 — A linked exclude file is not written through.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a linked `info/exclude` leaves its target unchanged while the team file is still copied.
+- **Does not assert:** the size of the file.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/028 — A remote cannot forge or flood the log.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a failed fetch is logged with no line starting in the remote's text, no escape character and under 64 KiB.
+- **Does not assert:** the other git errors the module logs.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/029 — A private team file stays private.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a `0600` team file's copy and saved old file give group and others nothing, and the record of the copy does not hold its text.
+- **Does not assert:** a tracked file's mode.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/030 — A file already there is not deleted by the copy.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a file under the copy's temporary name is left as it was.
+- **Does not assert:** whether the copy then succeeds.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/031 — A note outside the picked repository is not believed.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** a folder with its own `.git` file, git folder and note naming another repository is not read as picked there.
+- **Does not assert:** a forged note inside that repository.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/032 — Declining after the worktree exists removes it.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** with the approval removed during the preparation, `Esc` on the second review removes the worktree and branch and starts nothing.
+- **Does not assert:** a reused worktree.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/033 — A failed start after the worktree exists removes it.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** when the team's context cannot be published in the new worktree, the worktree and branch are removed and nothing starts.
+- **Does not assert:** a role whose command fails.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/034 — A submodule folder gets no worktree.
+- **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** a submodule folder and a folder inside it get none, also an old-style one listed in `.gitmodules` and one no longer listed whose git folder is the superproject's; the superproject gets one.
+- **Does not assert:** the start screen.
+- **Platform coverage:** all.
+
+##### worktree/team/035 — Offline, the newest `main` on the machine is used.
+- **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** a local `main` behind the fetched `origin/main` gives way to it; one that contains it is used.
+- **Does not assert:** a reachable `origin` (`worktree/team/001`).
+- **Platform coverage:** all.
+
+##### worktree/team/036 — Offline, a diverged local `main` gives way to `origin/main`.
+- **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** the worktree starts at the fetched `origin/main`.
+- **Does not assert:** the note's wording.
+- **Platform coverage:** all.
+
+##### worktree/team/037 — A team does not start while running teams are unknown.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** with the daemon not answering the agent list, no role starts and the deck says why.
+- **Does not assert:** the exact wording.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/038 — A single agent in the folder stops a team.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** an agent already in the worktree at submit leaves the team unstarted, with the reason shown.
+- **Does not assert:** a folder that gets no worktree.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/039 — A single agent started meanwhile stops the team.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** no role starts and the worktree stays.
+- **Does not assert:** the wording (`worktree/team/038`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/040 — The Interrupted work Reclaim keeps an edited team file.
+- **Layer:** Fast (`src/interrupted_work_daemon_tests.rs`, the daemon's `reclaim` on a real worktree).
+- **Agent:** none.
+- **Asserts:** with the copied, excluded team file edited, neither the dry run nor the reclaim removes the worktree.
+- **Does not assert:** the verdict's name, or `worktree reclaim`.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/041 — Quitting while preparing keeps the folder.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** the worktree and branch stay after the deck exits, and preparing again reuses them.
+- **Does not assert:** a second deck launch.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/042 — Another team waits for a cancelled preparation.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, `config-trust` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** a submit during a cancelled preparation is refused and starts nothing.
+- **Does not assert:** a submit after it ends.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/043 — Asking for the repository runs nothing with an older git.
+- **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir, a stand-in `git` on `PATH`).
+- **Agent:** none.
+- **Asserts:** the folder's repository is answered, and neither an ssh command nor a credential helper the outer repository names runs, with `fetch.bundleURI` and a proxy set and `GIT_NO_LAZY_FETCH` ignored.
+- **Does not assert:** a real older git.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/044 — Closing keeps an edited team file.
+- **Layer:** Fast (`src/worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** the keep check, the close preview and the cleanup after a stop keep the worktree.
+- **Does not assert:** the close dialog.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/045 — An unreadable copy record keeps the worktree.
+- **Layer:** Fast (`src/worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** a damaged, oversized or FIFO record leaves the check unanswered and the worktree in place.
+- **Does not assert:** `worktree reclaim`.
+- **Platform coverage:** mac+linux.
+
+#### worktree/live
+
+##### worktree/live/001 — A real worker writes into the team's worktree.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_team_worktree_live.rs`, `e2e-live`; runs on a developer's machine only).
+- **Agent:** interactive Claude Code on Haiku, as the worker.
+- **Asserts:** a file a delegated real worker writes in its current directory is in the team's worktree and not in the picked folder.
+- **Does not assert:** a real agent as orchestrator.
+- **Platform coverage:** mac+linux.
+
 #### worktree/reclaim
 
 ##### worktree/reclaim/001 — `dot-agent-deck worktree list` succeeds in a git repo and names the worktree it examined.
@@ -6309,6 +6584,13 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** none (a branch `agent/dispatch-reused` gets one commit and is deleted, as after its pull request merged; a new deck-owned, clean worktree is then created on a branch of the same name from `main`, and the stub `gh` reply lists one `MERGED` pull request whose `headRefOid` and only commit are the deleted branch's commit — the shape `gh pr list --head <branch>` returns for a reused dispatch name).
 - **Asserts:** a **fixture precondition** that the entry reads `owned: true` and `clean: true`; that `worktree list --json` reports `pr_state: "no_pr"` and `verdict: "keep"`; that the directory survives `worktree reclaim --yes`; and, as a **control**, that with the new branch's own `MERGED` pull request (its tip as the head) listed beside the earlier one the entry reads `merged` / `remove`. Pins issue #2510: the lookup matched on the branch name alone, so a live worktree on a reused name read the earlier branch's merge as its own and got the unattended `remove` verdict.
 - **Does not assert:** a pull request whose head moved on GitHub after the branch's last push, a branch with commits after its pull request merged, an open pull request counting by name, and the fail-closed cases (no tip, or no commits listed), all unit-tested as `parse_pr_state_ignores_a_merged_pull_request_of_an_earlier_branch_with_the_same_name` in `src/worktree_reclaim.rs`; the PR badge's side of the same decision (`session/pr/001`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/reclaim/016 — A worktree whose copied team file was edited is kept.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/worktree_reclaim.rs`, synthetic `gh`).
+- **Agent:** none.
+- **Asserts:** `reclaim --yes` keeps a merged team worktree whose untracked copy of the team file was edited, and removes one whose copy is untouched.
+- **Does not assert:** a `git worktree remove` the user runs.
 - **Platform coverage:** mac+linux.
 
 #### daemon/observing

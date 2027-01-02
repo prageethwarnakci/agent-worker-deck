@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dot_agent_deck::project_config::{OrchestrationConfig, load_project_config};
-use dot_agent_deck::team_worktree::{Prepared, Target, detect, prepare, prepare_with};
+use dot_agent_deck::team_worktree::{
+    Prepared, Target, TeamName, detect, picked_in, prepare, prepare_with,
+};
 use spec::spec;
 
 // Issue #322: every fixture is a real repository and its worktrees, which must
@@ -567,4 +569,460 @@ fn team_020_a_refused_team_file_keeps_a_worktree_an_agent_works_in() {
     let (why, worktree) = refused("unused", &|_| Some(Vec::new()));
     assert!(!why.contains("was left"), "{why}");
     assert!(!worktree.exists());
+}
+
+/// Scenario: Take back a worktree that holds work, once one with a new file and once one whose copied team file was edited, with no agent in either. Each is kept, and the answer names the worktree and says it was left.
+#[spec("worktree/team/022")]
+#[test]
+fn team_022_a_worktree_kept_for_its_work_is_said() {
+    let fx = Fixture::new("main");
+    let kept = |name: &str, prepared: &Prepared| {
+        let answer = prepared
+            .created
+            .as_ref()
+            .expect("created")
+            .remove_unless_used(Some(&[]));
+        assert!(prepared.team_dir.exists(), "{name}: the worktree is kept");
+        let dir = prepared.team_dir.to_string_lossy().into_owned();
+        assert!(
+            answer
+                .as_deref()
+                .is_some_and(|why| why.contains(&dir) && why.contains("left")),
+            "{name}: the user must be told the worktree was left, got {answer:?}"
+        );
+    };
+
+    let dirty = prepare(&fx.target("dirty")).expect("create");
+    std::fs::write(dirty.team_dir.join("work.txt"), "work").expect("write");
+    kept("a new file", &dirty);
+
+    fx.untrack_config();
+    let edited = prepare(&fx.target("edited")).expect("create");
+    std::fs::write(edited.team_dir.join(CONFIG), "# mine\n").expect("edit the copy");
+    kept("an edited copy", &edited);
+}
+
+/// Scenario: `origin` was fetched once and is now unreachable, and the repository has no local default branch and stands on a feature branch with its own commit. The team's worktree is cut from the last fetched default branch of `origin`, not from the feature branch.
+#[spec("worktree/team/024")]
+#[test]
+fn team_024_offline_without_a_local_default_branch_the_fetched_one_is_used() {
+    let fx = Fixture::new("main");
+    fx.add_origin("main");
+    fx.git(&fx.repo, &["fetch", "-q", "origin"]);
+    let fetched = fx.git(&fx.repo, &["rev-parse", "refs/remotes/origin/main"]);
+    fx.git(&fx.repo, &["checkout", "-q", "-b", "feature"]);
+    let feature = fx.commit(&fx.repo, "feature work");
+    fx.git(&fx.repo, &["branch", "-q", "-D", "main"]);
+    let gone = fx.root.join("gone.git").to_string_lossy().into_owned();
+    fx.git(&fx.repo, &["remote", "set-url", "origin", &gone]);
+
+    let prepared = prepare(&fx.target("one")).expect("create");
+    let head = fx.git(&prepared.team_dir, &["rev-parse", "HEAD"]);
+    assert_ne!(fetched, feature, "precondition: the two commits differ");
+    assert_eq!(
+        head, fetched,
+        "the worktree must start at the fetched default branch of origin; note: {:?}",
+        prepared.note
+    );
+}
+
+/// Scenario: The repository's `info/exclude` is a link to a file outside it, and the team file is untracked. Preparing a worktree copies the team file and leaves the linked file as it was.
+#[spec("worktree/team/027")]
+#[test]
+fn team_027_a_linked_exclude_file_is_not_written_through() {
+    let fx = Fixture::new("main");
+    fx.untrack_config();
+    let outside = fx.root.join("outside-exclude");
+    std::fs::write(&outside, "# mine\n").expect("write");
+    let exclude = fx.repo.join(".git/info/exclude");
+    std::fs::create_dir_all(exclude.parent().expect("parent")).expect("create");
+    let _ = std::fs::remove_file(&exclude);
+    symlink(&outside, &exclude).expect("link");
+
+    let prepared = prepare(&fx.target("one")).expect("create");
+    assert_eq!(read(&prepared.team_dir.join(CONFIG)), TEAM);
+    assert_eq!(
+        read(&outside),
+        "# mine\n",
+        "nothing may be written through the link"
+    );
+}
+
+#[derive(Clone, Default)]
+struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log lock").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Scenario: `origin` answers a fetch with an error that holds a line of its own making, a terminal control sequence and half a megabyte of text. The log records that the fetch failed without any of it starting a log line, without the control character and at a bounded length.
+#[spec("worktree/team/028")]
+#[test]
+fn team_028_a_remote_cannot_forge_or_flood_the_log() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fixture::new("main");
+    fx.add_origin("main");
+    let script = fx.root.join("upload-pack.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf 'refused\\nFORGED-LOG-LINE \\033[31m\\n' >&2\n\
+         head -c 524288 /dev/zero | tr '\\0' x >&2\nexit 1\n",
+    )
+    .expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("make executable");
+    fx.git(
+        &fx.repo,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            script.to_str().expect("utf-8"),
+        ],
+    );
+
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let target = fx.target("one");
+    tracing::subscriber::with_default(subscriber, || prepare(&target)).expect("create");
+
+    let log = String::from_utf8_lossy(&captured.0.lock().expect("log lock")).into_owned();
+    let start: String = log.chars().take(400).collect();
+    assert!(
+        log.contains("git fetch origin failed") && log.contains("FORGED-LOG-LINE"),
+        "precondition: the remote's text reached the log: {start:?}"
+    );
+    assert!(
+        !log.lines()
+            .any(|line| line.trim_start().starts_with("FORGED-LOG-LINE")),
+        "the remote's text must not start a log line: {start:?}"
+    );
+    assert!(!log.contains('\u{1b}'), "no control character: {start:?}");
+    assert!(log.len() < 64 * 1024, "the log holds {} bytes", log.len());
+}
+
+/// Scenario: The untracked team file is readable by its owner alone. The copy in a new worktree stays so, and so does the saved old file when a later reuse replaces it; the record of the copy does not hold its text.
+#[spec("worktree/team/029")]
+#[test]
+fn team_029_a_private_team_file_stays_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fixture::new("main");
+    fx.untrack_config();
+    std::fs::set_permissions(fx.repo.join(CONFIG), std::fs::Permissions::from_mode(0o600))
+        .expect("chmod");
+    let others = |path: &Path| {
+        std::fs::metadata(path)
+            .unwrap_or_else(|e| panic!("stat {}: {e}", path.display()))
+            .permissions()
+            .mode()
+            & 0o077
+    };
+
+    let prepared = prepare(&fx.target("one")).expect("create");
+    let copy = prepared.team_dir.join(CONFIG);
+    assert_eq!(others(&copy), 0, "the copy is readable by others");
+    let git_dir = fx.git(&prepared.team_dir, &["rev-parse", "--absolute-git-dir"]);
+    let record = read(&Path::new(&git_dir).join("team-copied-files.json"));
+    assert!(
+        record.contains(CONFIG) && !record.contains("[[orchestrations"),
+        "the record must name the file and not hold its text: {record}"
+    );
+
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    let team = fx.edit_team("second");
+    let target = Target::new(&fx.repo, "one", &team).expect("a repository");
+    prepare(&target).expect("reuse");
+    let saved = saved_file(&fx.beside("one"), 1);
+    assert_eq!(others(&saved), 0, "the saved file is readable by others");
+    assert_eq!(others(&copy), 0, "the new copy is readable by others");
+}
+
+/// Scenario: The worktree already holds a file with the name the copy is first written under. Replacing the team file leaves that file as it was.
+#[spec("worktree/team/030")]
+#[test]
+fn team_030_a_file_already_there_is_not_deleted_by_the_copy() {
+    let fx = Fixture::new("main");
+    fx.untrack_config();
+    prepare(&fx.target("one")).expect("create");
+    let mine = fx
+        .beside("one")
+        .join(format!("{CONFIG}.{}.new", std::process::id()));
+    std::fs::write(&mine, "mine").expect("write");
+
+    let team = fx.edit_team("second");
+    let target = Target::new(&fx.repo, "one", &team).expect("a repository");
+    let _ = prepare(&target);
+    assert_eq!(std::fs::read_to_string(&mine).ok().as_deref(), Some("mine"));
+}
+
+/// Scenario: A folder that is no worktree carries a `.git` file pointing at a git folder of its own, with a note naming another repository as the folder its team was picked in. The note is not believed.
+#[spec("worktree/team/031")]
+#[test]
+fn team_031_a_note_outside_the_picked_repository_is_not_believed() {
+    let fx = Fixture::new("main");
+    let forged = fx.root.join("forged");
+    let git_dir = forged.join("fake");
+    std::fs::create_dir_all(&git_dir).expect("create");
+    std::fs::write(
+        forged.join(".git"),
+        format!("gitdir: {}\n", git_dir.display()),
+    )
+    .expect("write .git");
+    std::fs::write(
+        git_dir.join("gitdir"),
+        format!("{}\n", forged.join(".git").display()),
+    )
+    .expect("write the back link");
+    let named = |dir: &Path| {
+        serde_json::json!({
+            "dir": dir.to_str().expect("utf-8"),
+            "config": "team",
+            "title": "One",
+        })
+    };
+    std::fs::write(
+        git_dir.join("team-picked-in.json"),
+        serde_json::json!({ "worktree": named(&forged), "picked": named(&fx.repo) }).to_string(),
+    )
+    .expect("write the note");
+
+    let team = TeamName {
+        dir: forged.clone(),
+        config: "team".to_string(),
+        title: "One".to_string(),
+    };
+    assert_eq!(picked_in(&team), None);
+}
+
+/// Scenario: A repository holds a submodule with a team file, and an old-style one with its own `.git` folder listed in `.gitmodules`. Asking for a worktree from either, or from a folder inside, gets none, even after the first is dropped from `.gitmodules`; the superproject still gets one.
+#[spec("worktree/team/034")]
+#[test]
+fn team_034_a_submodule_folder_is_used_as_it_is() {
+    let fx = Fixture::new("main");
+    let library = Fixture::new("main");
+    let url = library.repo.to_string_lossy().into_owned();
+    fx.git(
+        &fx.repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &url,
+            "mod",
+        ],
+    );
+    fx.commit(&fx.repo, "add the submodule");
+    let submodule = fx.repo.join("mod");
+    std::fs::create_dir_all(submodule.join("inner")).expect("create");
+    assert!(
+        submodule.join(".git").is_file(),
+        "precondition: a submodule"
+    );
+
+    let team = fx.team_in(&submodule);
+    for dir in [submodule.clone(), submodule.join("inner")] {
+        assert_eq!(
+            detect(&dir),
+            None,
+            "a submodule folder gets no worktree: {}",
+            dir.display()
+        );
+        assert!(Target::new(&dir, "one", &team).is_none());
+    }
+    assert!(detect(&fx.repo).is_some());
+
+    let old_style = fx.repo.join("vendor/old");
+    std::fs::create_dir_all(old_style.join("inner")).expect("create");
+    fx.git(&old_style, &["init", "-q"]);
+    fx.commit(&old_style, "init");
+    assert!(
+        detect(&old_style).is_some(),
+        "precondition: nothing lists it yet"
+    );
+    fx.git(
+        &fx.repo,
+        &[
+            "config",
+            "--file",
+            ".gitmodules",
+            "submodule.old.path",
+            "vendor/old",
+        ],
+    );
+    for dir in [old_style.clone(), old_style.join("inner")] {
+        assert_eq!(
+            detect(&dir),
+            None,
+            "a listed submodule gets no worktree: {}",
+            dir.display()
+        );
+    }
+
+    std::fs::remove_file(fx.repo.join(".gitmodules")).expect("remove .gitmodules");
+    assert_eq!(
+        detect(&submodule),
+        None,
+        "its git folder is still the superproject's"
+    );
+}
+
+/// A repository whose `origin/main`, fetched and then out of reach, is one
+/// commit ahead of local `main`. Answers the fetched commit.
+fn fetched_ahead_of_main(fx: &Fixture) -> String {
+    let origin = fx.add_origin("main");
+    let url = origin.to_string_lossy().into_owned();
+    fx.git(&fx.root, &["clone", "-q", &url, "other"]);
+    let other = fx.root.join("other");
+    let newest = fx.commit(&other, "newer on origin");
+    fx.git(&other, &["push", "-q", "origin", "main"]);
+    fx.git(&fx.repo, &["fetch", "-q", "origin"]);
+    let gone = fx.root.join("gone.git").to_string_lossy().into_owned();
+    fx.git(&fx.repo, &["remote", "set-url", "origin", &gone]);
+    newest
+}
+
+/// Scenario: `origin` was fetched and is now unreachable, and local `main` is behind the fetched `origin/main`. The worktree is cut from the fetched commit. After local `main` takes that commit in and adds its own, a second worktree is cut from local `main`.
+#[spec("worktree/team/035")]
+#[test]
+fn team_035_offline_the_newest_main_on_the_machine_is_used() {
+    let fx = Fixture::new("main");
+    let fetched = fetched_ahead_of_main(&fx);
+    assert_ne!(fx.git(&fx.repo, &["rev-parse", "main"]), fetched);
+
+    let prepared = prepare(&fx.target("one")).expect("create");
+    assert_eq!(
+        fx.git(&prepared.team_dir, &["rev-parse", "HEAD"]),
+        fetched,
+        "local main is behind, so the fetched origin/main is the newest; note: {:?}",
+        prepared.note
+    );
+    let note = note_of(&prepared);
+    assert!(note.contains("origin/main"), "{note:?}");
+
+    fx.git(&fx.repo, &["merge", "-q", "--ff-only", "origin/main"]);
+    let local = fx.commit(&fx.repo, "only here");
+    let prepared = prepare(&fx.target("two")).expect("create");
+    assert_eq!(fx.git(&prepared.team_dir, &["rev-parse", "HEAD"]), local);
+    let note = note_of(&prepared);
+    assert!(note.contains("local main"), "{note:?}");
+}
+
+/// Scenario: `origin` is unreachable, and local `main` and the fetched `origin/main` have each moved on. Local `main` does not contain the fetched commit, so the worktree is cut from `origin/main`.
+#[spec("worktree/team/036")]
+#[test]
+fn team_036_offline_a_diverged_local_main_gives_way_to_origin() {
+    let fx = Fixture::new("main");
+    let fetched = fetched_ahead_of_main(&fx);
+    let local = fx.commit(&fx.repo, "only here");
+
+    let prepared = prepare(&fx.target("one")).expect("create");
+    let head = fx.git(&prepared.team_dir, &["rev-parse", "HEAD"]);
+    assert_ne!(local, fetched, "precondition: the two commits differ");
+    assert_eq!(head, fetched, "note: {:?}", prepared.note);
+}
+
+/// Scenario: A folder holds a repository of its own inside a partial clone with a sparse index, a missing folder object, and an ssh command and a credential helper (behind a bundle address and a proxy) that each leave a mark. With a `git` that ignores `GIT_NO_LAZY_FETCH`, as git before 2.45 does, asking for the folder's repository answers it and runs neither.
+#[spec("worktree/team/043")]
+#[test]
+fn team_043_asking_runs_nothing_when_git_ignores_the_lazy_fetch_switch() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fixture::new("main");
+    let script = |path: &Path, body: String| {
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write a script");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("make executable");
+    };
+    let marker = fx.root.join("ssh-ran");
+    let ssh = fx.root.join("ssh.sh");
+    script(&ssh, format!("touch '{}'\nexit 1", marker.display()));
+    let helper_marker = fx.root.join("helper-ran");
+    let helper = fx.root.join("helper.sh");
+    script(
+        &helper,
+        format!("touch '{}'\nexit 1", helper_marker.display()),
+    );
+    let helper = format!("!{}", helper.display());
+
+    fx.write("kept/file", "kept");
+    fx.write("left/file", "left");
+    fx.commit(&fx.repo, "two folders");
+    fx.git(
+        &fx.repo,
+        &["sparse-checkout", "init", "--cone", "--sparse-index"],
+    );
+    fx.git(&fx.repo, &["sparse-checkout", "set", "kept"]);
+    let tree = fx.git(&fx.repo, &["rev-parse", "HEAD:left"]);
+    let (folder, object) = tree.split_at(2);
+    std::fs::remove_file(fx.repo.join(".git/objects").join(folder).join(object))
+        .expect("remove the folder object");
+    for (key, value) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.url", "ssh://example.invalid/proj"),
+        ("remote.origin.promisor", "true"),
+        ("core.sshCommand", ssh.to_str().expect("utf-8")),
+        ("fetch.bundleURI", "http://127.0.0.1:9/bundle"),
+        ("http.proxy", "http://user@127.0.0.1:9"),
+        ("credential.helper", helper.as_str()),
+    ] {
+        fx.git(&fx.repo, &["config", key, value]);
+    }
+    let picked = fx.repo.join("picked");
+    std::fs::create_dir_all(&picked).expect("create");
+    fx.git(&picked, &["init", "-q"]);
+    fx.git(&picked, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let path = std::env::var_os("PATH").expect("PATH");
+    let real = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .expect("git on PATH");
+    let bin = fx.root.join("old-git");
+    std::fs::create_dir_all(&bin).expect("create");
+    script(
+        &bin.join("git"),
+        format!("unset GIT_NO_LAZY_FETCH\nexec '{}' \"$@\"", real.display()),
+    );
+    let shimmed = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+        .expect("join PATH");
+    // SAFETY: nextest runs each test in a process of its own, and the stand-in
+    // passes every call on to the real git.
+    unsafe {
+        std::env::set_var("PATH", shimmed);
+        // An exemption for 127.0.0.1 would bypass the proxy that asks for the
+        // password.
+        std::env::remove_var("no_proxy");
+        std::env::remove_var("NO_PROXY");
+    }
+
+    assert!(
+        detect(&picked).is_some(),
+        "a repository of its own gets a worktree"
+    );
+    assert!(!marker.exists(), "nothing the configuration names may run");
+    assert!(
+        !helper_marker.exists(),
+        "nothing the configuration names may run"
+    );
+
+    // The set-up is armed: the same question, unguarded, runs the command.
+    let _ = fx
+        .command(&picked)
+        .args(["rev-parse", "--show-superproject-working-tree"])
+        .output()
+        .expect("run git");
+    assert!(marker.exists());
+    assert!(helper_marker.exists());
 }

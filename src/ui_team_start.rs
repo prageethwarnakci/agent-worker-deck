@@ -15,7 +15,7 @@
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use super::*;
-use crate::team_worktree::{Job, Prepared, Target, TeamName};
+use crate::team_worktree::{Failure, Job, Prepared, Target, TeamName};
 
 /// `team` as it would be had it opened in the folder the user picked, when it
 /// works in a worktree made or reused for it.
@@ -29,6 +29,18 @@ pub(super) fn picked_identity(team: &SavedTeamIdentity) -> Option<SavedTeamIdent
         project: comparable_project(picked.dir.to_str()?).into_owned(),
         config_name: picked.config,
         title: picked.title,
+    })
+}
+
+/// Whether `folder` is where a team works that was picked in `dir`, in a
+/// worktree made or reused for it, from the configuration `config_name`.
+pub(super) fn works_for_a_pick(folder: &str, dir: &str, config_name: &str) -> bool {
+    crate::team_worktree::picked_for_folder(Path::new(folder)).is_some_and(|picked| {
+        picked.config == config_name
+            && picked
+                .dir
+                .to_str()
+                .is_some_and(|picked| comparable_project(picked) == comparable_project(dir))
     })
 }
 
@@ -78,11 +90,12 @@ pub(super) struct TeamStart {
 
 struct Pending {
     job: Job,
+    target: Target,
     req: Box<NewPaneRequest>,
     status: String,
     cancelled: bool,
     /// The job's answer, held while another dialog is over the form.
-    answer: Option<Result<Prepared, String>>,
+    answer: Option<Result<Prepared, Failure>>,
 }
 
 /// The worktree `req`'s team needs, when it needs one.
@@ -101,12 +114,8 @@ pub(super) fn begin(
     let shown = escape(&target.worktree_dir().to_string_lossy());
     let refusal = if ui.team_start.pending.is_some() {
         Some("a cancelled worktree is still being finished; try again in a moment".to_string())
-    } else if target.is_taken(&live_orchestration_cwds_and_titles().0) {
-        Some(format!(
-            "a team is already running in {shown}; choose another name"
-        ))
     } else {
-        None
+        occupied(&target)
     };
     if let Some(why) = refusal {
         restore_form_after_refusal(ui, form, team_not_started(&why));
@@ -116,12 +125,36 @@ pub(super) fn begin(
     ui.pending_last_command = None;
     restore_form_after_refusal(ui, form, status.clone());
     ui.team_start.pending = Some(Pending {
-        job: Job::spawn(target, agent_dirs),
+        job: Job::spawn(target.clone(), agent_dirs),
+        target,
         req,
         status,
         cancelled: false,
         answer: None,
     });
+}
+
+/// Why `target`'s team may not start in its worktree now: a team or a single
+/// agent works there, or the daemon does not say.
+fn occupied(target: &Target) -> Option<String> {
+    let dir = escape(&target.worktree_dir().to_string_lossy());
+    let Some(agents) = listed_agents() else {
+        return Some(format!(
+            "it could not be told whether a team is already running in {dir}, because the daemon \
+             did not list its agents"
+        ));
+    };
+    if target.is_taken(&team_dirs(&agents)) {
+        Some(format!(
+            "a team is already running in {dir}; choose another name"
+        ))
+    } else if target.is_taken(&all_dirs(&agents)) {
+        Some(format!(
+            "an agent is already working in {dir}; choose another name"
+        ))
+    } else {
+        None
+    }
 }
 
 /// Whether `ev` is to be dropped because the form's worktree is being
@@ -181,19 +214,34 @@ pub(super) fn tick(
         return;
     }
     let Some(Pending {
-        mut req, cancelled, ..
+        target,
+        mut req,
+        cancelled,
+        ..
     }) = ui.team_start.pending.take()
     else {
         return;
     };
     match answer {
         Ok(prepared) if cancelled => abandon(ui, &prepared),
-        Err(_) if cancelled => {}
-        Err(why) => {
+        Err(failed) if cancelled => {
+            if let Some(kept) = &failed.kept {
+                say(ui, kept);
+            }
+        }
+        Err(failed) => {
             let form = ui.new_pane_form.take();
-            restore_form_after_refusal(ui, form, team_not_started(&why));
+            restore_form_after_refusal(ui, form, team_not_started(&failed.to_string()));
         }
         Ok(prepared) => {
+            // Another client may have started a team or an agent there during
+            // the wait.
+            if let Some(why) = occupied(&target) {
+                let form = ui.new_pane_form.take();
+                restore_form_after_refusal(ui, form, team_not_started(&why));
+                abandon(ui, &prepared);
+                return;
+            }
             req.dir = prepared.team_dir.clone();
             req.orchestration_config = Some(prepared.config.clone());
             ui.submitted_orchestration_form = ui.new_pane_form.take();
@@ -254,23 +302,39 @@ fn abandon(ui: &mut UiState, prepared: &Prepared) {
     }
 }
 
-/// The folders the daemon's agents work in; `None` when it does not say.
-fn agent_dirs() -> Option<Vec<String>> {
+/// The daemon's agents; `None` when it does not say.
+fn listed_agents() -> Option<Vec<crate::agent_pty::AgentRecord>> {
     let answer =
         send_daemon_request_blocking(&crate::daemon_protocol::AttachRequest::ListAgents).ok()?;
     if !answer.ok {
         return None;
     }
-    let dirs = answer.agent_records?.into_iter().flat_map(|agent| {
-        let team = match agent.tab_membership {
+    answer.agent_records
+}
+
+/// The folders the teams of `agents` run in.
+fn team_dirs(agents: &[crate::agent_pty::AgentRecord]) -> Vec<String> {
+    agents
+        .iter()
+        .filter_map(|agent| match &agent.tab_membership {
             Some(TabMembership::Orchestration {
                 orchestration_cwd, ..
-            }) => orchestration_cwd,
+            }) => orchestration_cwd.clone(),
             _ => None,
-        };
-        [agent.cwd, team].into_iter().flatten()
-    });
-    Some(dirs.collect())
+        })
+        .collect()
+}
+
+/// Every folder `agents` or their teams work in.
+fn all_dirs(agents: &[crate::agent_pty::AgentRecord]) -> Vec<String> {
+    let mut dirs = team_dirs(agents);
+    dirs.extend(agents.iter().filter_map(|agent| agent.cwd.clone()));
+    dirs
+}
+
+/// The folders the daemon's agents work in; `None` when it does not say.
+fn agent_dirs() -> Option<Vec<String>> {
+    listed_agents().map(|agents| all_dirs(&agents))
 }
 
 /// Add `note` after what the status line says.
@@ -288,13 +352,28 @@ fn escape(text: &str) -> String {
     crate::untrusted_text::escape_control_and_bidi(text)
 }
 
-/// The start screen's line naming the worktree a selected team will work in.
-pub(super) fn folder_line(form: &NewPaneFormState) -> Option<String> {
+/// The start screen's line naming the worktree a selected team will work in,
+/// the start of the folder giving way where `width` columns do not hold it.
+pub(super) fn folder_line(form: &NewPaneFormState, width: usize) -> Option<String> {
     let repo = form.team_repo.as_ref()?;
     let team = form.selected_orchestration()?;
     let dir = repo.team_dir(&form.name, &team.name);
-    Some(format!(
-        "  Folder: {} (worktree)",
-        escape(&dir.to_string_lossy())
-    ))
+    const LABEL: &str = "  Folder: ";
+    const KIND: &str = " (worktree)";
+    let dir = escape(&dir.to_string_lossy());
+    let room = width.saturating_sub(LABEL.len() + KIND.len());
+    Some(format!("{LABEL}{}{KIND}", keep_end(&dir, room)))
+}
+
+/// `text`, or `…` and as much of its end as `columns` hold.
+fn keep_end(text: &str, columns: usize) -> String {
+    if drawn_width(text) <= columns {
+        return text.to_string();
+    }
+    let end = text
+        .char_indices()
+        .map(|(at, _)| &text[at..])
+        .find(|end| drawn_width(end) < columns)
+        .unwrap_or_default();
+    format!("\u{2026}{end}")
 }

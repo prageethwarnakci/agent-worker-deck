@@ -1,0 +1,45 @@
+# As `card-views`, but `worker-2` leaves the hook capability of its pane in its
+# folder, so a test can send the status events its hooks would.
+[[orchestrations]]
+name = "demo-orch"
+
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "cat"
+start = true
+
+[[orchestrations.roles]]
+name = "worker-1"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-2"
+command = """sh -c 'umask 077; printf %s "$DOT_AGENT_DECK_PANE_CAPABILITY" > ".test-capability-$DOT_AGENT_DECK_AGENT_ID"; exec cat'"""
+
+[[orchestrations.roles]]
+name = "worker-3"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-4"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-5"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-6"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-7"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-8"
+command = "cat"
+
+[[orchestrations.roles]]
+name = "worker-9"
+command = "cat"

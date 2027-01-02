@@ -356,7 +356,8 @@ pub enum TreeKeepCheck {
 /// asks the same two through its own bounded runner and reads them with the
 /// same [`keep_check_answer`]. `Err` when the answer depends on one that could
 /// not be asked. The two read git concurrently, so the close preview's
-/// deadline covers one round trip rather than two.
+/// deadline covers one round trip rather than two. A tree both call clean is
+/// then asked about an edited team file copy ([`count_edited_copy`]).
 ///
 /// The worktrees inside it win over a dirty tree (review on #2316): the usual
 /// way to discard a kept tree's changes is `git worktree remove --force`,
@@ -369,7 +370,27 @@ pub async fn worktree_keep_check(
         worktree_is_dirty(worktree_dir),
         nested_trees(worktree_dir, clone_dir)
     );
-    keep_check_answer(dirty, nested)
+    count_edited_copy(keep_check_answer(dirty, nested)?, worktree_dir).await
+}
+
+/// A `Clean` tree is `Dirty` when a team file copied into it was edited and git
+/// does not track it ([`crate::team_worktree::edited_copy`], issue 117); `Err`
+/// when that cannot be told.
+pub(crate) async fn count_edited_copy(
+    answer: TreeKeepCheck,
+    worktree_dir: &Path,
+) -> Result<TreeKeepCheck, String> {
+    if answer != TreeKeepCheck::Clean {
+        return Ok(answer);
+    }
+    let tree = worktree_dir.to_path_buf();
+    let edited = tokio::task::spawn_blocking(move || crate::team_worktree::edited_copy(&tree))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(match edited {
+        Some(_) => TreeKeepCheck::Dirty,
+        None => answer,
+    })
 }
 
 /// [`worktree_keep_check`]'s answer from its two questions' answers: the
@@ -2066,6 +2087,7 @@ async fn capture_within(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     /// Scenario: PRD #1589 (auditor S5) — the worktree cleanup a close awaits
     /// is pointed at a directory whose name carries a newline, a CR, an ESC and
@@ -3085,6 +3107,122 @@ mod tests {
                 .as_deref(),
             Some("keep me")
         );
+    }
+
+    /// Scenario: A dispatched unit's clean worktree holds the copy of a team file that git does not track, and the copy is then edited. The keep check reads it as uncommitted work, the close preview warns of it, and the cleanup after the last agent stops keeps the worktree and the file.
+    #[cfg(unix)]
+    #[spec("worktree/team/044")]
+    #[tokio::test]
+    async fn team_044_closing_keeps_an_edited_team_file() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (repo, unit) = init_unit_with_copied_team_file(tmp.path());
+        assert_eq!(
+            worktree_keep_check(&unit, &repo).await,
+            Ok(TreeKeepCheck::Clean),
+            "control: an unedited copy holds no work"
+        );
+        std::fs::write(unit.join(TEAM_FILE), "# my edit\n").unwrap();
+        assert_eq!(
+            worktree_is_dirty(&unit).await,
+            Ok(false),
+            "the premise: `git status` does not show the edit"
+        );
+
+        let worktrees = new_worktree_registry();
+        record_worktree(&worktrees, &unit, &repo);
+        let kept = kept_worktree_preview(
+            &[pane_in("pane-1", &unit)],
+            &worktrees,
+            &["pane-1".to_string()],
+            PROBE,
+        )
+        .await
+        .expect("previewed as kept");
+        assert!(kept.confirmed_dirty, "{kept:?}");
+
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let kept = cleanup_after_stop(&registry, &worktrees, &unit).await;
+        assert!(kept.is_some(), "the stop must report the kept worktree");
+        assert_eq!(
+            std::fs::read_to_string(unit.join(TEAM_FILE))
+                .ok()
+                .as_deref(),
+            Some("# my edit\n")
+        );
+    }
+
+    /// Scenario: The record of the team files copied into a worktree is damaged, too large or not a file. Each time the keep check cannot answer, and the removal keeps the worktree.
+    #[cfg(unix)]
+    #[spec("worktree/team/045")]
+    #[tokio::test]
+    async fn team_045_an_unreadable_copy_record_keeps_the_worktree() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let (repo, unit) = init_unit_with_copied_team_file(tmp.path());
+        let record = crate::worktree_owner::git_dir_of(&unit)
+            .expect("git dir")
+            .join("team-copied-files.json");
+        let keeps = async |what: &str| {
+            assert!(
+                worktree_keep_check(&unit, &repo).await.is_err(),
+                "{what}: the check must not answer"
+            );
+            assert_eq!(
+                remove_worktree_outcome(&unit, &repo, RemovalPolicy::KeepIfDirty).await,
+                WorktreeRemoval::KeptCouldNotCheck,
+                "{what}"
+            );
+        };
+
+        std::fs::write(&record, "{").unwrap();
+        keeps("damaged").await;
+        std::fs::write(&record, format!("{{}}{}", " ".repeat(2 * 1024 * 1024))).unwrap();
+        keeps("too large").await;
+        std::fs::remove_file(&record).unwrap();
+        let path = std::ffi::CString::new(record.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        keeps("a FIFO").await;
+        assert!(unit.join(TEAM_FILE).is_file());
+    }
+
+    #[cfg(unix)]
+    const TEAM_FILE: &str = ".dot-agent-deck.toml";
+
+    /// A repository and the clean worktree a team opened from the start screen
+    /// got, with a copy of the untracked team file.
+    #[cfg(unix)]
+    fn init_unit_with_copied_team_file(sandbox_root: &Path) -> (PathBuf, PathBuf) {
+        use crate::team_worktree::{Target, prepare};
+        let root = std::fs::canonicalize(sandbox_root).unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::fixture_git(&repo, &root)
+                .args(args)
+                .output()
+                .expect("git available");
+            assert!(out.status.success(), "git {args:?} failed: {out:?}");
+        };
+        git(&["init", "-q", "."]);
+        crate::worktree_owner::pin_fixture_eol(&repo, &root);
+        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+        std::fs::write(
+            repo.join(TEAM_FILE),
+            "[[orchestrations]]\nname = \"team\"\n\n\
+             [[orchestrations.roles]]\nname = \"lead\"\ncommand = \"cat\"\nstart = true\n",
+        )
+        .unwrap();
+        let team = crate::project_config::load_project_config(&repo)
+            .expect("load")
+            .expect("config")
+            .orchestrations
+            .remove(0);
+        let target = Target::new(&repo, "one", &team).expect("a repository");
+        // `prepare` blocks on a runtime of its own, so not on the test's.
+        let prepared = std::thread::spawn(move || prepare(&target))
+            .join()
+            .expect("prepare runs");
+        (repo, prepared.expect("create").team_dir)
     }
 
     /// Issue #2285 (review on #2316): a unit that has uncommitted changes AND

@@ -14,10 +14,6 @@ const MOST_TOOLS: usize = 3;
 /// The most prompts a card shows.
 const MOST_PROMPTS: usize = 3;
 
-/// A card of this many lines or more, divider included, labels its directory
-/// `Dir:`.
-const LABELLED_DIR_LINES: u16 = 4;
-
 /// One status row, and how it wraps.
 struct Status {
     text: String,
@@ -138,7 +134,8 @@ pub(super) fn fill(frame: &mut Frame, card: Rect, ui: &UiState, deck: &Deck<'_>,
         width: card.width - 2,
         height: card.height - 2,
     };
-    // A question the title had room for is not said again.
+    // A question the title had room for is not said again. The whole badge is
+    // looked for: the title also holds text the agent reports.
     let title: String = (card.x..card.right())
         .map(|x| frame.buffer_mut()[(x, card.y)].symbol().to_string())
         .collect();
@@ -209,7 +206,8 @@ pub(super) fn fill(frame: &mut Frame, card: Rect, ui: &UiState, deck: &Deck<'_>,
     if let Some(question) = session
         .pending_question
         .as_ref()
-        .filter(|_| !is_placeholder && !title.contains("QUESTION "))
+        .filter(|_| !is_placeholder)
+        .filter(|question| !title.contains(&question_badge_text(question, deck.now)))
     {
         let at = usize::from(session.orchestration_orphaned).min(attention.len());
         attention.insert(
@@ -341,11 +339,7 @@ pub(super) fn fill(frame: &mut Frame, card: Rect, ui: &UiState, deck: &Deck<'_>,
         ..if needed > width { inner } else { content }
     };
     let line_width = usize::from(first_area.width);
-    let dir_label = if inner.height + 1 >= LABELLED_DIR_LINES {
-        CARD_DIR_LABEL
-    } else {
-        ""
-    };
+    let dir_label = CARD_DIR_LABEL;
 
     let mut right: Vec<Span<'static>> = Vec::new();
     if let Some(line) = &inbox_line {

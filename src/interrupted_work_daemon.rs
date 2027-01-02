@@ -788,7 +788,9 @@ async fn bounded_nested(
 /// through the bounded runner under one deadline. A status that prints past
 /// the cap is uncommitted changes; a listing that does, or any child that
 /// does not answer in time, is a check that could not be made. Either keeps
-/// the tree.
+/// the tree. An edited team file copied into a tree `git status` calls clean
+/// makes it dirty ([`crate::worktree::count_edited_copy`]), under the same
+/// deadline.
 async fn bounded_keep_check(worktree: &Path, clone: &Path) -> Result<TreeKeepCheck, String> {
     let (program, bound) = keep_check_runner(worktree);
     let program = program.as_deref();
@@ -801,7 +803,11 @@ async fn bounded_keep_check(worktree: &Path, clone: &Path) -> Result<TreeKeepChe
         }
     };
     let (dirty, nested) = tokio::join!(status, bounded_nested(worktree, clone, program, deadline));
-    crate::worktree::keep_check_answer(dirty, nested)
+    let answer = crate::worktree::keep_check_answer(dirty, nested)?;
+    let edited = crate::worktree::count_edited_copy(answer, worktree);
+    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline.as_std()), edited)
+        .await
+        .map_err(|_| "the copied team file was not checked in time".to_string())?
 }
 
 /// The re-validation just before `git worktree remove`, run under the

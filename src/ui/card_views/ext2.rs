@@ -12,14 +12,17 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
 
     // The card the keys act on, which stays on a deck with no highlight too.
     let target = dashboard_focus_target(ui, total);
-    // The cards an orchestration tab may leave out.
-    let idle: Vec<usize> = if matches!(ui.card_views.current, Some(DeckKey::Orchestration(_))) {
+    // The cards an orchestration tab may leave out. Under a `/` filter, every
+    // card that matches it is shown.
+    let idle: Vec<usize> = if matches!(ui.card_views.current, Some(DeckKey::Orchestration(_)))
+        && ui.filter_text.trim().is_empty()
+    {
         (0..total)
             .filter(|&index| {
                 let session = deck.sessions[index];
                 target != Some(index)
                     && !deck.is_lead(index)
-                    && !card_is_active(ui, deck, session)
+                    && !ui.card_views.is_unrested(deck.session_ids[index])
                     && !card_reads_delegated(ui, &ui.delegated_panes, session)
                     && !card_reads_observing(ui, deck.observing_agents, session)
             })
@@ -76,6 +79,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
         }
     }
     ui.scroll_offset = clamp_scroll_offset(ui.scroll_offset, rows.len(), visible);
+    ui.card_views.drawn(rows.len().saturating_sub(visible));
     let end = (ui.scroll_offset + visible).min(rows.len());
     let above = ui.scroll_offset * cols;
     let below = cards.len().saturating_sub(end * cols);

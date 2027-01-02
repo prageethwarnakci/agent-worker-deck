@@ -356,7 +356,7 @@ export const KEPT_UNTIL = "kept until";
 
 export const RECLAIM_REMOVED = "Reclaimed: its worktree was removed and its branch kept.";
 export const RECLAIM_WOULD_REMOVE = "Reclaim would remove its worktree and keep its branch.";
-export const RECLAIM_KEPT_DIRTY = "Kept: its worktree has uncommitted changes. Commit or discard them, then reclaim it again.";
+export const RECLAIM_KEPT_DIRTY = "Kept: its worktree has uncommitted changes, or an edited team file that git does not list. Save or discard them, then reclaim it again.";
 /** @public interruptedWork.test.ts reads it by name (see the note above). */
 export const RECLAIM_KEPT_HOLDS_WORKTREES = "Kept: other worktrees lie inside its worktree. Remove them first, then reclaim it again.";
 /** @public interruptedWork.test.ts reads it by name (see the note above). */

@@ -7,6 +7,7 @@
 dot_agent_deck_test_harness::link!();
 
 use common::TuiDeck;
+use dot_agent_deck::event::{AgentEvent, AgentType, EventType, agent_event_line};
 use spec::spec;
 
 const PANE_INPUT_HINT: &str = "[Command Mode Ctrl+D]";
@@ -19,9 +20,14 @@ const DASHBOARD_EMPTY: &str = "All agents are in orchestration tabs.";
 /// Open the fixture's orchestration and return its deck once the orchestrator's
 /// pane takes input, with the width of the card column left of it.
 fn open_orchestration(rows: u16) -> (TuiDeck, usize) {
+    open_orchestration_of("card-views", rows)
+}
+
+/// [`open_orchestration`] on `fixture`.
+fn open_orchestration_of(fixture: &str, rows: u16) -> (TuiDeck, usize) {
     let deck = TuiDeck::builder()
         .with_pty_size(200, rows)
-        .launch_with_fixture("card-views");
+        .launch_with_fixture(fixture);
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
@@ -150,4 +156,144 @@ fn card_views_011_the_wheel_over_the_cards_scrolls_them() {
     wait("and back, the selection where it was", &|c| {
         c.contains("▸ 1 ") && c.contains("worker-1") && !c.contains("worker-9")
     });
+}
+
+/// The cell of the first `needle` in the card column.
+fn cell_of(deck: &TuiDeck, width: usize, needle: &str) -> (u16, u16) {
+    let column = cards(&deck.snapshot_grid(), width);
+    column
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.find(needle)
+                .map(|at| (line[..at].chars().count() as u16, row as u16))
+        })
+        .unwrap_or_else(|| panic!("no {needle:?} in the card column:\n{column}"))
+}
+
+/// Two left clicks on one 0-based cell as SGR reports in one write, so no load
+/// on the machine can put them further apart than the double-click window.
+fn double_click(deck: &TuiDeck, (col, row): (u16, u16)) {
+    let (col, row) = (col + 1, row + 1);
+    let click = format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m");
+    deck.send_bytes(format!("{click}{click}").as_bytes());
+}
+
+/// Scenario: In command mode on an orchestration of nine idle workers, change to
+/// Ext 1 and double-click a worker's card with the mouse, then change to Ext 2,
+/// show the idle cards and double-click another. Each double click focuses that
+/// worker's pane.
+#[spec("dashboard/card-views/022")]
+#[test]
+fn card_views_022_a_mouse_double_click_focuses_a_card_in_ext1_and_ext2() {
+    let (deck, width) = open_orchestration(40);
+    let wait = |what: &str, pred: &dyn Fn(&str) -> bool| {
+        deck.wait_until_grid(what, |grid| pred(&cards(grid, width)));
+    };
+    let command_mode = || {
+        deck.send_keys(CTRL_D);
+        deck.wait_for_absence(PANE_INPUT_HINT);
+    };
+
+    command_mode();
+    deck.send_keys(CTRL_A);
+    wait("Ext 1", &|c| c.contains('├') && workers_shown(c) == 9);
+    // Card 3 is the second worker.
+    double_click(&deck, cell_of(&deck, width, "worker-2"));
+    deck.wait_for_string(PANE_INPUT_HINT);
+    wait("the double-clicked card is selected in Ext 1", &|c| {
+        c.contains("▸ 3 ") && c.contains('├')
+    });
+
+    command_mode();
+    deck.send_keys(CTRL_A);
+    wait("Ext 2", &|c| c.contains(" idle") && !c.contains('├'));
+    let (col, row) = cell_of(&deck, width, " idle");
+    deck.click(col + 1, row);
+    wait("every card again", &|c| {
+        c.contains("hide idle") && workers_shown(c) == 9
+    });
+    double_click(&deck, cell_of(&deck, width, "worker-5"));
+    deck.wait_for_string(PANE_INPUT_HINT);
+    wait("the double-clicked card is selected in Ext 2", &|c| {
+        c.contains("▸ 6 ") && c.contains("hide idle")
+    });
+}
+
+/// Scenario: In Ext 2, a hidden worker is put to work by its hooks and then
+/// turns `Idle`, with nothing else sent to the deck afterwards. Its card stays
+/// for 5 seconds and is then hidden by itself.
+#[spec("dashboard/card-views/028")]
+#[test]
+fn card_views_028_ext2_hides_an_idle_card_5_seconds_later_by_itself() {
+    let (deck, width) = open_orchestration_of("card-views-hooks", 40);
+    deck.send_keys(CTRL_D);
+    deck.wait_for_absence(PANE_INPUT_HINT);
+    deck.send_keys(CTRL_A);
+    deck.send_keys(CTRL_A);
+    let wait = |what: &str, pred: &dyn Fn(&str) -> bool| {
+        deck.wait_until_grid(what, |grid| pred(&cards(grid, width)));
+    };
+    wait("Ext 2 hides the idle workers", &|c| c.contains("+9 idle"));
+
+    let worker = common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|record| record.display_name.as_deref() == Some("worker-2"))
+        .expect("the second worker is registered with the daemon");
+    let cwd = worker.cwd.as_deref().expect("the worker has a folder");
+    let file = std::path::Path::new(cwd).join(format!(".test-capability-{}", worker.id));
+    let token = || std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        common::wait_until(
+            common::load_scaled(std::time::Duration::from_secs(20)),
+            || token().len() == 64
+        ),
+        "precondition: the worker left no hook capability"
+    );
+    let token = token();
+    let send = |event_type: EventType| {
+        let event = AgentEvent {
+            session_id: "card-views-028".to_string(),
+            agent_type: AgentType::ClaudeCode,
+            event_type,
+            tool_name: None,
+            tool_detail: None,
+            cwd: None,
+            timestamp: chrono::Utc::now(),
+            user_prompt: None,
+            metadata: Default::default(),
+            pane_id: worker.pane_id_env.clone(),
+            agent_id: Some(worker.id.clone()),
+            agent_version: None,
+            schema_version: None,
+            live_target: None,
+            background: None,
+            background_revision: None,
+            model: None,
+        };
+        let line = agent_event_line(&event, Some(&token)).expect("serialize the hook event");
+        common::write_hook_line(deck.hook_socket_path(), &line).expect("write the hook event");
+    };
+    send(EventType::SessionStart);
+    send(EventType::ToolStart);
+    wait("the working card is shown", &|c| {
+        c.contains("worker-2") && c.contains("Working") && c.contains("+8 idle")
+    });
+
+    // Taken before the event, so the deck sees `Idle` no earlier than this.
+    let turned_idle = std::time::Instant::now();
+    send(EventType::Idle);
+    assert!(
+        common::wait_until(
+            common::load_scaled(std::time::Duration::from_secs(30)),
+            || cards(&deck.snapshot_grid(), width).contains("+9 idle")
+        ),
+        "the idle card must be hidden with no further event.\nGrid:\n{}",
+        deck.snapshot_grid()
+    );
+    let after = turned_idle.elapsed();
+    assert!(
+        after >= std::time::Duration::from_secs(5),
+        "the card was hidden {after:?} after it turned Idle, not after 5 seconds"
+    );
 }
