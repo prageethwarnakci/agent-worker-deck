@@ -645,27 +645,30 @@ fn assert_refused_without_roles(deck: &TuiDeck, roles_on: &Path, when: &str) {
     deck.wait_for_string("Team not started:");
 }
 
-/// Stand between the TUI and its daemon for new connections: everything is
-/// passed on, except that a connection asking for the list of agents is closed
-/// unanswered. Connections already open are left alone.
+/// A socket the TUI is pointed at in place of its daemon's. Everything is
+/// passed on, except that while `refuse` is set a connection asking for the
+/// list of agents is closed unanswered. The daemon's own socket is not
+/// touched, so the daemon goes on listening.
 struct ListingRefused {
-    /// Where the daemon itself is still reached.
-    daemon: PathBuf,
+    _dir: tempfile::TempDir,
+    socket: PathBuf,
+    refuse: std::sync::Arc<std::sync::atomic::AtomicBool>,
     refused: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ListingRefused {
-    fn install(socket: &Path) -> Self {
+    fn before(daemon: &Path) -> Self {
         use std::io::{Read as _, Write as _};
         use std::net::Shutdown;
         use std::os::unix::net::{UnixListener, UnixStream};
-        use std::sync::atomic::Ordering;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-        let daemon = socket.with_file_name("real.sock");
-        std::fs::rename(socket, &daemon).expect("move the attach socket");
-        let listener = UnixListener::bind(socket).expect("listen in its place");
-        let refused = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (real, count) = (daemon.clone(), refused.clone());
+        let dir = common::harness_tempdir().expect("tempdir");
+        let socket = dir.path().join("p.sock");
+        let listener = UnixListener::bind(&socket).expect("listen before the daemon");
+        let refuse = std::sync::Arc::new(AtomicBool::new(false));
+        let refused = std::sync::Arc::new(AtomicUsize::new(0));
+        let (real, armed, count) = (daemon.to_path_buf(), refuse.clone(), refused.clone());
         std::thread::spawn(move || {
             for client in listener.incoming() {
                 let Ok(mut client) = client else { break };
@@ -678,7 +681,7 @@ impl ListingRefused {
                     let _ = std::io::copy(&mut answers, &mut back);
                     let _ = back.shutdown(Shutdown::Write);
                 });
-                let count = count.clone();
+                let (armed, count) = (armed.clone(), count.clone());
                 std::thread::spawn(move || {
                     let mut header = [0u8; 5];
                     while client.read_exact(&mut header).is_ok() {
@@ -690,7 +693,7 @@ impl ListingRefused {
                         let listing = header[0] == dot_agent_deck::daemon_protocol::KIND_REQ
                             && serde_json::from_slice::<serde_json::Value>(&body)
                                 .is_ok_and(|request| request["op"] == "list-agents");
-                        if listing {
+                        if listing && armed.load(Ordering::SeqCst) {
                             count.fetch_add(1, Ordering::SeqCst);
                             let _ = client.shutdown(Shutdown::Both);
                             break;
@@ -703,7 +706,12 @@ impl ListingRefused {
                 });
             }
         });
-        Self { daemon, refused }
+        Self {
+            _dir: dir,
+            socket,
+            refuse,
+            refused,
+        }
     }
 }
 
@@ -711,23 +719,33 @@ impl ListingRefused {
 #[spec("worktree/team/037")]
 #[test]
 fn team_037_a_team_does_not_start_while_running_teams_are_unknown() {
+    use std::sync::atomic::Ordering;
+
     let stand_ins = StandIns::new();
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let proxy = ListingRefused::before(&daemon.attach_socket);
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let state = daemon.hook_socket.with_file_name("state");
     let deck = stand_ins
         .first_on_path(TuiDeck::builder())
+        .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", text(&proxy.socket))
+        .with_env("DOT_AGENT_DECK_SOCKET", text(&daemon.hook_socket))
+        .with_env("DOT_AGENT_DECK_STATE_DIR", text(&state))
         .with_pty_size(220, 50)
         .launch_with_fixture("config-trust");
     deck.wait_for_string("No active agents");
     stand_ins.commit_with_devbox(deck.workdir());
+    daemon.approve_project_trust(deck.workdir());
     let worktree = team_worktree(&deck);
     let _guard = SiblingGuard(worktree.clone());
 
     submit_and_hold(&deck, &stand_ins);
-    let proxy = ListingRefused::install(deck.attach_socket_path());
+    proxy.refuse.store(true, Ordering::SeqCst);
     std::fs::remove_file(stand_ins.path("hold")).expect("let the preparation end");
 
-    assert_refused_without_roles(&deck, &proxy.daemon, "running teams unknown");
+    assert_refused_without_roles(&deck, &daemon.attach_socket, "running teams unknown");
     assert!(
-        proxy.refused.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        proxy.refused.load(Ordering::SeqCst) > 0,
         "precondition: the deck asked and got no answer"
     );
     let grid = deck.snapshot_grid();

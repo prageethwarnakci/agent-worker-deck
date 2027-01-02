@@ -4004,7 +4004,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Platform coverage:** all.
 
 ##### dashboard/card-views/028 — The real TUI hides an idle card 5 seconds later with no other event.
-- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views` fixture).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views-hooks` fixture).
 - **Agent:** none (`cat` stand-in roles with hook events sent for one).
 - **Asserts:** after the `idle` hook and nothing else, the card is hidden, no sooner than 5 s later.
 - **Does not assert:** the exact delay above 5 s.

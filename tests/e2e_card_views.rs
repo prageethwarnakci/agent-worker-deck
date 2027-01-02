@@ -7,6 +7,7 @@
 dot_agent_deck_test_harness::link!();
 
 use common::TuiDeck;
+use dot_agent_deck::event::{AgentEvent, AgentType, EventType, agent_event_line};
 use spec::spec;
 
 const PANE_INPUT_HINT: &str = "[Command Mode Ctrl+D]";
@@ -19,9 +20,14 @@ const DASHBOARD_EMPTY: &str = "All agents are in orchestration tabs.";
 /// Open the fixture's orchestration and return its deck once the orchestrator's
 /// pane takes input, with the width of the card column left of it.
 fn open_orchestration(rows: u16) -> (TuiDeck, usize) {
+    open_orchestration_of("card-views", rows)
+}
+
+/// [`open_orchestration`] on `fixture`.
+fn open_orchestration_of(fixture: &str, rows: u16) -> (TuiDeck, usize) {
     let deck = TuiDeck::builder()
         .with_pty_size(200, rows)
-        .launch_with_fixture("card-views");
+        .launch_with_fixture(fixture);
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.send_keys(b" ");
@@ -220,7 +226,7 @@ fn card_views_022_a_mouse_double_click_focuses_a_card_in_ext1_and_ext2() {
 #[spec("dashboard/card-views/028")]
 #[test]
 fn card_views_028_ext2_hides_an_idle_card_5_seconds_later_by_itself() {
-    let (deck, width) = open_orchestration(40);
+    let (deck, width) = open_orchestration_of("card-views-hooks", 40);
     deck.send_keys(CTRL_D);
     deck.wait_for_absence(PANE_INPUT_HINT);
     deck.send_keys(CTRL_A);
@@ -234,27 +240,49 @@ fn card_views_028_ext2_hides_an_idle_card_5_seconds_later_by_itself() {
         .into_iter()
         .find(|record| record.display_name.as_deref() == Some("worker-2"))
         .expect("the second worker is registered with the daemon");
-    let send = |event_type: &str| {
-        let event = serde_json::json!({
-            "session_id": "card-views-028",
-            "agent_type": "claude_code",
-            "event_type": event_type,
-            "timestamp": chrono::Utc::now(),
-            "pane_id": worker.pane_id_env,
-            "agent_id": worker.id,
-        });
-        common::write_hook_line(deck.hook_socket_path(), &event.to_string())
-            .expect("write the hook event");
+    let cwd = worker.cwd.as_deref().expect("the worker has a folder");
+    let file = std::path::Path::new(cwd).join(format!(".test-capability-{}", worker.id));
+    let token = || std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        common::wait_until(
+            common::load_scaled(std::time::Duration::from_secs(20)),
+            || token().len() == 64
+        ),
+        "precondition: the worker left no hook capability"
+    );
+    let token = token();
+    let send = |event_type: EventType| {
+        let event = AgentEvent {
+            session_id: "card-views-028".to_string(),
+            agent_type: AgentType::ClaudeCode,
+            event_type,
+            tool_name: None,
+            tool_detail: None,
+            cwd: None,
+            timestamp: chrono::Utc::now(),
+            user_prompt: None,
+            metadata: Default::default(),
+            pane_id: worker.pane_id_env.clone(),
+            agent_id: Some(worker.id.clone()),
+            agent_version: None,
+            schema_version: None,
+            live_target: None,
+            background: None,
+            background_revision: None,
+            model: None,
+        };
+        let line = agent_event_line(&event, Some(&token)).expect("serialize the hook event");
+        common::write_hook_line(deck.hook_socket_path(), &line).expect("write the hook event");
     };
-    send("session_start");
-    send("tool_start");
+    send(EventType::SessionStart);
+    send(EventType::ToolStart);
     wait("the working card is shown", &|c| {
         c.contains("worker-2") && c.contains("Working") && c.contains("+8 idle")
     });
 
     // Taken before the event, so the deck sees `Idle` no earlier than this.
     let turned_idle = std::time::Instant::now();
-    send("idle");
+    send(EventType::Idle);
     assert!(
         common::wait_until(
             common::load_scaled(std::time::Duration::from_secs(30)),
