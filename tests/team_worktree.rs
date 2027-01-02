@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use dot_agent_deck::project_config::{OrchestrationConfig, load_project_config};
-use dot_agent_deck::team_worktree::{Prepared, Target, detect, prepare};
+use dot_agent_deck::team_worktree::{Prepared, Target, detect, prepare, prepare_with};
 use spec::spec;
 
 // Issue #322: every fixture is a real repository and its worktrees, which must
@@ -491,4 +491,80 @@ fn team_012_a_worktree_an_agent_works_in_is_kept() {
 
     assert_eq!(created.remove_unless_used(Some(&[text(&fx.repo)])), None);
     assert!(!dir.exists());
+}
+
+/// Scenario: In a repository set up as a partial clone whose checked-out commit is missing, with an ssh command in its git configuration that leaves a mark, ask which repository a folder's team would get a worktree of: it is answered and the command never runs. Asking git to open that commit does run it.
+#[spec("worktree/team/019")]
+#[test]
+fn team_019_asking_for_the_repository_fetches_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fixture::new("main");
+    let marker = fx.root.join("ssh-ran");
+    let script = fx.root.join("ssh.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("make executable");
+    let head = fx.git(&fx.repo, &["rev-parse", "HEAD"]);
+    let head = head.trim();
+    for (key, value) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.url", "ssh://example.invalid/proj"),
+        ("remote.origin.promisor", "true"),
+        ("core.sshCommand", script.to_str().expect("utf-8")),
+    ] {
+        fx.git(&fx.repo, &["config", key, value]);
+    }
+    let (folder, object) = head.split_at(2);
+    std::fs::remove_file(fx.repo.join(".git/objects").join(folder).join(object))
+        .expect("remove the commit");
+
+    assert!(detect(&fx.repo).is_some());
+    assert!(!marker.exists(), "nothing the configuration names ran");
+
+    // The set-up is armed: a question that opens the commit runs the script.
+    let _ = fx
+        .command(&fx.repo)
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .output()
+        .expect("run git");
+    assert!(marker.exists());
+}
+
+/// Scenario: Prepare a worktree for a team that neither the repository nor the picked folder declares as picked, so it is refused after the worktree is made: while an agent works in it, or when that is not known, the worktree stays and the refusal says why. With no agent in it, it is removed.
+#[spec("worktree/team/020")]
+#[test]
+fn team_020_a_refused_team_file_keeps_a_worktree_an_agent_works_in() {
+    let fx = Fixture::new("main");
+    let refused = |name: &str, dirs: &dyn Fn(&Path) -> Option<Vec<String>>| {
+        let mut team = load_project_config(&fx.repo)
+            .expect("load")
+            .expect("config")
+            .orchestrations
+            .remove(0);
+        team.roles[1].command = "other".to_string();
+        let target = Target::new(&fx.repo, name, &team).expect("a repository");
+        let worktree = target.worktree_dir().to_path_buf();
+        let why = prepare_with(&target, || dirs(&worktree)).expect_err("refused");
+        assert!(why.contains("differs"), "{why}");
+        (why, worktree)
+    };
+
+    let (why, worktree) = refused("used", &|dir| {
+        Some(vec![dir.to_string_lossy().into_owned()])
+    });
+    assert!(why.contains("an agent works in it"), "{why}");
+    assert!(worktree.exists());
+
+    let (why, worktree) = refused("unknown", &|_| None);
+    assert!(why.contains("it is not known"), "{why}");
+    assert!(worktree.exists());
+
+    let (why, worktree) = refused("unused", &|_| Some(Vec::new()));
+    assert!(!why.contains("was left"), "{why}");
+    assert!(!worktree.exists());
 }

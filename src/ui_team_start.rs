@@ -116,7 +116,7 @@ pub(super) fn begin(
     ui.pending_last_command = None;
     restore_form_after_refusal(ui, form, status.clone());
     ui.team_start.pending = Some(Pending {
-        job: Job::spawn(target),
+        job: Job::spawn(target, agent_dirs),
         req,
         status,
         cancelled: false,

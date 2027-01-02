@@ -161,8 +161,8 @@ fn choose_team(deck: &TuiDeck) {
     deck.wait_for_string("Folder:");
 }
 
-/// Wait for the trust prompt a team start opens, until it takes a key: it
-/// opens after the worktree is made, so it ignores keys for a moment.
+/// Wait for the trust prompt a team start opens, until it takes a key: one that
+/// opens by itself, after the worktree is made, ignores keys for a moment.
 fn wait_for_armed_prompt(deck: &TuiDeck) {
     deck.wait_until_grid_then_hold(
         "the trust prompt, until it takes an answer",

@@ -6083,6 +6083,20 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** a daemon that does not answer (`worktree/team/012`).
 - **Platform coverage:** mac+linux.
 
+##### worktree/team/019 — Asking which repository a folder belongs to fetches nothing.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** on a partial clone lacking its checked-out commit, the repository is found and the configured ssh command does not run.
+- **Does not assert:** the New agent form.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/020 — A refused team file keeps a worktree an agent works in.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** kept, with the reason, when an agent works in it or that is not known; removed otherwise.
+- **Does not assert:** the daemon's answer (`worktree/team/018`).
+- **Platform coverage:** mac+linux.
+
 #### worktree/reclaim
 
 ##### worktree/reclaim/001 — `dot-agent-deck worktree list` succeeds in a git repo and names the worktree it examined.

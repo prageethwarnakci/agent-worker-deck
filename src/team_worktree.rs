@@ -107,7 +107,7 @@ pub fn detect(dir: &Path) -> Option<Repo> {
     if !crate::directory_listing::in_git_work_tree(dir) {
         return None;
     }
-    let answer = git(
+    let answer = git_before_approval(
         dir,
         &[
             "rev-parse",
@@ -116,7 +116,6 @@ pub fn detect(dir: &Path) -> Option<Repo> {
             "--git-common-dir",
             "--show-prefix",
         ],
-        LOCAL_BOUND,
     )
     .ok()?;
     let mut lines = answer.split('\n');
@@ -127,12 +126,9 @@ pub fn detect(dir: &Path) -> Option<Repo> {
     if !same_path(&git_dir, &common_dir) || root.parent().is_none() {
         return None;
     }
-    git(
-        &root,
-        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-        LOCAL_BOUND,
-    )
-    .ok()?;
+    // Not `HEAD^{commit}`, which opens the commit: a partial clone that lacks
+    // it would fetch it, running what its configuration names.
+    git_before_approval(&root, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()?;
     Some(Repo {
         root,
         prefix,
@@ -296,10 +292,10 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn spawn(target: Target) -> Self {
+    pub fn spawn(target: Target, agent_dirs: fn() -> Option<Vec<String>>) -> Self {
         let (send, answer) = channel();
         std::thread::spawn(move || {
-            let _ = send.send(prepare(&target));
+            let _ = send.send(prepare_with(&target, agent_dirs));
         });
         Self { answer }
     }
@@ -378,15 +374,28 @@ pub fn picked_in(team: &TeamName) -> Option<TeamName> {
     same.then_some(note.picked)
 }
 
-/// Create or reuse `target`'s worktree. Blocking. An `Err` is a sentence for
-/// the user, and leaves nothing this call made behind.
+/// [`prepare_with`] for a caller that has no agents to ask about.
 pub fn prepare(target: &Target) -> Result<Prepared, String> {
-    let prepared = create_or_reuse(target)?;
+    prepare_with(target, || Some(Vec::new()))
+}
+
+/// Create or reuse `target`'s worktree. Blocking. An `Err` is a sentence for
+/// the user. A worktree this call created is then removed again, unless
+/// `agent_dirs` keeps it ([`Created::remove_unless_used`]), which the sentence
+/// says.
+pub fn prepare_with(
+    target: &Target,
+    agent_dirs: impl Fn() -> Option<Vec<String>>,
+) -> Result<Prepared, String> {
+    let prepared = create_or_reuse(target, &agent_dirs)?;
     note_pick(target, &prepared);
     Ok(prepared)
 }
 
-fn create_or_reuse(target: &Target) -> Result<Prepared, String> {
+fn create_or_reuse(
+    target: &Target,
+    agent_dirs: &dyn Fn() -> Option<Vec<String>>,
+) -> Result<Prepared, String> {
     if std::fs::symlink_metadata(&target.worktree_dir).is_ok() {
         return reuse(target);
     }
@@ -406,9 +415,12 @@ fn create_or_reuse(target: &Target) -> Result<Prepared, String> {
                 };
                 let file = match team_file(target, false) {
                     Ok(file) => file,
+                    // Another client may have started agents in it since.
                     Err(why) => {
-                        created.remove();
-                        return Err(why);
+                        return Err(match created.remove_unless_used(agent_dirs().as_deref()) {
+                            Some(kept) => format!("{why}. {kept}"),
+                            None => why,
+                        });
                     }
                 };
                 created.copied = file.copied;
@@ -888,11 +900,27 @@ fn same_path(a: &Path, b: &Path) -> bool {
     )
 }
 
+/// A question asked before the user approved anything: [`git`], and git is told
+/// to fetch no missing object (git before 2.45 ignores that).
+fn git_before_approval(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_with(dir, args, LOCAL_BOUND, &[("GIT_NO_LAZY_FETCH", "1")])
+}
+
 /// `git -C <dir> <args>` under `bound`: its stdout, or why it failed. It never
 /// asks for a password: no terminal prompt, no askpass window, and ssh in batch
 /// mode. Blocks, on a thread of its own so that a caller may be inside a
 /// runtime.
 fn git(dir: &Path, args: &[&str], bound: Duration) -> Result<String, String> {
+    git_with(dir, args, bound, &[])
+}
+
+/// [`git`] with `env` set on top.
+fn git_with(
+    dir: &Path,
+    args: &[&str],
+    bound: Duration,
+    env: &[(&str, &str)],
+) -> Result<String, String> {
     let dir = dir.to_string_lossy();
     let mut full = vec!["-C", &dir];
     full.extend_from_slice(args);
@@ -901,7 +929,8 @@ fn git(dir: &Path, args: &[&str], bound: Duration) -> Result<String, String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS_REQUIRE", "never")
-        .env("GCM_INTERACTIVE", "never");
+        .env("GCM_INTERACTIVE", "never")
+        .envs(env.iter().copied());
     if matches!(args, [.., "fetch", "origin"] | ["ls-remote", ..])
         && std::env::var_os("GIT_SSH").is_none()
     {
