@@ -12,6 +12,9 @@ use spec::spec;
 const PANE_INPUT_HINT: &str = "[Command Mode Ctrl+D]";
 const CTRL_A: &[u8] = b"\x01";
 const CTRL_D: &[u8] = b"\x04";
+/// What the Dashboard says while every agent is on an orchestration tab; each
+/// deck tab carries the same title, so this is what tells it apart.
+const DASHBOARD_EMPTY: &str = "All agents are in orchestration tabs.";
 
 /// Open the fixture's orchestration and return its deck once the orchestrator's
 /// pane takes input, with the width of the card column left of it.
@@ -107,11 +110,11 @@ fn card_views_010_ctrl_a_cycles_the_views_of_an_orchestration_tab() {
     deck.send_keys(CTRL_D);
     deck.wait_for_absence(PANE_INPUT_HINT);
     deck.send_keys(b"h");
-    deck.wait_for_string("agent-worker-deck \u{2014}");
+    deck.wait_for_string(DASHBOARD_EMPTY);
     // The Dashboard's own view, which leaves the orchestration's alone.
     deck.send_keys(CTRL_A);
     deck.send_keys(b"l");
-    deck.wait_for_absence("agent-worker-deck \u{2014}");
+    deck.wait_for_absence(DASHBOARD_EMPTY);
     wait("the orchestration tab is still in Ext 2", &|c| {
         c.contains(" idle") && !c.contains('├')
     });
