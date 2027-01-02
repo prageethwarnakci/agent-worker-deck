@@ -52919,6 +52919,207 @@ mod tests {
         );
     }
 
+    /// The width [`lead_card_grid`] draws at: 68 inner columns.
+    const LEAD_DECK_WIDTH: u16 = 70;
+
+    /// The deck heights at which three cards are drawn 3 rows tall, and at
+    /// [`CardDensity::Normal`]'s 9.
+    const LEAD_DECK_HEIGHTS: [u16; 2] = [11, 29];
+
+    /// Draw, through the card grid, an orchestrator's card (its pane holds a
+    /// seat, and `typed` is the name the user gave it, if any), a dispatcher's
+    /// card named `my-project` and a worker's named `coder`, in that order,
+    /// one column, each in `session`'s state and in the directory `dir`.
+    fn lead_card_grid(
+        session: &SessionState,
+        typed: Option<&str>,
+        dir: &str,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
+        let cards: Vec<SessionState> = ["lead", "dispatch", "worker"]
+            .iter()
+            .map(|pane| {
+                let mut card = session.clone();
+                card.session_id = format!("session-{pane}");
+                card.pane_id = Some((*pane).to_string());
+                card.cwd = Some(format!("/home/dev/{dir}"));
+                card
+            })
+            .collect();
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        // No card is selected, so each is drawn with the same plain border.
+        ui.selected_index = None;
+        for (card, name) in cards
+            .iter()
+            .zip([typed.unwrap_or("lead"), "my-project", "coder"])
+        {
+            ui.display_names
+                .insert(card.session_id.clone(), name.to_string());
+        }
+        let seats = HashMap::from([(
+            "lead".to_string(),
+            OrchestratorSeat {
+                name: "Orchestrator".to_string(),
+                roles: vec!["lead".to_string()],
+            },
+        )]);
+        let dispatchers = HashMap::from([("dispatch".to_string(), "Dispatcher".to_string())]);
+        let sessions: Vec<&SessionState> = cards.iter().collect();
+        let ids: Vec<&String> = cards.iter().map(|card| &card.session_id).collect();
+        let backend = ratatui::backend::TestBackend::new(LEAD_DECK_WIDTH, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_card_grid(
+                    frame,
+                    frame.area(),
+                    &mut ui,
+                    &sessions,
+                    &ids,
+                    sessions.len(),
+                    0,
+                    Utc::now(),
+                    Some(&seats),
+                    Some(&dispatchers),
+                    &HashSet::new(),
+                );
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// The name row of the card whose name row opens with `name`: its `y`, and
+    /// the text between its borders.
+    fn lead_name_row(buffer: &ratatui::buffer::Buffer, name: &str) -> (u16, String) {
+        let drawn = buffer_to_string(buffer);
+        let opening = format!("│{name}");
+        let (y, row) = drawn
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.starts_with(&opening))
+            .unwrap_or_else(|| panic!("no name row opens with {name:?}:\n{drawn}"));
+        let inner = row.trim_end().trim_start_matches('│').trim_end_matches('│');
+        (y as u16, inner.to_string())
+    }
+
+    /// `left` and `line` at the two ends of a name row of [`lead_card_grid`].
+    fn spread_row(left: &str, line: &str) -> String {
+        let pad = usize::from(LEAD_DECK_WIDTH) - 2 - drawn_width(left) - drawn_width(line);
+        format!("{left}{}{line}", " ".repeat(pad))
+    }
+
+    /// Scenario: draw an orchestrator's card, titled by its seat and then by a
+    /// name the user typed, a dispatcher's card and a worker's card, 3 rows
+    /// tall and taller. The orchestrator's and dispatcher's names are bold
+    /// light cyan and ` · Dispatcher` keeps its plain style, while the worker's
+    /// name stays light red and not bold.
+    #[spec("dashboard/lead-card/001")]
+    #[test]
+    fn lead_card_001_orchestrator_and_dispatcher_names_are_bold_light_cyan() {
+        let idle = make_session(SessionStatus::Idle);
+        for height in LEAD_DECK_HEIGHTS {
+            for typed in [None, Some("my-captain")] {
+                let buffer = lead_card_grid(&idle, typed, "api-svc", height);
+                let drawn = buffer_to_string(&buffer);
+                let style = |x: u16, y: u16| {
+                    let cell = &buffer[(x, y)];
+                    (cell.fg, cell.modifier.contains(Modifier::BOLD))
+                };
+                // `x` runs from 1, the first column inside the left border.
+                let columns = |name: &str| 1..=drawn_width(name) as u16;
+
+                let (y, _) = lead_name_row(&buffer, "coder");
+                for x in columns("coder") {
+                    assert_eq!(
+                        style(x, y),
+                        (palette::ROLE_NAME, false),
+                        "worker column {x}, height {height}:\n{drawn}"
+                    );
+                }
+                for name in [typed.unwrap_or("Orchestrator"), "my-project"] {
+                    let (y, _) = lead_name_row(&buffer, name);
+                    for x in columns(name) {
+                        assert_eq!(
+                            style(x, y),
+                            (Color::LightCyan, true),
+                            "{name} column {x}, height {height}:\n{drawn}"
+                        );
+                    }
+                }
+                let (y, _) = lead_name_row(&buffer, "my-project");
+                let start = 1 + drawn_width("my-project") as u16;
+                for x in start..start + drawn_width(" · Dispatcher") as u16 {
+                    assert_eq!(
+                        style(x, y),
+                        (text_primary().fg.unwrap_or(Color::Reset), false),
+                        "label column {x}, height {height}:\n{drawn}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Scenario: draw an orchestrator's, a dispatcher's and a worker's card
+    /// with two messages queued, 3 rows tall and taller. On the orchestrator's
+    /// and dispatcher's cards the inbox line ends at the last inner column of
+    /// the name row, after `Dir:` or a warning where the card is 3 rows tall,
+    /// and a long directory is cut two spaces short of it; on the worker's it
+    /// stays two spaces after the name.
+    #[spec("dashboard/lead-card/002")]
+    #[test]
+    fn lead_card_002_the_inbox_line_ends_an_orchestrator_or_dispatcher_name_row() {
+        const LINE: &str = "✉2 queued";
+        let queued = session_with_inbox(SessionStatus::Idle, &two_queued());
+        let [short_card, tall_card] = LEAD_DECK_HEIGHTS;
+        let leads = ["Orchestrator", "my-project · Dispatcher"];
+
+        let buffer = lead_card_grid(&queued, None, "api-svc", tall_card);
+        assert_eq!(
+            lead_name_row(&buffer, "coder").1.trim_end(),
+            "coder  ✉2 queued"
+        );
+        for left in leads {
+            assert_eq!(
+                lead_name_row(&buffer, left).1,
+                spread_row(left, LINE),
+                "a taller card"
+            );
+        }
+
+        let buffer = lead_card_grid(&queued, None, "api-svc", short_card);
+        assert_eq!(
+            lead_name_row(&buffer, "coder").1.trim_end(),
+            "coder  ✉2 queued  Dir: api-svc"
+        );
+        for left in leads {
+            assert_eq!(
+                lead_name_row(&buffer, left).1,
+                spread_row(&format!("{left}  Dir: api-svc"), LINE),
+                "a 3-row card"
+            );
+        }
+
+        let long = "a-very-long-working-directory-name-that-the-row-cannot-hold-whole";
+        let buffer = lead_card_grid(&queued, None, long, short_card);
+        for left in leads {
+            let row = lead_name_row(&buffer, left).1;
+            assert!(
+                row.starts_with(&format!("{left}  Dir: a-very-long"))
+                    && row.ends_with(&format!("…  {LINE}")),
+                "the directory is cut to leave the line its room: {row:?}"
+            );
+        }
+
+        let mut orphaned = queued.clone();
+        orphaned.orchestration_orphaned = true;
+        let buffer = lead_card_grid(&orphaned, None, "api-svc", short_card);
+        assert_eq!(
+            lead_name_row(&buffer, "Orchestrator").1,
+            spread_row("Orchestrator  Orphaned — delegation unavailable", LINE),
+            "a 3-row card with a warning"
+        );
+    }
+
     /// An OpenCode card carrying the daemon's agent notice `notice` (beside a
     /// not-connected integration notice it replaces), drawn `width` columns
     /// wide at `density`'s height (PRD #2050).
