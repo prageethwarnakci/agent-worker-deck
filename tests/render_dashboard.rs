@@ -5626,20 +5626,56 @@ fn as_cards(sessions: &[SessionState]) -> Vec<(&SessionState, Option<&str>)> {
         .collect()
 }
 
-/// How many cards the buffer actually shows: each card contributes exactly one
-/// top-left corner — `┌`, or `┏` when it is selected and drawn thick.
-///
-/// Counted from the drawn cells rather than asked of the layout code, so every
-/// assertion built on it is a statement about what reached the screen.
-fn drawn_cards(rendered: &str) -> usize {
-    rendered
-        .lines()
-        .map(|line| line.matches('┌').count() + line.matches('┏').count())
-        .sum()
+/// The glyphs a card's first line can open with at the left edge: a top corner,
+/// or the join of a divider line shared with the card above, thin or thick.
+const CARD_OPENERS: &str = "┌┏┍┎├┝┞┟┠┡┢┣";
+
+/// The glyphs of the line that closes a card column, at the left edge.
+const COLUMN_CLOSERS: &str = "└┕┖┗";
+
+/// The cards of a single-column grid, top to bottom, each as the line that
+/// opens it (with its number on it) followed by its content lines. Panics
+/// unless the column is boxed: a top border, a shared divider before each
+/// further card and one closing line after the last.
+fn boxed_cards(rendered: &str) -> Vec<Vec<&str>> {
+    let mut cards: Vec<Vec<&str>> = Vec::new();
+    let (mut open, mut closings) = (false, 0);
+    for line in rendered.lines().skip(1) {
+        match line.chars().next() {
+            Some(c) if CARD_OPENERS.contains(c) => {
+                assert_eq!(
+                    "┌┏┍┎".contains(c),
+                    cards.is_empty(),
+                    "one top border, then shared dividers:\n{rendered}"
+                );
+                cards.push(vec![line]);
+                open = true;
+            }
+            Some(c) if COLUMN_CLOSERS.contains(c) => {
+                open = false;
+                closings += 1;
+            }
+            Some('│' | '┃') if open => cards.last_mut().expect("an open card").push(line),
+            _ => {}
+        }
+    }
+    assert_eq!(closings, 1, "one line closes the column:\n{rendered}");
+    assert!(!open, "the closing line follows the last card:\n{rendered}");
+    cards
 }
 
-/// How many card columns the buffer shows, from the widest card row. Same
-/// corner-counting witness as [`drawn_cards`], per row instead of in total.
+/// The height of each of [`boxed_cards`]: its opening line and content lines.
+fn boxed_heights(rendered: &str) -> Vec<usize> {
+    boxed_cards(rendered).iter().map(Vec::len).collect()
+}
+
+/// A content line without its side borders and the spaces beside them.
+fn inside(line: &str) -> &str {
+    line.trim_end().trim_matches(['│', '┃']).trim()
+}
+
+/// How many card columns the buffer shows: the most top-left corners (`┌`, or
+/// `┏` when selected) on one line.
 fn drawn_columns(rendered: &str) -> usize {
     rendered
         .lines()
@@ -5710,10 +5746,9 @@ fn assert_no_scroll_marker(rendered: &str) {
     );
 }
 
-/// Scenario: Render the reported seven-role orchestration into a 90x27 deck,
-/// where one column gives each card three lines or more. All seven cards are
-/// drawn with borders in one column, since a second column is only taken when
-/// it is needed to keep cards bordered.
+/// Scenario: Render the reported seven-role orchestration into a 90-column deck
+/// with 25 lines for cards. All seven cards are boxed in one column, sharing
+/// dividers, with the three lines left over going to the earlier cards.
 #[spec("dashboard/grid/001")]
 #[test]
 fn grid_001_short_deck_still_paints_every_role() {
@@ -5723,18 +5758,18 @@ fn grid_001_short_deck_still_paints_every_role() {
     for role in REPORTED_ROLES {
         assert!(rendered.contains(role), "`{role}` is missing:\n{rendered}");
     }
-    assert_eq!(drawn_cards(&rendered), REPORTED_ROLES.len(), "{rendered}");
+    assert_eq!(drawn_columns(&rendered), 1, "{rendered}");
     assert_eq!(
-        drawn_columns(&rendered),
-        1,
-        "25 lines give seven bordered cards in one column:\n{rendered}"
+        boxed_heights(&rendered),
+        vec![4, 4, 4, 3, 3, 3, 3],
+        "{rendered}"
     );
     assert_no_scroll_marker(&rendered);
 }
 
-/// Scenario: Sweep deck geometries, with and without borders, and for each
-/// compare `UiState::columns` (the value left/right card navigation reads)
-/// against the number of card columns the names are drawn in.
+/// Scenario: Sweep deck geometries and for each compare `UiState::columns` (the
+/// value left/right card navigation reads) against the number of card columns
+/// the names are drawn in.
 #[spec("dashboard/grid/002")]
 #[test]
 fn grid_002_nav_columns_match_the_drawn_grid() {
@@ -5744,10 +5779,10 @@ fn grid_002_nav_columns_match_the_drawn_grid() {
     let cases: [(usize, u16, u16, &str); 6] = [
         (3, 90, 40, "narrow deck, one column"),
         (7, 90, 60, "narrow deck, tall cards in one column"),
-        (7, 90, 16, "narrow deck widened to keep borders"),
+        (7, 90, 14, "narrow deck widened to fit every card"),
         (7, 120, 27, "wide deck already at two columns"),
         (7, 200, 20, "three columns from width alone"),
-        (7, 90, 12, "one-line cards without borders"),
+        (7, 90, 8, "too short for every card"),
     ];
 
     for (count, width, height, what) in cases {
@@ -5763,71 +5798,59 @@ fn grid_002_nav_columns_match_the_drawn_grid() {
     }
 }
 
-/// Scenario: Render seven roles with only five lines for cards, so there are
-/// more cards than lines. Four cards and a `+3 more` line are drawn with no
-/// scroll marker, and selecting the last card keeps it among the visible ones.
-/// With seven lines every card is shown and there is no `more` line.
+/// Scenario: Render seven roles in one column with 10 and then 14 lines, too few
+/// for two lines each. The cards that fit stay boxed, a `+K more` line counts
+/// the rest with no scroll marker, and the selected card stays visible. With 15
+/// lines every card is shown and there is no `more` line.
 #[spec("dashboard/grid/003")]
 #[test]
 fn grid_003_more_cards_than_lines_end_with_a_more_count() {
     let sessions = reported_role_sessions();
-    let visible = |rendered: &str| {
-        REPORTED_ROLES
-            .iter()
-            .filter(|role| rendered.contains(*role))
-            .count()
-    };
 
-    for selected in [0, 6] {
-        let rendered = fit_deck(&sessions, Some(selected), 90, 5);
-        assert_eq!(visible(&rendered), 4, "four of seven fit:\n{rendered}");
-        assert!(rendered.contains("+3 more"), "{rendered}");
-        assert!(
-            rendered
-                .lines()
-                .any(|line| line.starts_with('┃') && line.contains(REPORTED_ROLES[selected])),
-            "the selected card {selected} stays visible and marked:\n{rendered}"
-        );
-        assert_no_scroll_marker(&rendered);
-        assert!(rendered.contains("7 agent(s)"), "{rendered}");
+    for (lines, fit, more) in [(10, 4, "+3 more"), (14, 6, "+1 more")] {
+        for selected in [0, 6] {
+            let rendered = fit_deck(&sessions, Some(selected), 79, lines);
+            assert_eq!(boxed_heights(&rendered), vec![2; fit], "{rendered}");
+            assert!(rendered.contains(more), "{rendered}");
+            let marked = format!("▸ {} {}", selected + 1, REPORTED_ROLES[selected]);
+            assert!(
+                rendered.contains(&marked),
+                "the selected card {selected} stays visible and marked:\n{rendered}"
+            );
+            assert_no_scroll_marker(&rendered);
+            assert!(rendered.contains("7 agent(s)"), "{rendered}");
+        }
     }
 
-    let rendered = fit_deck(&sessions, Some(0), 90, 7);
-    assert_eq!(visible(&rendered), 7, "{rendered}");
+    let rendered = fit_deck(&sessions, Some(0), 79, 15);
+    assert_eq!(boxed_heights(&rendered), vec![2; 7], "{rendered}");
     assert!(!rendered.contains("more"), "{rendered}");
 }
 
-/// Scenario: Render decks of 5, 8, 10, 20 and 40 cards with 40 lines for
-/// cards, then 16 cards followed by 5 (as when cards close). Every card is
-/// drawn, each takes an equal share of the lines, no card is hidden, and a
-/// scroll offset left over from earlier changes nothing. Seven cards, which do
-/// not divide 40, give the odd lines to the earlier cards.
+/// Scenario: Render decks of 4, 5, 8, 10 and 20 cards with 40 lines for cards
+/// plus the closing line, then 16 cards followed by 5 (as when cards close).
+/// Every card is boxed and takes an equal share, and a leftover scroll offset
+/// changes nothing. Seven cards, which do not divide 40, give the odd lines to
+/// the earlier cards.
 #[spec("dashboard/grid/005")]
 #[test]
 fn grid_005_every_card_takes_an_equal_share_of_the_column() {
     // Every case divides exactly, so no line is left over.
-    for (count, each) in [(5, 8), (8, 5), (10, 4), (20, 2), (40, 1), (16, 2), (5, 8)] {
+    for (count, each) in [(4, 10), (5, 8), (8, 5), (10, 4), (20, 2), (16, 2), (5, 8)] {
         let sessions = numbered_sessions(count);
-        let rendered = fit_deck(&sessions, Some(0), 80, (count * each) as u16);
-        let lines = name_lines(&rendered, &card_names(count));
-        assert!(
-            lines.windows(2).all(|pair| pair[1] - pair[0] == each),
-            "{count} cards: each must take {each} lines, names on {lines:?}:\n{rendered}"
+        let card_lines = (count * each) as u16 + 1;
+        let rendered = fit_deck(&sessions, Some(0), 80, card_lines);
+        name_lines(&rendered, &card_names(count));
+        assert_eq!(
+            boxed_heights(&rendered),
+            vec![each; count],
+            "{count} cards:\n{rendered}"
         );
-        if each >= 3 {
-            assert_eq!(
-                single_column_card_heights(&rendered),
-                vec![each; count],
-                "{count} cards:\n{rendered}"
-            );
-        } else {
-            assert_eq!(drawn_cards(&rendered), 0, "no borders:\n{rendered}");
-        }
         assert_no_scroll_marker(&rendered);
 
         let cards = as_cards(&sessions);
-        let height = (count * each) as u16 + 2;
-        let (stale, _) = render_card_grid_to_buffer(&cards, Some(0), 9, render_now(), 80, height);
+        let (stale, _) =
+            render_card_grid_to_buffer(&cards, Some(0), 9, render_now(), 80, card_lines + 2);
         assert_eq!(
             buffer_to_text(&stale),
             rendered,
@@ -5835,151 +5858,96 @@ fn grid_005_every_card_takes_an_equal_share_of_the_column() {
         );
     }
 
-    let rendered = fit_deck(&numbered_sessions(7), Some(0), 80, 40);
+    let rendered = fit_deck(&numbered_sessions(7), Some(0), 80, 41);
     assert_eq!(
-        single_column_card_heights(&rendered),
+        boxed_heights(&rendered),
         vec![6, 6, 6, 6, 6, 5, 5],
         "{rendered}"
     );
 }
 
-/// Scenario: Render seven roles on a 90-column deck. With 14 lines a second
-/// column is taken because it keeps the cards bordered; with 10 lines no column
-/// count can, so the deck stays at one column of one-line cards.
+/// Scenario: Render seven roles on a 90-column deck. With 15 lines one column
+/// holds every card; with 14 a second column is taken to hold them all; with 8
+/// no column count can, so the deck stays at one column and counts the rest.
 #[spec("dashboard/grid/006")]
 #[test]
-fn grid_006_widening_is_spent_only_on_keeping_borders() {
+fn grid_006_widening_is_spent_only_on_showing_every_card() {
     let sessions = reported_role_sessions();
+
+    let rendered = fit_deck(&sessions, Some(0), 90, 15);
+    assert_eq!(drawn_columns(&rendered), 1, "{rendered}");
+    assert_eq!(boxed_heights(&rendered), vec![2; 7], "{rendered}");
 
     let rendered = fit_deck(&sessions, Some(0), 90, 14);
     assert_eq!(drawn_columns(&rendered), 2, "{rendered}");
-    assert_eq!(drawn_cards(&rendered), 7, "{rendered}");
-
-    let rendered = fit_deck(&sessions, Some(0), 90, 10);
-    assert_eq!(drawn_cards(&rendered), 0, "{rendered}");
-    assert_eq!(drawn_name_columns(&rendered), 1, "{rendered}");
     for role in REPORTED_ROLES {
         assert!(rendered.contains(role), "`{role}` is hidden:\n{rendered}");
     }
+    assert!(!rendered.contains("more"), "{rendered}");
     assert_no_scroll_marker(&rendered);
+
+    let rendered = fit_deck(&sessions, Some(0), 90, 8);
+    assert_eq!(drawn_name_columns(&rendered), 1, "{rendered}");
+    assert_eq!(boxed_heights(&rendered), vec![2; 3], "{rendered}");
+    assert!(rendered.contains("+4 more"), "{rendered}");
 }
 
 // ---------------------------------------------------------------------------
-// dashboard/density — the 3-row Minimal tier (issue #1568)
+// dashboard/density — boxed cards sharing dividers (issue #104)
 // ---------------------------------------------------------------------------
 
-/// The height of every card in a SINGLE-COLUMN grid, top to bottom, read off
-/// the drawn border corners: a card runs from a row whose first cell is a
-/// top-left corner (`┌`, or `┏` when selected) to the next row whose first cell
-/// is a bottom-left corner (`└` / `┗`). Measured from the buffer rather than
-/// asked of the layout code, like [`drawn_cards`].
-fn single_column_card_heights(rendered: &str) -> Vec<usize> {
-    let mut heights = Vec::new();
-    let mut top = None;
-    for (y, line) in rendered.lines().enumerate() {
-        match line.chars().next() {
-            Some('┌' | '┏') => top = Some(y),
-            Some('└' | '┗') => {
-                if let Some(t) = top.take() {
-                    heights.push(y - t + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-    heights
-}
-
-/// The rendered card whose name row opens with `name`, as its rows — so an
-/// assertion can talk about one card of a grid without depending on where in
-/// the buffer the layout put it.
-fn card_rows<'a>(rendered: &'a str, name: &str) -> Vec<&'a str> {
-    let lines: Vec<&str> = rendered.lines().collect();
-    let top = lines
-        .iter()
-        .position(|line| line.contains(&format!("│{name} ")) || line.contains(&format!("┃{name} ")))
-        .unwrap_or_else(|| panic!("no card named {name:?}:\n{rendered}"))
-        - 1;
-    let bottom = lines[top..]
-        .iter()
-        .position(|line| line.starts_with('└') || line.starts_with('┗'))
-        .unwrap_or_else(|| panic!("card {name:?} has no bottom border:\n{rendered}"));
-    lines[top..=top + bottom].to_vec()
-}
-
-/// Scenario: Render the seven-role orchestration into a 79-column deck — one
-/// column, since 79 columns cannot hold two cards — that is 23 rows tall, three
-/// lines for each of the seven cards. Every card is drawn at 3 rows with its
-/// status on the top border, its name and `Dir:` on the one row, and `Last:` /
-/// `Tools:` counters on the bottom border, and nothing scrolls. A 44-row control
-/// deck, where Compact fits, still draws every card at Compact's 6 rows.
+/// Scenario: Render the seven-role deck in one column at four heights. Where
+/// every card has three content lines or more, the badge is on the opening line
+/// and the name on the line below; as soon as the shortest card has two or
+/// fewer, every card writes its number, name and status on its opening line and
+/// its agent type and directory inside.
 #[spec("dashboard/density/006")]
 #[test]
-fn density_006_minimal_cards_replace_scrolling_when_compact_cannot_fit() {
+fn density_006_a_column_turns_compact_together() {
     let sessions = reported_role_sessions();
-    let cards = as_cards(&sessions);
 
-    // Control first: 44 rows leaves 42 for cards, exactly seven Compact cards.
-    // The snapshot pins that a deck which fits at Compact renders exactly as it
-    // did before the Minimal tier existed.
-    let (control_buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 44);
-    let control = buffer_to_text(&control_buffer);
-    assert_eq!(
-        single_column_card_heights(&control),
-        vec![6; REPORTED_ROLES.len()],
-        "control: a deck that fits at Compact keeps its 6-row cards:\n{control}"
-    );
-    assert!(
-        !control.lines().next().unwrap_or_default().contains('↓'),
-        "control: nothing is hidden:\n{control}"
-    );
-    insta::assert_snapshot!("density_006_compact_control", control);
-
-    // 23 rows leave 21 lines for cards: three for each of seven.
-    let (buffer, probe) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 23);
-    let rendered = buffer_to_text(&buffer);
-    let title = rendered.lines().next().expect("a rendered title row");
-
-    assert_eq!(probe.nav_columns, 1, "79 columns holds one card column");
-    assert_eq!(
-        single_column_card_heights(&rendered),
-        vec![3; REPORTED_ROLES.len()],
-        "every card must be drawn, each at the 3-row Minimal height:\n{rendered}"
-    );
-    assert!(
-        !title.contains('↓') && !title.contains('↑'),
-        "Minimal replaces scrolling, so no card may be hidden:\n{title}"
-    );
-    for role in REPORTED_ROLES {
-        let card = card_rows(&rendered, role);
-        assert_eq!(
-            card.len(),
-            3,
-            "{role}: a Minimal card is 3 rows:\n{rendered}"
-        );
-        assert!(
-            card[0].contains("Idle"),
-            "{role}: the top border keeps the status badge:\n{rendered}"
-        );
-        assert!(
-            card[1].contains(&format!("{role}  Dir: dot-agent-deck")),
-            "{role}: the middle row is the name and `Dir:`:\n{rendered}"
-        );
-        assert!(
-            card[2].contains("Last:") && card[2].contains("Tools:"),
-            "{role}: the bottom border keeps its counters:\n{rendered}"
-        );
+    // (card lines, heights, compact)
+    let cases: [(u16, [usize; 7], bool); 4] = [
+        (42, [6, 6, 6, 6, 6, 6, 5], false),
+        (29, [4; 7], false),
+        (28, [4, 4, 4, 4, 4, 4, 3], true),
+        (22, [3; 7], true),
+    ];
+    for (card_lines, heights, compact) in cases {
+        let rendered = fit_deck(&sessions, Some(0), 79, card_lines);
+        assert_eq!(boxed_heights(&rendered), heights, "{rendered}");
+        assert_no_scroll_marker(&rendered);
+        for (card, role) in boxed_cards(&rendered).iter().zip(REPORTED_ROLES) {
+            assert!(card[0].contains("Idle"), "{role}: status:\n{rendered}");
+            if compact {
+                assert!(
+                    card[0].contains(role) && !card[0].contains("ClaudeCode"),
+                    "{role}: number, name and status open the card:\n{rendered}"
+                );
+                assert!(
+                    card[1].contains("ClaudeCode") && card[1].contains("dot-agent-deck"),
+                    "{role}: agent type and directory come first:\n{rendered}"
+                );
+            } else {
+                assert!(
+                    card[0].contains("ClaudeCode") && !card[0].contains(role),
+                    "{role}: the badge opens the card:\n{rendered}"
+                );
+                assert!(
+                    inside(card[1]).starts_with(role) && card[2].contains("Dir:"),
+                    "{role}: name row inside:\n{rendered}"
+                );
+            }
+        }
     }
 }
 
-/// Scenario: Render the seven-role deck at the Minimal height with the second
-/// role Blocked on depleted credits and the third orphaned. Each of those two
-/// cards shows its status where `Dir:` would be, after the name, because a
-/// 3-row card has no spare row and the status matters more than the directory;
-/// the other five cards keep their `Dir:`.
+/// Scenario: Render the seven-role deck with three lines a card, the second role
+/// Blocked on depleted credits and the third orphaned. Those two cards show the
+/// warning where the directory would be; the other five keep the directory.
 #[spec("dashboard/density/007")]
 #[test]
-fn density_007_minimal_status_row_takes_the_dir_rows_place() {
+fn density_007_a_warning_takes_the_directorys_place() {
     let mut sessions = reported_role_sessions();
     sessions[1].status = SessionStatus::Blocked;
     sessions[1].blocked = Some(BlockedReason {
@@ -5989,93 +5957,76 @@ fn density_007_minimal_status_row_takes_the_dir_rows_place() {
         resets_at_ms: None,
     });
     sessions[2].orchestration_orphaned = true;
-    let cards = as_cards(&sessions);
 
-    let (buffer, _) = render_card_grid_to_buffer(&cards, Some(0), 0, render_now(), 79, 23);
-    let rendered = buffer_to_text(&buffer);
-    assert_eq!(
-        single_column_card_heights(&rendered),
-        vec![3; REPORTED_ROLES.len()],
-        "the fixture must land in the Minimal tier:\n{rendered}"
-    );
+    let rendered = fit_deck(&sessions, Some(0), 79, 22);
+    assert_eq!(boxed_heights(&rendered), vec![3; 7], "{rendered}");
+    let cards = boxed_cards(&rendered);
 
-    let blocked = card_rows(&rendered, REPORTED_ROLES[1]);
+    assert!(cards[1][0].contains("Blocked"), "{rendered}");
     assert!(
-        blocked[0].contains("Blocked"),
-        "the Blocked badge stays on the top border:\n{rendered}"
+        cards[1][1].contains('⚠') && cards[1][1].contains("Credits"),
+        "{rendered}"
     );
+    assert!(!cards[1][1].contains("dot-agent-deck"), "{rendered}");
     assert!(
-        blocked[1].contains('⚠') && blocked[1].contains("Credits"),
-        "a Minimal Blocked card shows its reason in the middle row:\n{rendered}"
+        cards[2][1].contains("Orphaned — delegation unavailable"),
+        "{rendered}"
     );
-    assert!(
-        !blocked[1].contains("Dir:"),
-        "the Blocked reason takes the Dir row's place:\n{rendered}"
-    );
-
-    let orphaned = card_rows(&rendered, REPORTED_ROLES[2]);
-    assert!(
-        orphaned[1].contains("Orphaned — delegation unavailable"),
-        "a Minimal orphaned card shows its status in the middle row:\n{rendered}"
-    );
-    assert!(
-        !orphaned[1].contains("Dir:"),
-        "the Orphaned row takes the Dir row's place:\n{rendered}"
-    );
-
-    for role in [0, 3, 4, 5, 6].map(|i| REPORTED_ROLES[i]) {
-        assert!(
-            card_rows(&rendered, role)[1].contains("Dir:"),
-            "{role}: a card with no status row keeps its Dir row:\n{rendered}"
-        );
+    assert!(!cards[2][1].contains("dot-agent-deck"), "{rendered}");
+    for card in [0, 3, 4, 5, 6] {
+        assert!(cards[card][1].contains("dot-agent-deck"), "{rendered}");
     }
 }
 
-/// Scenario: Render the seven-role deck with 14 lines for cards and the second
-/// card selected. Every card is two lines without borders: number, name and
-/// status, then an indented agent type and directory. The selected card has a
-/// thick bar at its left edge.
+/// Scenario: Render the seven-role deck with two lines a card, first with the
+/// second card selected and then the last. The selected card has `▸` before its
+/// number and the thick style on its divider, sides and the line below it; the
+/// other cards stay thin.
 #[spec("dashboard/density/008")]
 #[test]
-fn density_008_a_deck_too_large_for_borders_uses_two_line_rows() {
+fn density_008_two_line_cards_are_boxed_and_mark_the_selected_one() {
     let sessions = reported_role_sessions();
-    let rendered = fit_deck(&sessions, Some(1), 79, 14);
-    let lines: Vec<&str> = rendered.lines().collect();
-
-    assert_eq!(drawn_cards(&rendered), 0, "no borders:\n{rendered}");
-    assert_no_scroll_marker(&rendered);
-    for (i, role) in REPORTED_ROLES.iter().enumerate() {
-        let first = lines[1 + 2 * i];
-        let second = lines[2 + 2 * i];
-        let opening = first.trim_start_matches(['┃', '▸', ' ']);
-        assert!(
-            opening.starts_with(&format!("{} {role}", i + 1)),
-            "{role}: line 1 opens with number and name:\n{rendered}"
-        );
-        assert!(
-            first.trim_end().ends_with("Idle"),
-            "{role}: status at the right of line 1:\n{rendered}"
-        );
-        assert!(
-            second.starts_with([' ', '┃']) && second.contains("ClaudeCode"),
-            "{role}: line 2 is indented and names the agent:\n{rendered}"
-        );
-        assert!(
-            second.contains("dot-agent-deck"),
-            "{role}: line 2 names the directory:\n{rendered}"
-        );
-        assert_eq!(
-            first.starts_with('┃'),
-            i == 1,
-            "{role}: only the selected card has the thick bar:\n{rendered}"
-        );
+    for selected in [1, 6] {
+        let rendered = fit_deck(&sessions, Some(selected), 79, 15);
+        assert_eq!(boxed_heights(&rendered), vec![2; 7], "{rendered}");
+        assert_no_scroll_marker(&rendered);
+        let cards = boxed_cards(&rendered);
+        for (i, role) in REPORTED_ROLES.iter().enumerate() {
+            let (opening, content) = (cards[i][0], cards[i][1]);
+            assert!(
+                opening.contains(&format!("{} {role}", i + 1)) && opening.contains("Idle"),
+                "{role}: number, name and status on the divider:\n{rendered}"
+            );
+            assert!(
+                content.contains("ClaudeCode") && content.contains("dot-agent-deck"),
+                "{role}: agent type and directory inside:\n{rendered}"
+            );
+            let is_selected = i == selected;
+            assert_eq!(opening.contains('▸'), is_selected, "{role}:\n{rendered}");
+            let side = if is_selected { '┃' } else { '│' };
+            assert!(
+                content.starts_with(side) && content.trim_end().ends_with(side),
+                "{role}: sides:\n{rendered}"
+            );
+            // The line below the selected card is thick too.
+            if i != selected + 1 {
+                assert_eq!(opening.contains('━'), is_selected, "{role}:\n{rendered}");
+            }
+        }
+        // Title, then two lines a card: the line after the selected card.
+        let below = rendered
+            .lines()
+            .nth(1 + 2 * (selected + 1))
+            .expect("a line below the selected card");
+        assert!(below.contains('━'), "{rendered}");
     }
 }
 
 /// Scenario: Render one card with three prompts and three tools at every height
-/// from 3 to 14 lines. The card fills the column with a border, and its inner
-/// lines gain, in order, the directory row, the last prompt, one to three tool
-/// lines, a blank separator and the second and third prompts.
+/// from 2 to 13 lines. A 2 or 3 line card has its name on the top border and
+/// shows agent type and directory, then the last prompt. From 4 lines the name
+/// is a row inside, followed by the directory, the last prompt, one to three
+/// tool lines, a blank separator and the second and third prompts.
 #[spec("dashboard/density/010")]
 #[test]
 fn density_010_a_bordered_card_fills_the_height_it_is_given() {
@@ -6085,16 +6036,16 @@ fn density_010_a_bordered_card_fills_the_height_it_is_given() {
     const LAST: &str = "Prmt: third prompt";
     let session = filled_session();
 
-    for height in 3..=14u16 {
+    for height in 2..=13u16 {
         let expected: Vec<&str> = match height {
-            3 => vec!["fill"],
-            4 => vec!["fill", "Dir:"],
-            5 => vec!["fill", "Dir:", LAST],
-            6 => vec!["fill", "Dir:", LAST, BASH],
-            7 => vec!["fill", "Dir:", LAST, EDIT, BASH],
-            8 => vec!["fill", "Dir:", LAST, READ, EDIT, BASH],
-            9 => vec!["fill", "Dir:", LAST, "", READ, EDIT, BASH],
-            10 => vec![
+            2 => vec!["example-project"],
+            3 => vec!["example-project", "third prompt"],
+            4 => vec!["fill", "Dir:", LAST],
+            5 => vec!["fill", "Dir:", LAST, BASH],
+            6 => vec!["fill", "Dir:", LAST, EDIT, BASH],
+            7 => vec!["fill", "Dir:", LAST, READ, EDIT, BASH],
+            8 => vec!["fill", "Dir:", LAST, "", READ, EDIT, BASH],
+            9 => vec![
                 "fill",
                 "Dir:",
                 "Prmt: second prompt",
@@ -6117,19 +6068,20 @@ fn density_010_a_bordered_card_fills_the_height_it_is_given() {
             ],
         };
         let cards = [(&session, Some("fill"))];
-        let (buffer, _) = render_card_grid_to_buffer(&cards, None, 0, render_now(), 80, height + 2);
+        let (buffer, _) = render_card_grid_to_buffer(&cards, None, 0, render_now(), 80, height + 3);
         let rendered = buffer_to_text(&buffer);
         assert_eq!(
-            single_column_card_heights(&rendered),
+            boxed_heights(&rendered),
             vec![usize::from(height)],
             "the only card takes all {height} lines:\n{rendered}"
         );
-        let inner: Vec<&str> = rendered
-            .lines()
-            .skip(2)
-            .take(usize::from(height) - 2)
-            .map(|line| line.trim_end().trim_matches('│').trim_end())
-            .collect();
+        let card = &boxed_cards(&rendered)[0];
+        assert_eq!(
+            card[0].contains("fill"),
+            height < 4,
+            "where the name is written:\n{rendered}"
+        );
+        let inner: Vec<&str> = card[1..].iter().map(|line| inside(line)).collect();
         for (i, line) in inner.iter().enumerate() {
             let needle = expected.get(i).copied().unwrap_or("");
             if needle.is_empty() {
@@ -6141,8 +6093,8 @@ fn density_010_a_bordered_card_fills_the_height_it_is_given() {
                 );
             }
         }
-        if height == 3 {
-            assert!(inner[0].contains("Dir:"), "one inner line:\n{rendered}");
+        if height < 4 {
+            assert!(inner[0].contains("ClaudeCode"), "{rendered}");
         }
     }
 }
@@ -6175,61 +6127,68 @@ fn small_card_sessions() -> Vec<SessionState> {
     vec![role_session(1, "card-01"), queued, orphaned, asking]
 }
 
-/// Scenario: Render four cards with one line each, the first selected. Each
-/// line has the number, the name and the status at the right, with the inbox
-/// count beside them; a warning or a waiting question takes the status's place.
+/// Scenario: Render four cards with two lines each. The inbox line ends the
+/// content line of the card that has messages, and on the orphaned and the
+/// asking card the warning or question takes the directory's place.
 #[spec("dashboard/density/011")]
 #[test]
-fn density_011_one_line_cards() {
-    let rendered = fit_deck(&small_card_sessions(), Some(0), 80, 4);
-    let lines: Vec<&str> = rendered.lines().collect();
+fn density_011_two_line_cards_carry_inbox_and_warnings() {
+    let rendered = fit_deck(&small_card_sessions(), Some(0), 80, 9);
+    assert_eq!(boxed_heights(&rendered), vec![2; 4], "{rendered}");
+    let cards = boxed_cards(&rendered);
 
-    assert_eq!(drawn_cards(&rendered), 0, "no borders:\n{rendered}");
-    assert_no_scroll_marker(&rendered);
     for (i, name) in card_names(4).iter().enumerate() {
-        let row = lines[1 + i].trim_start_matches(['┃', '▸', ' ']);
         assert!(
-            row.starts_with(&format!("{} {name}", i + 1)),
-            "line {i}:\n{rendered}"
+            cards[i][0].contains(&format!("{} {name}", i + 1)),
+            "card {i}:\n{rendered}"
         );
-        assert_eq!(lines[1 + i].starts_with('┃'), i == 0, "{rendered}");
     }
-    assert!(lines[1].trim_end().ends_with("Idle"), "{rendered}");
-    assert!(lines[2].contains("✉2"), "inbox count:\n{rendered}");
+    assert!(cards[0][1].contains("dot-agent-deck"), "{rendered}");
     assert!(
-        lines[3].contains("Orphaned") && !lines[3].contains("Idle"),
-        "the warning takes the status's place:\n{rendered}"
+        inside(cards[1][1]).ends_with("✉2 queued") && cards[1][1].contains("api-svc"),
+        "the inbox line ends the content line:\n{rendered}"
     );
     assert!(
-        lines[4].contains("QUESTION") && !lines[4].contains("Needs Input"),
-        "the question takes the status's place:\n{rendered}"
-    );
-}
-
-/// Scenario: Render four cards with two lines each. The second line ends with
-/// the inbox line for the card that has messages, and on the orphaned and the
-/// asking card the warning or question takes the directory's place.
-#[spec("dashboard/density/012")]
-#[test]
-fn density_012_two_line_cards_carry_inbox_and_warnings() {
-    let rendered = fit_deck(&small_card_sessions(), Some(0), 80, 8);
-    let lines: Vec<&str> = rendered.lines().collect();
-
-    assert_eq!(drawn_cards(&rendered), 0, "no borders:\n{rendered}");
-    name_lines(&rendered, &card_names(4));
-    assert!(lines[2].contains("dot-agent-deck"), "{rendered}");
-    assert!(
-        lines[4].trim_end().ends_with("✉2 queued") && lines[4].contains("api-svc"),
-        "the inbox line ends line 2:\n{rendered}"
-    );
-    assert!(
-        lines[6].contains("Orphaned") && !lines[6].contains("dot-agent-deck"),
+        cards[2][1].contains("Orphaned") && !cards[2][1].contains("dot-agent-deck"),
         "the warning takes the directory's place:\n{rendered}"
     );
     assert!(
-        lines[8].contains("QUESTION") && !lines[8].contains("dot-agent-deck"),
+        cards[3][1].contains("QUESTION") && !cards[3][1].contains("dot-agent-deck"),
         "the question takes the directory's place:\n{rendered}"
     );
+}
+
+/// Scenario: Render three filled cards in 12 lines, so two are four lines and
+/// one is three. The column is compact: each card has its name on its opening
+/// line, then agent type and directory, then the last prompt, and the taller
+/// cards add a tool line.
+#[spec("dashboard/density/012")]
+#[test]
+fn density_012_a_compact_card_with_room_adds_tool_lines() {
+    let session = filled_session();
+    let cards = [
+        (&session, Some("one")),
+        (&session, Some("two")),
+        (&session, Some("three")),
+    ];
+    let (buffer, _) = render_card_grid_to_buffer(&cards, None, 0, render_now(), 80, 14);
+    let rendered = buffer_to_text(&buffer);
+    assert_eq!(boxed_heights(&rendered), vec![4, 4, 3], "{rendered}");
+
+    for (card, name) in boxed_cards(&rendered).iter().zip(["one", "two", "three"]) {
+        assert!(
+            card[0].contains(name) && card[0].contains("Working"),
+            "{name}:\n{rendered}"
+        );
+        assert!(
+            card[1].contains("ClaudeCode") && card[1].contains("example-project"),
+            "{name}:\n{rendered}"
+        );
+        assert!(card[2].contains("third prompt"), "{name}:\n{rendered}");
+        if let Some(tool) = card.get(3) {
+            assert!(tool.contains("Bash — cargo test"), "{name}:\n{rendered}");
+        }
+    }
 }
 
 /// Scenario: Feed Inbox broadcasts through the real TUI subscriber, followed by ordinary tool events as ordered ingestion barriers. The rendered card must count a queued message once, keep that count when fetched, and replace it with delivered on acknowledgement without a ListAgents refresh.

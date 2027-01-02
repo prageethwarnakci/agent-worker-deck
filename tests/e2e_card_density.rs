@@ -2,8 +2,8 @@
 
 //! L2 (real-binary PTY) coverage for the dashboard's card density ladder.
 //!
-//! Issue #1568 added a 3-row Minimal density that the deck uses only when the
-//! 6-row Compact card cannot fit every card. The L1 tests in
+//! Issue #104 sizes every card to fit one screen, boxed, with neighbouring
+//! cards sharing a divider line. The L1 tests in
 //! `tests/render_dashboard.rs` pin the layout decision through the
 //! `render_card_grid_to_buffer` seam; this file proves the running binary makes
 //! the same decision in a real terminal, with cards that arrive over the hook
@@ -15,9 +15,8 @@ dot_agent_deck_test_harness::link!();
 use common::{TuiDeck, write_hook_line};
 use spec::spec;
 
-/// Eight cards: more than a 30-row terminal holds at Compact (8 x 6 = 48 rows)
-/// and fewer than it holds at Minimal (8 x 3 = 24 rows), whatever the hints bar
-/// wraps to at this width.
+/// Eight cards: a 30-row terminal gives each three or four lines, so the column
+/// is compact whatever the hints bar wraps to at this width.
 const CARDS: usize = 8;
 const COLS: u16 = 79;
 const ROWS: u16 = 30;
@@ -37,33 +36,42 @@ fn send_session_start(deck: &TuiDeck, session_id: &str, pane_id: &str, cwd: &str
         .expect("write SessionStart hook to per-test socket");
 }
 
-/// Every card's height, top to bottom, read off the corners in column 0 —
-/// at 79 columns the deck draws one card column, so each card starts and ends
-/// at the left edge of the screen.
+/// The glyphs a card's first line can open with at the left edge: a top corner,
+/// or the join of a divider shared with the card above, thin or thick.
+const CARD_OPENERS: &str = "┌┏┍┎├┝┞┟┠┡┢┣";
+
+/// Every card's height, top to bottom, read off column 0: its opening line and
+/// content lines. The card column starts at the left edge of the screen.
 fn card_heights(grid: &str) -> Vec<usize> {
-    let mut heights = Vec::new();
-    let mut top = None;
-    for (y, line) in grid.lines().enumerate() {
+    let mut heights: Vec<usize> = Vec::new();
+    let mut open = false;
+    for line in grid.lines() {
         match line.chars().next() {
-            Some('┌' | '┏') => top = Some(y),
-            Some('└' | '┗') => {
-                if let Some(t) = top.take() {
-                    heights.push(y - t + 1);
-                }
+            Some(c) if CARD_OPENERS.contains(c) => {
+                heights.push(1);
+                open = true;
             }
-            _ => {}
+            Some('│' | '┃') if open => *heights.last_mut().expect("an open card") += 1,
+            _ => open = false,
         }
     }
     heights
 }
 
+/// The lines that close a card column.
+fn closing_lines(grid: &str) -> usize {
+    grid.lines()
+        .filter(|line| line.starts_with(['└', '┕', '┖', '┗']))
+        .count()
+}
+
 /// Scenario: Start the deck in a 79x30 terminal and send eight agents' session
-/// starts over the hook socket. Every one of the eight cards appears with a
-/// border, its name, its `Dir:` and `Last:` counter, and the deck title shows
-/// no scroll marker.
+/// starts over the hook socket. The eight cards are one boxed column with shared
+/// dividers and one closing line, each with its name on its divider and its
+/// directory inside, and the deck title shows no scroll marker.
 #[spec("dashboard/density/009")]
 #[test]
-fn density_009_real_binary_draws_every_card_at_minimal() {
+fn density_009_real_binary_draws_every_card_boxed() {
     let deck = TuiDeck::builder()
         .with_pty_size(COLS, ROWS)
         .launch_with_fixture("minimal");
@@ -76,29 +84,32 @@ fn density_009_real_binary_draws_every_card_at_minimal() {
 
     // One capture under the parser lock, so the frame the assertions below read
     // is the frame that was judged ready — a redraw cannot land in between.
-    let grid = deck.capture_screen_when("every card drawn with a border", |screen| {
+    let grid = deck.capture_screen_when("eight cards sharing dividers", |screen| {
         let grid = screen.contents();
-        let heights = card_heights(&grid);
-        (heights.len() == CARDS
-            && heights.iter().all(|height| *height >= 3)
-            && ids.iter().all(|id| grid.contains(id.as_str())))
-        .then_some(grid)
+        (card_heights(&grid).len() == CARDS && ids.iter().all(|id| grid.contains(id.as_str())))
+            .then_some(grid)
     });
+    assert_eq!(
+        closing_lines(&grid),
+        1,
+        "one line closes the column:\n{grid}"
+    );
+    assert!(
+        card_heights(&grid).iter().all(|height| *height >= 2),
+        "every card has a content line:\n{grid}"
+    );
     for id in &ids {
         assert!(
-            grid.contains(id.as_str()),
-            "card {id} must be on screen without scrolling:\n{grid}"
+            grid.lines()
+                .any(|line| line.starts_with(|c| CARD_OPENERS.contains(c))
+                    && line.contains(id.as_str())),
+            "{id}: the name is on the card's divider:\n{grid}"
         );
     }
     assert_eq!(
-        grid.matches("Dir: density-dir").count(),
+        grid.matches("density-dir").count(),
         CARDS,
-        "every card shows its `Dir:`:\n{grid}"
-    );
-    assert_eq!(
-        grid.matches("Last:").count(),
-        CARDS,
-        "every card keeps its bottom-border counters:\n{grid}"
+        "every card shows its directory:\n{grid}"
     );
     assert!(
         !grid.contains('↓') && !grid.contains('↑'),
@@ -118,10 +129,10 @@ fn open_orchestration(deck: &TuiDeck) {
 }
 
 /// Scenario: Open an orchestration of an orchestrator and fifteen `cat` workers
-/// in a 160x45 terminal. All sixteen cards are on screen with no scroll marker
-/// each worker on two or three lines and the orchestrator's bordered
-/// card about twice that; then clicking a worker in command mode puts
-/// the thick bar on its line.
+/// in a 160x45 terminal. All sixteen cards are on screen, boxed with shared
+/// dividers and no scroll marker, each worker two or three lines and the
+/// orchestrator about twice that; then clicking a worker in command mode marks
+/// its divider with `▸`.
 #[spec("dashboard/density/013")]
 #[test]
 fn density_013_real_binary_fits_fifteen_workers_on_one_screen() {
@@ -159,25 +170,25 @@ fn density_013_real_binary_fits_fifteen_workers_on_one_screen() {
     );
     // About 40 lines: the orchestrator takes about two shares of them, and the
     // workers two each, the earlier ones a third from the lines left over.
-    let spans: Vec<usize> = rows.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let heights = card_heights(&column_text);
+    assert_eq!(heights.len(), WORKERS + 1, "every card is boxed:\n{grid}");
+    assert_eq!(closing_lines(&column_text), 1, "{grid}");
     assert!(
-        spans.iter().all(|span| (2..=3).contains(span))
-            && spans.windows(2).all(|pair| pair[0] >= pair[1]),
-        "each worker takes two or three lines, names on {rows:?}:\n{grid}"
+        heights[1..].iter().all(|height| (2..=3).contains(height))
+            && heights[1..].windows(2).all(|pair| pair[0] >= pair[1]),
+        "each worker takes two or three lines, got {heights:?}:\n{grid}"
     );
     assert!(
-        card_heights(&column_text)
-            .first()
-            .is_some_and(|lead| (4..=6).contains(lead)),
+        (4..=6).contains(&heights[0]),
         "the orchestrator's card takes about two shares:\n{grid}"
     );
 
     deck.send_bytes(b"\x04");
     let clicked = rows[11];
     deck.click(6, clicked as u16);
-    deck.wait_until_grid("the thick bar on the clicked worker", |grid| {
+    deck.wait_until_grid("the clicked worker marked on its divider", |grid| {
         grid.lines()
             .nth(clicked)
-            .is_some_and(|line| line.starts_with('┃') && line.contains("worker-12"))
+            .is_some_and(|line| line.contains('▸') && line.contains("worker-12"))
     });
 }

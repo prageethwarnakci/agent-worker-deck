@@ -53238,8 +53238,22 @@ mod tests {
         (terminal.backend().buffer().clone(), ui.card_rects)
     }
 
-    fn fit_heights(rects: &[(usize, Rect)]) -> Vec<u16> {
-        rects.iter().map(|(_, rect)| rect.height).collect()
+    /// The heights of the cards in a single-column grid: each runs from its top
+    /// border or shared divider to the next one or to the column's closing line.
+    fn fit_boxes(drawn: &str) -> Vec<u16> {
+        let mut heights: Vec<u16> = Vec::new();
+        let mut open = false;
+        for line in drawn.lines().skip(1) {
+            match line.chars().next() {
+                Some(c) if "┌┏┍┎├┝┞┟┠┡┢┣".contains(c) => {
+                    heights.push(1);
+                    open = true;
+                }
+                Some('│' | '┃') if open => *heights.last_mut().unwrap() += 1,
+                _ => open = false,
+            }
+        }
+        heights
     }
 
     /// The `workers`' heights in column order with a lead card of height `lead`
@@ -53250,22 +53264,22 @@ mod tests {
         heights
     }
 
-    /// Scenario: Draw a card column 40 lines high for an orchestrator or a
-    /// dispatcher with 4, 6, 9 and 15 workers. The lead gets about twice a
-    /// worker's share wherever it stands, and the workers split the rest, the
-    /// earlier ones taking the odd lines. Then check two dispatchers, a short
-    /// column where the lead is capped, a column of leads only, one with no
-    /// lead and one three columns wide.
+    /// Scenario: Draw a column of 40 lines plus the closing line for an
+    /// orchestrator or a dispatcher with 4, 6, 9 and 15 workers. The lead gets
+    /// about twice a worker's share wherever it stands, and the workers split
+    /// the rest, the earlier ones taking the odd lines. Then check two
+    /// dispatchers, rounding half up, short columns where the lead is capped, a
+    /// column of leads only, one with no lead and one three columns wide.
     #[spec("dashboard/lead-card/003")]
     #[test]
     fn lead_card_003_the_lead_takes_two_shares_of_the_column() {
         let check = |count: usize, leads: &[(usize, Lead)], lines: u16, want: &[u16]| {
-            let (buffer, rects) = fit_grid(count, leads, Some(0), 80, lines);
+            let (buffer, _) = fit_grid(count, leads, Some(0), 80, lines);
+            let drawn = buffer_to_string(&buffer);
             assert_eq!(
-                fit_heights(&rects),
+                fit_boxes(&drawn),
                 want,
-                "{count} cards in {lines} lines:\n{}",
-                buffer_to_string(&buffer)
+                "{count} cards in {lines} lines:\n{drawn}"
             );
         };
 
@@ -53280,20 +53294,22 @@ mod tests {
             for (height, workers) in &table {
                 for at in [0, 2] {
                     let want = with_lead(at, *height, workers);
-                    check(want.len(), &[(at, lead)], 40, &want);
+                    check(want.len(), &[(at, lead)], 41, &want);
                 }
             }
         }
 
         // Two dispatchers and five workers: 40 * 2 / 9 rounds to 9 each.
         let both = [(1, Lead::Dispatcher), (3, Lead::Dispatcher)];
-        check(7, &both, 40, &[5, 9, 5, 9, 4, 4, 4]);
+        check(7, &both, 41, &[5, 9, 5, 9, 4, 4, 4]);
 
-        // 10 lines, 7 workers: two shares would be 2, which leaves the workers
-        // 8, so the lead keeps 2; with 8 lines it is capped at 1.
         let one = [(0, Lead::Orchestrator)];
-        check(8, &one, 10, &with_lead(0, 2, &[2, 1, 1, 1, 1, 1, 1]));
-        check(8, &one, 8, &[1; 8]);
+        // 11 * 2 / 4 is 5.5, which rounds up.
+        check(3, &one, 12, &[6, 3, 2]);
+        // Seven workers keep 2 lines each: the lead is capped at what is left.
+        check(8, &one, 19, &with_lead(0, 4, &[2; 7]));
+        check(8, &one, 18, &with_lead(0, 3, &[2; 7]));
+        check(8, &one, 17, &[2; 8]);
 
         // Leads only, and no lead: an even split, the odd lines to the earlier.
         let all = [
@@ -53301,47 +53317,50 @@ mod tests {
             (1, Lead::Dispatcher),
             (2, Lead::Dispatcher),
         ];
-        check(3, &all, 10, &[4, 3, 3]);
-        check(7, &[], 40, &[6, 6, 6, 6, 6, 5, 5]);
+        check(3, &all, 11, &[4, 3, 3]);
+        check(7, &[], 41, &[6, 6, 6, 6, 6, 5, 5]);
 
         // Three columns: 7 cards are a lead row and two worker rows.
-        let (buffer, rects) = fit_grid(7, &one, Some(0), 200, 40);
+        let (buffer, rects) = fit_grid(7, &one, Some(0), 200, 41);
         let drawn = buffer_to_string(&buffer);
         assert_eq!(rects.len(), 7, "{drawn}");
         assert_eq!(rects[0].1.height, 20, "the lead's row:\n{drawn}");
-        // The height of the cards beside the lead is left open.
-        for (index, rect) in &rects[3..] {
-            assert_eq!(rect.height, 10, "card {index}:\n{drawn}");
+        assert_eq!(rects[3].1.height, 10, "{drawn}");
+        // The last card of a column may take the closing line's click too.
+        for (index, rect) in &rects[4..] {
+            assert!((10..=11).contains(&rect.height), "card {index}:\n{drawn}");
         }
     }
 
-    /// Scenario: Draw 16 cards in 40 lines, so most workers are two borderless
-    /// lines, and then 16 in 16 lines, so each is one. Every card has a click
-    /// target on its own lines that the mouse hit-test maps back to it, and no
-    /// two overlap. With 5 lines only the visible cards have targets, the
-    /// selected one among them, and the `+12 more` line is no target.
+    /// Scenario: Draw 16 cards with most workers two lines tall, then all of
+    /// them. Every card has a click target starting at its divider line that the
+    /// mouse hit-test maps back to it, and no two overlap. With 10 lines only
+    /// the visible cards have targets, the selected one among them, and the
+    /// `+12 more` line is no target.
     #[spec("dashboard/lead-card/004")]
     #[test]
     fn lead_card_004_small_cards_are_clickable_where_they_are_drawn() {
         let table: [(u16, Vec<u16>); 2] = [
-            (40, with_lead(0, 5, &[[3; 5].as_slice(), &[2; 10]].concat())),
-            (16, vec![1; 16]),
+            (41, with_lead(0, 5, &[[3; 5].as_slice(), &[2; 10]].concat())),
+            (33, vec![2; 16]),
         ];
         for (card_lines, want) in table {
             let (buffer, rects) = fit_grid(16, &[(0, Lead::Orchestrator)], Some(0), 80, card_lines);
             let drawn = buffer_to_string(&buffer);
             let lines: Vec<&str> = drawn.lines().collect();
             assert_eq!(rects.len(), 16, "every card has a target:\n{drawn}");
-            assert_eq!(fit_heights(&rects), want, "{drawn}");
             let mut next = 1;
             for (index, (card, rect)) in rects.iter().enumerate() {
                 assert_eq!(*card, index, "{drawn}");
                 assert_eq!(rect.y, next, "targets are contiguous:\n{drawn}");
+                // The last one may take the closing line's click too.
+                let closing = u16::from(index == 15 && rect.height == want[index] + 1);
+                assert_eq!(rect.height, want[index] + closing, "{drawn}");
                 next += rect.height;
                 let name = format!("card-{:02}", index + 1);
                 assert!(
-                    (rect.y..rect.bottom()).any(|y| lines[usize::from(y)].contains(&name)),
-                    "{name} is drawn inside its target:\n{drawn}"
+                    lines[usize::from(rect.y)].contains(&name),
+                    "{name}'s target starts at its divider:\n{drawn}"
                 );
                 for y in rect.y..rect.bottom() {
                     assert_eq!(hit_test_card(&rects, rect.x + 4, y), Some(index), "{drawn}");
@@ -53349,7 +53368,7 @@ mod tests {
             }
         }
 
-        let (buffer, rects) = fit_grid(16, &[(0, Lead::Orchestrator)], Some(15), 80, 5);
+        let (buffer, rects) = fit_grid(16, &[(0, Lead::Orchestrator)], Some(15), 80, 10);
         let drawn = buffer_to_string(&buffer);
         assert!(drawn.contains("+12 more"), "{drawn}");
         assert_eq!(rects.len(), 4, "{drawn}");
@@ -53362,17 +53381,17 @@ mod tests {
         );
     }
 
-    /// Scenario: Draw an orchestrator, a dispatcher and five workers in 7 and
-    /// in 11 lines, so every card is one or two lines. The orchestrator's and
-    /// dispatcher's names stay bold light cyan and the workers' stay light red.
+    /// Scenario: Draw an orchestrator, a dispatcher and five workers in 15 and
+    /// in 22 lines, so the column is compact. Each name is on its card's divider
+    /// line, the orchestrator's and dispatcher's bold light cyan and the
+    /// workers' light red.
     #[spec("dashboard/lead-card/005")]
     #[test]
     fn lead_card_005_small_lead_cards_keep_their_name_style() {
         let leads = [(0, Lead::Orchestrator), (1, Lead::Dispatcher)];
-        for card_lines in [7u16, 11] {
+        for card_lines in [15u16, 22] {
             let (buffer, _) = fit_grid(7, &leads, None, 80, card_lines);
             let drawn = buffer_to_string(&buffer);
-            assert!(!drawn.contains('┌'), "no borders:\n{drawn}");
             for (n, colour, bold) in [
                 (1, palette::LEAD_NAME, true),
                 (2, palette::LEAD_NAME, true),
@@ -53384,6 +53403,10 @@ mod tests {
                     .enumerate()
                     .find(|(_, line)| line.contains(&name))
                     .unwrap_or_else(|| panic!("{name} is hidden:\n{drawn}"));
+                assert!(
+                    line.starts_with(['┌', '├']),
+                    "{name} is on its divider:\n{drawn}"
+                );
                 let x = drawn_width(&line[..line.find(&name).unwrap()]) as u16;
                 let cell = &buffer[(x, y as u16)];
                 assert_eq!(
@@ -53395,8 +53418,8 @@ mod tests {
         }
     }
 
-    /// The deck heights at which three cards are drawn 3 rows tall, and at
-    /// [`CardDensity::Normal`]'s 9.
+    /// The deck heights at which three cards are drawn 2 lines tall, and tall
+    /// enough for the name to have a row of its own.
     const LEAD_DECK_HEIGHTS: [u16; 2] = [9, 29];
 
     /// Draw, through the card grid, an orchestrator's card (its pane holds a
@@ -53482,8 +53505,8 @@ mod tests {
     }
 
     /// Scenario: draw an orchestrator's card, titled by its seat and then by a
-    /// name the user typed, a dispatcher's card and a worker's card, the lead
-    /// cards 3 rows tall and taller. The orchestrator's and dispatcher's names are bold
+    /// name the user typed, a dispatcher's card and a worker's card, 2 lines
+    /// tall and taller. The orchestrator's and dispatcher's names are bold
     /// light cyan, and so is ` · Dispatcher` after the dispatcher's, while the
     /// worker's name stays light red and not bold.
     #[spec("dashboard/lead-card/001")]
@@ -53494,57 +53517,39 @@ mod tests {
             for typed in [None, Some("my-captain")] {
                 let buffer = lead_card_grid(&idle, typed, "api-svc", height);
                 let drawn = buffer_to_string(&buffer);
-                let style = |x: u16, y: u16| {
-                    let cell = &buffer[(x, y)];
-                    (cell.fg, cell.modifier.contains(Modifier::BOLD))
-                };
-                // `x` runs from 1, the first column inside the left border.
-                let columns = |name: &str| 1..=drawn_width(name) as u16;
-
-                // The worker's card has one line on the short deck, no border.
-                let (y, line) = drawn
-                    .lines()
-                    .enumerate()
-                    .find(|(_, line)| line.contains("coder"))
-                    .unwrap_or_else(|| panic!("no worker card:\n{drawn}"));
-                let y = y as u16;
-                let start = drawn_width(&line[..line.find("coder").unwrap()]) as u16;
-                for x in start..start + drawn_width("coder") as u16 {
-                    assert_eq!(
-                        style(x, y),
-                        (palette::ROLE_NAME, false),
-                        "worker column {x}, height {height}:\n{drawn}"
-                    );
-                }
-                for name in [typed.unwrap_or("Orchestrator"), "my-project"] {
-                    let (y, _) = lead_name_row(&buffer, name);
-                    for x in columns(name) {
+                let check = |before: &str, text: &str, want: (Color, bool)| {
+                    let (y, line) = drawn
+                        .lines()
+                        .enumerate()
+                        .find(|(_, line)| line.contains(&format!("{before}{text}")))
+                        .unwrap_or_else(|| panic!("no {text:?}:\n{drawn}"));
+                    let at = line.find(&format!("{before}{text}")).unwrap() + before.len();
+                    let start = drawn_width(&line[..at]) as u16;
+                    for x in start..start + drawn_width(text) as u16 {
+                        let cell = &buffer[(x, y as u16)];
                         assert_eq!(
-                            style(x, y),
-                            (Color::LightCyan, true),
-                            "{name} column {x}, height {height}:\n{drawn}"
+                            (cell.fg, cell.modifier.contains(Modifier::BOLD)),
+                            want,
+                            "{text} column {x}, height {height}:\n{drawn}"
                         );
                     }
-                }
-                let (y, _) = lead_name_row(&buffer, "my-project");
-                let start = 1 + drawn_width("my-project") as u16;
-                for x in start..start + drawn_width(" · Dispatcher") as u16 {
-                    assert_eq!(
-                        style(x, y),
-                        (Color::LightCyan, true),
-                        "label column {x}, height {height}:\n{drawn}"
-                    );
-                }
+                };
+
+                check("", "coder", (palette::ROLE_NAME, false));
+                let lead = (Color::LightCyan, true);
+                check("", typed.unwrap_or("Orchestrator"), lead);
+                check("", "my-project", lead);
+                check("my-project", " · Dispatcher", lead);
             }
         }
     }
 
     /// Scenario: draw an orchestrator's, a dispatcher's and a worker's card
-    /// with two messages queued, the lead cards 3 rows tall and taller. On the orchestrator's
-    /// and dispatcher's cards the inbox line ends at the last inner column of
-    /// the name row, after `Dir:` or a warning where the card is 3 rows tall,
-    /// and a long directory is cut two spaces short of it; on the worker's it
-    /// stays two spaces after the name.
+    /// with two messages queued, taller and then 2 lines tall. On the taller
+    /// deck the inbox line ends the orchestrator's and dispatcher's name rows
+    /// and follows the worker's name; on the short one it ends every card's
+    /// content line, after the directory or a warning, and a long directory is
+    /// cut to leave it its room.
     #[spec("dashboard/lead-card/002")]
     #[test]
     fn lead_card_002_the_inbox_line_ends_an_orchestrator_or_dispatcher_name_row() {
@@ -53566,22 +53571,33 @@ mod tests {
             );
         }
 
+        // The content line under the divider that carries `name`.
+        let content = |buffer: &ratatui::buffer::Buffer, name: &str| {
+            let drawn = buffer_to_string(buffer);
+            let at = drawn
+                .lines()
+                .position(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("no card {name:?}:\n{drawn}"));
+            let line = drawn.lines().nth(at + 1).expect("a content line");
+            line.trim_end().trim_matches('│').trim().to_string()
+        };
+        let names = ["Orchestrator", "my-project", "coder"];
+
         let buffer = lead_card_grid(&queued, None, "api-svc", short_card);
-        for left in leads {
-            assert_eq!(
-                lead_name_row(&buffer, left).1,
-                spread_row(&format!("{left}  Dir: api-svc"), LINE),
-                "a 3-row card"
+        for name in names {
+            let row = content(&buffer, name);
+            assert!(
+                row.contains("api-svc") && row.ends_with(LINE),
+                "{name}: {row:?}"
             );
         }
 
         let long = "a-very-long-working-directory-name-that-the-row-cannot-hold-whole";
         let buffer = lead_card_grid(&queued, None, long, short_card);
-        for left in leads {
-            let row = lead_name_row(&buffer, left).1;
+        for name in names {
+            let row = content(&buffer, name);
             assert!(
-                row.starts_with(&format!("{left}  Dir: a-very-long"))
-                    && row.ends_with(&format!("…  {LINE}")),
+                row.contains("a-very-long") && row.contains('…') && row.ends_with(LINE),
                 "the directory is cut to leave the line its room: {row:?}"
             );
         }
@@ -53589,10 +53605,12 @@ mod tests {
         let mut orphaned = queued.clone();
         orphaned.orchestration_orphaned = true;
         let buffer = lead_card_grid(&orphaned, None, "api-svc", short_card);
-        assert_eq!(
-            lead_name_row(&buffer, "Orchestrator").1,
-            spread_row("Orchestrator  Orphaned — delegation unavailable", LINE),
-            "a 3-row card with a warning"
+        let row = content(&buffer, "Orchestrator");
+        assert!(
+            row.contains("Orphaned — delegation unavailable")
+                && !row.contains("api-svc")
+                && row.ends_with(LINE),
+            "a card with a warning: {row:?}"
         );
     }
 
