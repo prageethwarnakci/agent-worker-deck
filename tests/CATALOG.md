@@ -3814,10 +3814,10 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 #### dashboard/lead-card
 
-##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names are bold light cyan, and a worker's is not.
+##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names, and the ` · Dispatcher` label, are bold light cyan, and a worker's name is not.
 - **Layer:** Fast (`src/ui.rs`, `render_card_grid` into a ratatui `TestBackend`).
 - **Agent:** none.
-- **Asserts:** 3 rows tall and taller, an orchestrator's name (its seat's, or one the user typed) and a dispatcher's are drawn bold in light cyan; the ` · Dispatcher` label is not bold and keeps the text colour; a worker's name stays `palette::ROLE_NAME`, not bold.
+- **Asserts:** 3 rows tall and taller, an orchestrator's name (its seat's, or one the user typed) and a dispatcher's are drawn bold in light cyan; the ` · Dispatcher` label after a dispatcher's name is bold light cyan too; a worker's name stays `palette::ROLE_NAME`, not bold.
 - **Does not assert:** a selected card, or which panes hold a seat or are dispatchers (`orchestration/card-names/*`, `dispatch/card-label/*`).
 - **Platform coverage:** all.
 
