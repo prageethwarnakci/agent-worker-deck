@@ -97,6 +97,7 @@ Warnings:
 - `worker role '…' has no description — orchestrator won't know its capabilities`
 - `role '…': unknown agent '…' …` (an `agent` value the deck does not know)
 - `role '…': the deck cannot tell which agent … launches and the role declares no agent …`
+- `role '…': … spells out a work-done command with no --task-id …`: the role's `prompt_template` or `description` names a report command of its own. Remove it, so the role runs the command in its task's **When done** section.
 - `workspace modes were removed …`: the file has a `[[modes]]` block, which the deck ignores. Delete the block.
 
 An `extends` that names a missing or duplicated orchestration, is empty or forms a cycle, and a new role with no `command`, are parse errors that stop the whole file from loading.

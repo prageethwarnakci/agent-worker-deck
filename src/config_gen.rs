@@ -884,6 +884,31 @@ mod tests {
         assert!(request.contains("`/tmp/{roles}`"));
     }
 
+    /// Neither the request's worked example nor a Role Library starter may
+    /// lead to a config `validate` warns about for a hand-written report
+    /// command.
+    #[test]
+    fn the_example_and_role_library_spell_out_no_report_command() {
+        let (_, example) = CONFIG_GEN_PROMPT_TEMPLATE
+            .split_once("### Worked Example")
+            .expect("the request has a worked example");
+        let (_, example) = example.split_once("```toml\n").expect("a toml block");
+        let (example, _) = example.split_once("\n```").expect("a closed block");
+        let mut config: crate::project_config::ProjectConfig =
+            toml::from_str(example).expect("the worked example parses");
+        let roles = &mut config.orchestrations[0].roles;
+        for library in &role_library().role {
+            let mut role = roles[1].clone();
+            role.name = format!("library-{}", library.name);
+            role.description = Some(library.description.clone());
+            role.prompt_template = Some(library.prompt_template.clone());
+            roles.push(role);
+        }
+
+        let issues = crate::config_validation::validate_config(&config);
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
     #[test]
     fn prompt_interpolates_directory() {
         let prompt = config_gen_prompt("/home/user/my-project");

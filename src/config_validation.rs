@@ -474,9 +474,17 @@ pub fn validate_config(config: &ProjectConfig) -> Vec<ValidationIssue> {
             }
         }
 
-        // Warn about worker roles without descriptions (helps orchestrator know capabilities).
         // Issue #523: one seat, whichever path opens the tab.
         let orch_idx = orch.orchestrator_role_index();
+
+        // A report command written into a role's text has no task id.
+        for (idx, role) in orch.roles.iter().enumerate() {
+            if let Some(issue) = handwritten_report_issue(&orch.name, role, idx == orch_idx) {
+                issues.push(issue);
+            }
+        }
+
+        // Warn about worker roles without descriptions (helps orchestrator know capabilities).
         for (idx, role) in orch.roles.iter().enumerate() {
             if idx != orch_idx && role.description.is_none() {
                 issues.push(ValidationIssue {
@@ -565,6 +573,143 @@ fn unidentified_role_agent_issue(
             crate::agent_registry::declarable_agent_names().join(", ")
         ),
     })
+}
+
+/// The program names a role's text may run the deck by, bare or at the end of
+/// a path.
+const DECK_PROGRAM_NAMES: [&str; 3] = ["agent-worker-deck", "dot-agent-deck", "worker-agent-deck"];
+
+/// The warning for a role whose text spells out a `work-done` command carrying
+/// neither `--task-id` nor `--done`, or `None`. A report sent that way is a note
+/// that completes no task; the command in the task's "When done" section names
+/// the task, and a hand-written one cannot, since the id differs per task.
+///
+/// `description` is read for workers only: the orchestrator is shown theirs,
+/// and no agent is shown its own. One warning per role, naming the first field
+/// that has the command.
+fn handwritten_report_issue(
+    scope: &str,
+    role: &crate::project_config::OrchestrationRoleConfig,
+    is_orchestrator: bool,
+) -> Option<ValidationIssue> {
+    let description = role.description.as_deref().filter(|_| !is_orchestrator);
+    let field = [
+        ("prompt_template", role.prompt_template.as_deref()),
+        ("description", description),
+    ]
+    .into_iter()
+    .find(|(_, text)| text.is_some_and(spells_out_report_without_task_id))?
+    .0;
+    Some(ValidationIssue {
+        severity: Severity::Warning,
+        scope: scope.to_string(),
+        message: format!(
+            "role '{}': `{field}` spells out a `work-done` command with no `--task-id`, so a \
+             report sent that way completes no task — remove the command and point the role at \
+             the one in its task's \"When done\" section, including its --task-id",
+            bound_chars(&role.name, MAX_QUOTED_VALUE_CHARS),
+        ),
+    })
+}
+
+/// Whether `text` runs `work-done` through a deck program name somewhere without
+/// `--task-id` or `--done`. A `work-done` with no program name in front of it is
+/// a mention, not a command.
+fn spells_out_report_without_task_id(text: &str) -> bool {
+    text.match_indices("work-done").any(|(at, word)| {
+        let after = &text[at + word.len()..];
+        // `work-done-coder.md` and the like are file names.
+        if after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return false;
+        }
+        let Some(program_at) = deck_program_before(&text[..at]) else {
+            return false;
+        };
+        let line_head = text[..program_at].rsplit('\n').next().unwrap_or_default();
+        let in_code_span = line_head.matches('`').count() % 2 == 1;
+        let arguments = report_arguments(after, in_code_span);
+        !arguments
+            .split(|c: char| c.is_whitespace() || "=,:()[]".contains(c))
+            .any(|word| word == "--task-id" || word == "--done")
+    })
+}
+
+/// Where the deck program name starts, when `before` ends with one followed by
+/// the whitespace that separates a program from its subcommand. That whitespace
+/// may wrap one line, with or without a `\`, but not cross a blank one.
+fn deck_program_before(before: &str) -> Option<usize> {
+    let head = before.trim_end();
+    let gap = &before[head.len()..];
+    if gap.is_empty() || gap.matches('\n').count() > 1 {
+        return None;
+    }
+    let head = head.strip_suffix('\\').map_or(head, str::trim_end);
+    // A quoted program path: `"/opt/bin/agent-worker-deck" work-done`.
+    let head = head.trim_end_matches(['"', '\'']);
+    DECK_PROGRAM_NAMES.iter().find_map(|name| {
+        let rest = head.strip_suffix(name)?;
+        let longer_name = rest.ends_with(|c: char| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        (!longer_name).then_some(rest.len())
+    })
+}
+
+/// The unquoted arguments of the command whose `work-done` is followed by
+/// `rest`. Quoted text is left out, so a summary that mentions a flag does not
+/// count as passing it.
+///
+/// The command ends at a backtick, at the end of its line (a trailing `\`
+/// continues it), at `;`, `|` or `&&`, and where the next deck `work-done`
+/// starts. Outside an inline code span it also ends with its sentence.
+fn report_arguments(rest: &str, in_code_span: bool) -> String {
+    let mut arguments = String::new();
+    let mut quote = None;
+    let mut previous = 'e';
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('\n') => {
+                    arguments.push(' ');
+                    previous = ' ';
+                }
+                Some(escaped) => previous = escaped,
+                None => break,
+            },
+            '\n' => break,
+            _ if quote.is_some() => {
+                if quote == Some(c) {
+                    quote = None;
+                }
+                previous = c;
+            }
+            // Only at the start of a word, so an apostrophe opens nothing.
+            '"' | '\'' if previous.is_whitespace() || previous == '=' => {
+                quote = Some(c);
+                previous = c;
+            }
+            '`' | ';' | '|' => break,
+            '&' if chars.peek() == Some(&'&') => break,
+            '.' | '!' | '?'
+                if !in_code_span
+                    && previous != '.'
+                    && !previous.is_whitespace()
+                    && chars.peek().is_none_or(|next| next.is_whitespace()) =>
+            {
+                break;
+            }
+            _ => {
+                arguments.push(c);
+                previous = c;
+            }
+        }
+    }
+    let next_command = arguments
+        .match_indices("work-done")
+        .find_map(|(at, _)| deck_program_before(&arguments[..at]));
+    if let Some(end) = next_command {
+        arguments.truncate(end);
+    }
+    arguments
 }
 
 /// Returns true if any issue is an error.
@@ -1470,5 +1615,187 @@ description = "Does worker tasks"
                 && i.message.contains("defines no roles")),
             "{issues:?}"
         );
+    }
+
+    // --- Hand-written report commands ---
+
+    fn report_warnings(config: &ProjectConfig) -> Vec<String> {
+        validate_config(config)
+            .iter()
+            .filter(|i| i.message.contains("spells out a `work-done` command"))
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn with_prompt(name: &str, start: bool, prompt: &str) -> OrchestrationRoleConfig {
+        let mut role = make_role(name, start);
+        role.prompt_template = Some(prompt.to_string());
+        role
+    }
+
+    #[test]
+    fn a_handwritten_report_command_warns_and_is_not_an_error() {
+        let config = make_orch_config(vec![make_orchestration(
+            "orch",
+            vec![
+                make_role("orchestrator", true),
+                with_prompt(
+                    "coder",
+                    false,
+                    "Report with `agent-worker-deck work-done --task-file r.md`.",
+                ),
+            ],
+        )]);
+
+        assert_eq!(
+            report_warnings(&config),
+            vec![
+                "[warning] 'orch': role 'coder': `prompt_template` spells out a `work-done` \
+                 command with no `--task-id`, so a report sent that way completes no task — \
+                 remove the command and point the role at the one in its task's \"When done\" \
+                 section, including its --task-id"
+            ]
+        );
+        assert!(!has_errors(&validate_config(&config)));
+    }
+
+    #[test]
+    fn report_commands_without_a_task_id_are_found() {
+        for text in [
+            "agent-worker-deck work-done",
+            "dot-agent-deck work-done --task done",
+            "worker-agent-deck work-done --task-file r.md",
+            "Run /usr/local/bin/agent-worker-deck work-done.",
+            "Run ./target/debug/dot-agent-deck work-done now",
+            "\"/opt/my deck/agent-worker-deck\" work-done --task x",
+            "`agent-worker-deck work-done` then add --task-id yourself",
+            "Run agent-worker-deck work-done. Never pass --done here.",
+            "Run agent-worker-deck work-done\nand the orchestrator adds --task-id",
+            "```bash\nagent-worker-deck work-done --task x\n```\n--done is not for you",
+            "agent-worker-deck work-done --task \"pass --task-id or --done\"",
+            "agent-worker-deck work-done --task 'Done. --done'",
+            "agent-worker-deck work-done; echo --done",
+            "agent-worker-deck work-done && echo --task-id",
+            "Report with agent-worker-deck\nwork-done --task x",
+            "agent-worker-deck work-done --task-identifier 7",
+            "agent-worker-deck work-done --done-marker",
+            // Several commands: one bad one is enough.
+            "`agent-worker-deck work-done --done` or `agent-worker-deck work-done`",
+            "agent-worker-deck work-done then agent-worker-deck work-done --done",
+            // Multi-byte text around the command.
+            "报告：`agent-worker-deck work-done --task 完成`。然后 --task-id",
+            "✅→agent-worker-deck work-done ✅",
+            "运行agent-worker-deck work-done完成",
+        ] {
+            assert!(spells_out_report_without_task_id(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn mentions_and_complete_report_commands_are_not_found() {
+        for text in [
+            "",
+            "work-done",
+            "Report through `work-done` and stop.",
+            "Report it back through work-done.",
+            "Use agent-worker-deck `work-done` as your task says.",
+            "agent-worker-deck delegate, then wait for work-done",
+            "agent-worker-deck\n\nwork-done reports arrive later",
+            "my-agent-worker-deck work-done",
+            "Read .dot-agent-deck/work-done-coder.md",
+            "agent-worker-deck work-done-notes",
+            "agent-worker-deck work-done --done",
+            "`agent-worker-deck work-done --done --task-file r.md`",
+            "agent-worker-deck work-done --task-id 7 --task-file r.md",
+            "agent-worker-deck work-done --task-id=7",
+            "agent-worker-deck work-done [--task-id <id>]",
+            "Finish with agent-worker-deck work-done --done.",
+            "agent-worker-deck work-done --task-file .dot-agent-deck/r.md --task-id 7",
+            "agent-worker-deck work-done --task \"All green. Shipped.\" --task-id 7",
+            "agent-worker-deck work-done --task ... --task-id 7",
+            "`agent-worker-deck work-done --task <what you did. briefly> --task-id 7`",
+            "agent-worker-deck work-done \\\n  --task-id 7",
+            "agent-worker-deck work-done --task x --task-id 7, as the task shows",
+            "完成后运行 `agent-worker-deck work-done --task 完成 --task-id 7`。",
+            "Don't guess: agent-worker-deck work-done --task-id 7",
+        ] {
+            assert!(!spells_out_report_without_task_id(text), "{text:?}");
+        }
+    }
+
+    /// A worker's `description` is shown to the orchestrator; the
+    /// orchestrator's own is shown to no agent.
+    #[test]
+    fn a_handwritten_report_command_is_read_from_a_workers_description_only() {
+        let text = "Reports with `agent-worker-deck work-done`";
+        let mut start = make_role("orchestrator", true);
+        start.description = Some(text.to_string());
+        let mut worker = make_role("coder", false);
+        worker.description = Some(text.to_string());
+        let config = make_orch_config(vec![make_orchestration("orch", vec![start, worker])]);
+
+        let warned = report_warnings(&config);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].contains("role 'coder': `description`"),
+            "{warned:?}"
+        );
+    }
+
+    #[test]
+    fn a_handwritten_report_command_warns_once_per_role() {
+        let text = "agent-worker-deck work-done\ndot-agent-deck work-done";
+        let mut worker = with_prompt("coder", false, text);
+        worker.description = Some(text.to_string());
+        let config = make_orch_config(vec![make_orchestration(
+            "orch",
+            vec![with_prompt("orchestrator", true, text), worker],
+        )]);
+
+        let warned = report_warnings(&config);
+        assert_eq!(warned.len(), 2, "one for each role: {warned:?}");
+        assert!(warned[0].contains("role 'orchestrator': `prompt_template`"));
+        assert!(warned[1].contains("role 'coder': `prompt_template`"));
+    }
+
+    /// A variant that inherits a role through `extends` is warned about under
+    /// its own name, once, as other role warnings are.
+    #[test]
+    fn an_inherited_handwritten_report_command_warns_once_per_orchestration() {
+        let config: ProjectConfig = toml::from_str(
+            r#"
+[[orchestrations]]
+name = "base"
+default = true
+
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "claude"
+start = true
+
+[[orchestrations.roles]]
+name = "coder"
+command = "claude"
+description = "Writes code"
+prompt_template = "Run agent-worker-deck work-done when you finish."
+
+[[orchestrations]]
+name = "variant"
+extends = "base"
+"#,
+        )
+        .expect("the config parses");
+
+        let warned = report_warnings(&config);
+        assert_eq!(warned.len(), 2, "{warned:?}");
+        assert!(warned[0].starts_with("[warning] 'base': role 'coder'"));
+        assert!(warned[1].starts_with("[warning] 'variant': role 'coder'"));
+    }
+
+    #[test]
+    fn this_repositorys_config_spells_out_no_report_command() {
+        let config: ProjectConfig = toml::from_str(include_str!("../.dot-agent-deck.toml"))
+            .expect("the repository's config parses");
+        assert_eq!(report_warnings(&config), Vec::<String>::new());
     }
 }
