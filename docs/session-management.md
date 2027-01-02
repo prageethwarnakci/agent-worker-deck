@@ -143,19 +143,20 @@ The model appears once the agent has reported one. Claude Code reports it when a
 
 ### Card sizes
 
-Every card is on screen at once, and the card column does not scroll. Cards share the height of the column: an orchestrator's or a dispatcher's card gets about twice a worker's, and workers differ by at most one line. A wide deck lays cards out in two or three columns, and a narrower one takes a second column where that keeps the borders.
+Every card is on screen at once, and the card column does not scroll. Every card has a border, and cards one above another share a divider line. Cards share the height of the column: an orchestrator's or a dispatcher's card gets about twice a worker's, and workers differ by at most one line. A wide deck lays cards out in two or three columns, and a narrower one takes a second column where one cannot hold every card.
 
-| Card height | What it shows |
+A card is at least two lines: its divider and one line inside. How the whole column is drawn depends on its shortest card.
+
+| Shortest card in the column | What each card shows |
 |---|---|
-| 3 lines or more | A bordered card. As it grows it adds `Dir:`, the latest prompt, up to 3 tool calls, then up to 2 earlier prompts. At 3 lines the name, inbox line and `Dir:` share one row, and a warning takes the place of `Dir:`. |
-| 2 lines | No border: the number, name and status, then the agent and directory with the inbox line at the right. A warning or a waiting question takes the place of the agent and directory. |
-| 1 line | No border: the number, name, status and the pending message count. A warning or a waiting question takes the place of the status. |
+| 4 lines or more | The agent and status on the divider. Inside, the name, then as the card grows `Dir:`, the latest prompt, up to 3 tool calls, then up to 2 earlier prompts. |
+| 2 or 3 lines | The number, name and status on the divider. Inside, the agent and directory with the inbox line at the right, then the latest prompt and up to 3 tool calls where the card has room. A warning or a waiting question takes the place of the directory. |
 
-A `┃` down the left edge marks the selected card where it has no border. When there are more cards than lines, the last line reads `+K more`, counting the cards not shown. The selected card is kept on screen, so `j`/`k`, the arrow keys and the number keys reach the others.
+The selected card has `▸` before its number and a heavier border. `Last:` and `Tools:` are on the line that closes the column for its last card, and on another card's last line where that line is free. When there are more cards than fit, a `+K more` line under the column counts the cards not shown. The selected card is kept on screen, so `j`/`k`, the arrow keys and the number keys reach the others.
 
 ### Pull request badge
 
-When an agent's branch has a pull request on GitHub, its card's bottom border shows the number and glyphs for its state, CI checks and review, in GitHub's colours.
+When an agent's branch has a pull request on GitHub, its card shows the number and glyphs for its state, CI checks and review, in GitHub's colours. The badge sits with `Last:` and `Tools:`, so a card with no free line for them does not show it.
 
 | Glyph | State |
 |---|---|
