@@ -31329,6 +31329,10 @@ fn render_help_overlay(
             "  {:<16}Show / hide agent badge",
             n(KbAction::ToggleAgentBadge)
         )),
+        Line::from(format!(
+            "  {:<16}Next card view",
+            n(KbAction::CycleCardView)
+        )),
     ];
 
     let column_width: u16 = 50;

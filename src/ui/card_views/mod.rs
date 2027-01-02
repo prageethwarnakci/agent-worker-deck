@@ -3,9 +3,11 @@
 //!
 //! Classic is upstream's [`render_card_grid`](super::render_card_grid),
 //! untouched. The other two draw their cards with upstream's card renderer and
-//! only decide where each card goes and how tall it is. `src/ui.rs` holds the
-//! hooks into this module and nothing else of the views.
+//! decide where each card goes and how tall it is; Ext 1 also fills the inside
+//! of its cards itself. `src/ui.rs` holds the hooks into this module and nothing
+//! else of the views.
 
+mod content;
 mod ext1;
 mod ext2;
 
@@ -272,7 +274,8 @@ fn draw_card(
 /// warning, question or held message. An exited role's card is not at rest.
 ///
 /// The warnings are the status rows and the held marker
-/// [`render_card_with_seat`] draws, and have to be kept in step with it.
+/// [`render_card_with_seat`] and [`content`] draw, and have to be kept in step
+/// with them.
 fn card_is_active(ui: &UiState, deck: &Deck<'_>, session: &SessionState) -> bool {
     let pane_id = session.pane_id.as_deref();
     let ended = pane_id.is_some_and(|pane_id| {

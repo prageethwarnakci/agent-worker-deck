@@ -2,8 +2,8 @@
 //! and the busy ones taking the spare lines (issue #104).
 //!
 //! Each card is upstream's card drawn one line taller than its place, so that
-//! the next card's top border overwrites its bottom one. What upstream writes on
-//! the bottom border is rewritten inside the card.
+//! the next card's top border overwrites its bottom one. Upstream draws the
+//! borders and the title; [`content`] fills the inside.
 
 use super::*;
 
@@ -13,9 +13,6 @@ const MIN_CARD_LINES: u16 = 2;
 /// The narrowest card, one wider than upstream's floor so that the card column
 /// of an 80-column deck stays single.
 const NARROWEST_CARD: u16 = 41;
-
-/// The columns of a directory's name that the counters do not cut into.
-const DIR_KEPT: usize = 16;
 
 pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Deck<'_>) -> Rect {
     let (body, stats) = body_and_stats(area);
@@ -77,9 +74,9 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
             }
             // Nothing of the card above may stay in the line the two share.
             frame.render_widget(Clear, card);
-            let ended = draw_card(frame, card, ui, deck, index, density_for(card.height));
-            if !ended {
-                write_counters(frame, card, deck, index);
+            // An exited role's card is upstream's through and through.
+            if !draw_card(frame, card, ui, deck, index, CardDensity::Compact) {
+                content::fill(frame, card, ui, deck, index);
             }
             let is_selected = ui.selected_index == Some(index);
             plain_bottom(frame, card, is_selected, ui.mode);
@@ -264,169 +261,6 @@ fn paint_divider(
                 cell.set_style(selected);
             }
         }
-    }
-}
-
-/// Write the `Last:` and `Tools:` counters and the pull request badge inside the
-/// card: on its last line where that is free, and otherwise at the right of its
-/// directory line, or of its first line where it shows none.
-fn write_counters(frame: &mut Frame, card: Rect, deck: &Deck<'_>, index: usize) {
-    let session = deck.sessions[index];
-    if card.height < 3 || card.width < 3 {
-        return;
-    }
-    let inner = Rect {
-        x: card.x + 1,
-        y: card.y + 1,
-        width: card.width - 2,
-        height: card.height - 2,
-    };
-    let elapsed = format_elapsed(session.last_activity, deck.now);
-    let tools = session.tool_count as usize;
-    let pull_request = session.pull_request.as_ref();
-    let buffer = frame.buffer_mut();
-
-    let last = inner.bottom() - 1;
-    if text_end(buffer, inner, last) == 0 {
-        let row = Rect {
-            y: last,
-            height: 1,
-            ..inner
-        };
-        let (badge, stats) = card_bottom_border_labels(inner.width, pull_request, &elapsed, tools);
-        if let Some(badge) = badge {
-            frame.render_widget(Line::from(badge), row);
-        }
-        if let Some(stats) = stats {
-            let stats = Line::from(Span::styled(stats, text_primary()))
-                .alignment(ratatui::layout::Alignment::Right);
-            frame.render_widget(stats, row);
-        }
-        return;
-    }
-
-    let dir = (inner.y..inner.bottom())
-        .find_map(|y| column_of(buffer, inner, y, CARD_DIR_LABEL.trim_end()).map(|at| (y, at)));
-    let (y, dir_at) = match dir {
-        Some((y, at)) => (y, Some(at)),
-        None => (inner.y, None),
-    };
-    let width = usize::from(inner.width);
-    let end = text_end(buffer, inner, y);
-    // The counters' words, in the longest form `room` columns and a gap hold.
-    let label_in = |room: usize| {
-        let budget = u16::try_from(room + 2).unwrap_or(u16::MAX);
-        card_stats_border_label(budget, &elapsed, tools).map(|label| label.trim().to_string())
-    };
-    let gap = CARD_NAME_ROW_GAP.len();
-
-    // A lead card's inbox line ends at the right edge: move it left and follow
-    // it.
-    let right_aligned = (end == width && deck.is_lead(index))
-        .then(|| {
-            (1..width).rev().find(|&x| {
-                let symbol = buffer[(inner.x + x as u16, y)].symbol();
-                symbol.starts_with(crate::inbox_display::GLYPH)
-            })
-        })
-        .flatten();
-    if let Some(segment) = right_aligned {
-        let blank = |x: usize| buffer[(inner.x + x as u16, y)].symbol() == " ";
-        let run = (0..segment).rev().take_while(|&x| blank(x)).count();
-        let Some(label) = label_in(run.saturating_sub(2 * gap)) else {
-            return;
-        };
-        let shift = drawn_width(&label) + gap;
-        for x in segment..width {
-            let cell = buffer[(inner.x + x as u16, y)].clone();
-            buffer[(inner.x + (x - shift) as u16, y)] = cell;
-        }
-        for x in width - shift..width {
-            buffer[(inner.x + x as u16, y)].reset();
-        }
-        put_right(buffer, inner, y, &label);
-        return;
-    }
-
-    let mut label = label_in(width.saturating_sub(end + gap));
-    if label.is_none()
-        && let Some(at) = dir_at
-    {
-        // A long directory name gives up its end.
-        let kept = at + CARD_DIR_LABEL.len() + DIR_KEPT;
-        label = label_in(width.saturating_sub(kept.min(end) + gap));
-        if let Some(label) = &label {
-            let cut = width - drawn_width(label) - gap - 1;
-            if cut > 0 && drawn_width(buffer[(inner.x + cut as u16 - 1, y)].symbol()) > 1 {
-                buffer[(inner.x + cut as u16 - 1, y)].set_symbol(" ");
-            }
-            buffer[(inner.x + cut as u16, y)].set_symbol("…");
-            for x in cut + 1..width {
-                buffer[(inner.x + x as u16, y)].reset();
-            }
-        }
-    }
-    let Some(label) = label else {
-        return;
-    };
-    let left = width.saturating_sub(text_end(buffer, inner, y) + gap);
-    let badge = pull_request.and_then(|pr| {
-        pull_request_badge_forms(pr).into_iter().find(|form| {
-            let badge: usize = form.iter().map(|span| drawn_width(&span.content)).sum();
-            drawn_width(&label) + gap + badge <= left
-        })
-    });
-    match badge {
-        Some(badge) => {
-            let mut spans = vec![Span::styled(label, text_primary()), Span::raw(" ")];
-            spans.extend(badge);
-            let line = Line::from(spans).alignment(ratatui::layout::Alignment::Right);
-            let row = Rect {
-                y,
-                height: 1,
-                ..inner
-            };
-            let used = line.width().min(width) as u16;
-            let row = Rect {
-                x: inner.right() - used,
-                width: used,
-                ..row
-            };
-            frame.render_widget(line, row);
-        }
-        None => put_right(buffer, inner, y, &label),
-    }
-}
-
-/// The column of `inner` after the last one of row `y` that shows something.
-fn text_end(buffer: &ratatui::buffer::Buffer, inner: Rect, y: u16) -> usize {
-    (0..inner.width)
-        .rev()
-        .find_map(|x| {
-            let symbol = buffer[(inner.x + x, y)].symbol();
-            (symbol != " ").then(|| usize::from(x) + drawn_width(symbol).max(1))
-        })
-        .unwrap_or(0)
-        .min(usize::from(inner.width))
-}
-
-/// The column of `inner` at which row `y` first shows `text`, which is ASCII.
-fn column_of(buffer: &ratatui::buffer::Buffer, inner: Rect, y: u16, text: &str) -> Option<usize> {
-    let length = u16::try_from(text.len()).ok()?;
-    (0..=inner.width.checked_sub(length)?)
-        .find(|&start| {
-            (start..start + length)
-                .map(|x| buffer[(inner.x + x, y)].symbol())
-                .collect::<String>()
-                == text
-        })
-        .map(usize::from)
-}
-
-fn put_right(buffer: &mut ratatui::buffer::Buffer, inner: Rect, y: u16, label: &str) {
-    let width = u16::try_from(drawn_width(label)).unwrap_or(u16::MAX);
-    if width <= inner.width {
-        buffer.set_string(inner.right() - width, y, label, text_primary());
     }
 }
 
