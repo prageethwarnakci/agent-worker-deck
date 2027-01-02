@@ -91,6 +91,10 @@ enum CardDensity {
     Compact,  // 6 rows: 1 prompt, 1 tool
     Normal,   // 9 rows: 1 prompt, 3 tools
     Spacious, // 11 rows: 3 prompts, 3 tools
+    /// A bordered card of this many rows, as the deck's grid sizes it (issue
+    /// #104): it holds what fits, in the order [`CardDensity::max_tools`] and
+    /// [`CardDensity::max_prompts`] give.
+    Sized(u16),
 }
 
 impl CardDensity {
@@ -111,7 +115,14 @@ impl CardDensity {
     /// a CONDITIONAL status row (`Orphaned`, the Blocked reason): those are
     /// fitted inside this height by `fit_card_rows` (issue #1368), because
     /// every card in a grid row shares one height.
+    ///
+    /// A [`CardDensity::Sized`] card is the other way round: the grid gives the
+    /// height and the content follows. At 3, 6, 9 and 11 rows it holds what
+    /// Minimal, Compact, Normal and Spacious hold.
     fn card_height(self) -> u16 {
+        if let CardDensity::Sized(rows) = self {
+            return rows;
+        }
         let prompts = self.max_prompts() as u16;
         let tools = self.max_tools() as u16;
         let separator = u16::from(self.has_separator());
@@ -124,6 +135,8 @@ impl CardDensity {
             CardDensity::Minimal => 0,
             CardDensity::Compact => 1,
             CardDensity::Normal | CardDensity::Spacious => 3,
+            // After the name, `Dir:` and the last prompt.
+            CardDensity::Sized(rows) => usize::from(rows.saturating_sub(5)).min(3),
         }
     }
 
@@ -132,42 +145,21 @@ impl CardDensity {
             CardDensity::Minimal => 0,
             CardDensity::Compact | CardDensity::Normal => 1,
             CardDensity::Spacious => 3,
+            // The last prompt comes before the tool lines, the other two after
+            // them and the separator.
+            CardDensity::Sized(rows) if rows < 5 => 0,
+            CardDensity::Sized(rows) => 1 + usize::from(rows.saturating_sub(9)).min(2),
         }
     }
 
     /// Whether the card draws a blank row between its prompts and its tools.
     fn has_separator(self) -> bool {
-        matches!(self, CardDensity::Normal | CardDensity::Spacious)
+        match self {
+            CardDensity::Normal | CardDensity::Spacious => true,
+            CardDensity::Sized(rows) => rows >= 9,
+            CardDensity::Minimal | CardDensity::Compact => false,
+        }
     }
-}
-
-/// The richest density that renders `total_cards` cards in `cols` columns
-/// within `available_height` rows, or `None` when not even [`CardDensity::Minimal`]
-/// fits them all.
-///
-/// Minimal is the last tier, but this function alone does not decide when it is
-/// used: [`choose_grid_layout`] takes Minimal only once Compact has failed at
-/// every column count, so a deck that fits at Compact anywhere keeps the layout
-/// it had before Minimal existed (issue #1568).
-///
-/// The `None` is the whole point (issue #588). The predecessor of this function
-/// — `choose_density` — returned `Compact` both when Compact fit and when
-/// nothing fit, so its one caller could not tell a layout that works from one
-/// that is about to hide cards, and silently sliced in the second case.
-/// [`choose_grid_layout`] needs that distinction to decide whether to spend a
-/// column on completeness.
-fn fitting_density(total_cards: usize, cols: usize, available_height: u16) -> Option<CardDensity> {
-    let total_card_rows = total_cards.div_ceil(cols) as u64;
-    [
-        CardDensity::Spacious,
-        CardDensity::Normal,
-        CardDensity::Compact,
-        CardDensity::Minimal,
-    ]
-    .into_iter()
-    .find(|density| {
-        total_card_rows * u64::from(density.card_height()) <= u64::from(available_height)
-    })
 }
 
 /// How many card columns `width` comfortably carries — the deck's historical
@@ -175,7 +167,7 @@ fn fitting_density(total_cards: usize, cols: usize, available_height: u16) -> Op
 ///
 /// The thresholds encode ~50 columns per card at two columns and ~60 at three:
 /// a *comfortable* card, not the narrowest useful one. [`MIN_CARD_W`] names the
-/// other end of that range, and [`choose_grid_layout`] is what may reach for it.
+/// other end of that range, and [`choose_columns`] is what may reach for it.
 fn grid_columns(width: u16) -> usize {
     if width >= 180 {
         3
@@ -188,112 +180,104 @@ fn grid_columns(width: u16) -> usize {
 
 /// The narrowest card the grid will ever lay out, in terminal columns.
 ///
-/// Issue #588 is what naming this explicitly buys. [`grid_columns`] encoded a
-/// minimum card width *implicitly* and generously (50 columns per card at two
-/// columns, 60 at three), so a sub-100-column deck was pinned to one column no
-/// matter how many cards it had to show — a 7-role orchestration could not fit
-/// seven cards at any density and silently painted five.
-///
-/// 40 was measured against the rendered card when a role card's name shared the
-/// top border with the status badge. The name now has a row of its own (issue
-/// #13), 38 columns of it at 40, under a title of ` <n> <AgentType> ` and the
-/// ` ● Thinking ` badge; 40 also holds the full-width `Dir:` row and the widest
-/// `` ` Last: 0s  Tools: 14 ` `` bottom-border rung.
-///
-/// It is a floor that only ever buys completeness: [`choose_grid_layout`] goes
-/// below `grid_columns`'s comfortable widths **only** when the narrower card is
-/// what makes every card fit. A deck that already fits keeps exactly the columns
-/// it has always had.
-const MIN_CARD_W: u16 = 40;
+/// Issue #588: [`grid_columns`] encodes a comfortable card width (50 columns
+/// per card at two columns, 60 at three), and this is the floor
+/// [`choose_columns`] may go down to when a second column is what keeps the
+/// cards bordered. It holds the full-width `Dir:` row and the widest
+/// `` ` Last: 0s  Tools: 14 ` `` bottom-border rung. Above 40 so that the
+/// card column at 80 columns stays single (issue #104).
+const MIN_CARD_W: u16 = 41;
 
 /// The most columns `width` can hold at [`MIN_CARD_W`] each.
 ///
-/// This is the CEILING on [`choose_grid_layout`]'s search, never the value it
+/// This is the CEILING on [`choose_columns`]'s search, never the value it
 /// returns. Floored at 1 so a terminal narrower than a single card still draws
 /// one (clipped) column rather than dividing by zero.
 fn max_columns_for_width(width: u16) -> usize {
     ((width / MIN_CARD_W) as usize).max(1)
 }
 
-/// Both axes of the card grid, decided together by [`choose_grid_layout`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct GridLayout {
-    cols: usize,
-    density: CardDensity,
+/// The rows of a bordered card with its two border lines and its name.
+const BORDERED_CARD_ROWS: u16 = 3;
+
+/// The height of each card row, top to bottom, where `lead_rows` says which
+/// rows hold an orchestrator's or a dispatcher's card and the rows share
+/// `lines` lines (issue #104). The caller passes no more rows than `lines`.
+///
+/// A lead row counts as two. With `W` worker rows and `D` lead rows a lead
+/// takes `lines * 2 / (W + 2D)` lines, rounded half up and capped so that each
+/// worker row keeps one, and the workers split the rest, the earlier ones
+/// taking the odd lines. Where the rows are all of one kind they split `lines`
+/// the same way.
+fn card_row_heights(lines: u16, lead_rows: &[bool]) -> Vec<u16> {
+    let lines = usize::from(lines);
+    let leads = lead_rows.iter().filter(|lead| **lead).count();
+    let workers = lead_rows.len() - leads;
+    let (lead, rest, sharers) = if leads == 0 || workers == 0 {
+        (0, lines, lead_rows.len())
+    } else {
+        let shares = workers + 2 * leads;
+        let lead = ((4 * lines + shares) / (2 * shares)).min(lines.saturating_sub(workers) / leads);
+        (lead, lines.saturating_sub(leads * lead), workers)
+    };
+    // Whether the lead rows take `lead` and stay out of the split.
+    let apart = leads > 0 && workers > 0;
+    let mut sharer = 0;
+    lead_rows
+        .iter()
+        .map(|is_lead| {
+            let height = if *is_lead && apart {
+                lead
+            } else {
+                let height = rest / sharers + usize::from(sharer < rest % sharers);
+                sharer += 1;
+                height
+            };
+            u16::try_from(height).unwrap_or(u16::MAX)
+        })
+        .collect()
 }
 
-/// Choose columns and density TOGETHER: the first pair that renders **all**
-/// `total_cards` cards in `available_height` rows.
-///
-/// Issue #588: these two axes used to be decided independently — columns from
-/// width alone, density from height alone — so neither could compensate for the
-/// other. Seven roles on a 90-column, 27-row deck got `cols = 1` (width < 100);
-/// no density fit seven single-column cards in the 25 rows left after the title
-/// and stats bar (`7 * 5 = 35` at the densest tier), the density chooser
-/// returned `Compact` anyway, and the render path sliced to the five rows that
-/// fit. Two roles were never painted, and on screen a hidden role is
-/// indistinguishable from one that failed to start. The information needed to
-/// fit all seven — a second column needs only `7.div_ceil(2) * 5 = 20` of those
-/// 25 rows — was available at render time; the algorithm never looked.
+/// How many card columns the grid draws for `leads.len()` cards, `leads` saying
+/// which are an orchestrator's or a dispatcher's, on `lines` lines.
 ///
 /// The search starts at [`grid_columns`] and widens only as far as
-/// [`max_columns_for_width`] allows, so:
-///
-/// * a deck that already fits is **untouched** — the first `cols` tried is the
-///   one the deck has always used, and Compact fits there in every case that
-///   isn't already overflowing;
-/// * a deck that does not fit spends columns, cheapest resource first, to become
-///   complete. Within each column count the richest density wins, which answers
-///   the issue's open question ("more columns at a richer density" over "fewer
-///   columns with smaller cards") the way it suggests: prompt and tool lines are
-///   the card's actual content, horizontal space is the cheaper sacrifice.
-///
-/// Issue #1568 adds a second pass: only when no column count fits every card at
-/// Compact or richer does the search run again accepting the 3-row
-/// [`CardDensity::Minimal`] card, so Minimal replaces scrolling and never
-/// replaces Compact. Taking Minimal in the first pass would have changed decks
-/// that fit today: seven cards in 25 rows at 90 columns get two columns of
-/// Compact cards, and would instead have got one column of Minimal ones.
-///
-/// When nothing fits, the layout the deck has always used is returned rather
-/// than the widest one, and the caller is left to signal the overflow. Narrowing
-/// every card is a real cost, paid here only for completeness; if completeness
-/// is out of reach the trade buys nothing, and the overflow indicator — not a
-/// squeezed grid — is what resolves the ambiguity that made this a bug.
+/// [`max_columns_for_width`] allows, and only to keep every card bordered
+/// (issues #588 and #104). Where no column count does, the deck keeps the
+/// columns its width gives it and its cards lose their borders.
+fn choose_columns(leads: &[bool], width: u16, lines: u16) -> usize {
+    let preferred = grid_columns(width);
+    // `max` guards the invariant asserted by `max_columns_for_width_never_below_grid_columns`.
+    let max = max_columns_for_width(width).max(preferred);
+    (preferred..=max)
+        .find(|cols| {
+            let lead_rows: Vec<bool> = leads.chunks(*cols).map(|row| row.contains(&true)).collect();
+            lead_rows.len() <= usize::from(lines)
+                && card_row_heights(lines, &lead_rows)
+                    .iter()
+                    .all(|height| *height >= BORDERED_CARD_ROWS)
+        })
+        .unwrap_or(preferred)
+}
+
+/// What [`choose_columns`] gives a deck of worker cards only.
+#[cfg(test)]
+struct GridLayout {
+    cols: usize,
+}
+
+#[cfg(test)]
 fn choose_grid_layout(total_cards: usize, width: u16, available_height: u16) -> GridLayout {
-    let preferred_cols = grid_columns(width);
-    // `max` guards the invariant asserted by `max_columns_for_width_never_below_grid_columns`:
-    // the ceiling can never sit below the historical count, so no deck loses a
-    // column it has today.
-    let max_cols = max_columns_for_width(width).max(preferred_cols);
-
-    for accept_minimal in [false, true] {
-        for cols in preferred_cols..=max_cols {
-            match fitting_density(total_cards, cols, available_height) {
-                Some(CardDensity::Minimal) if !accept_minimal => {}
-                Some(density) => return GridLayout { cols, density },
-                None => {}
-            }
-        }
-    }
-
     GridLayout {
-        cols: preferred_cols,
-        density: CardDensity::Compact,
+        cols: choose_columns(&vec![false; total_cards], width, available_height),
     }
 }
 
 /// The `  (↑12 ↓34)` indicator a scrollable list appends to its header when
 /// rows are hidden above and/or below the viewport, or an empty string when
-/// everything is on screen.
+/// everything is on screen. The scheduled-tasks modal uses it (issue #588).
 ///
-/// Shared by the scheduled-tasks modal and the deck's card grid. Issue #588
-/// found the two disagreeing in the way that matters: the modal signalled its
-/// hidden rows while the card grid rendered its title plain, so a role card cut
-/// off the bottom of a short deck read as a role that never started. One
-/// formatter means neither surface can drift from the other's shape.
-///
-/// The two leading spaces are part of the indicator — every caller appends it
+/// The two leading spaces are part of the indicator — the caller appends it
 /// directly to a header string, and separating it there would be one more thing
 /// to keep in sync.
 fn scroll_indicator(hidden_above: usize, hidden_below: usize) -> String {
@@ -303,27 +287,6 @@ fn scroll_indicator(hidden_above: usize, hidden_below: usize) -> String {
         (0, b) => format!("  (\u{2193}{b})"),
         (a, b) => format!("  (\u{2191}{a} \u{2193}{b})"),
     }
-}
-
-/// Clamp a (possibly stale) vertical scroll offset to the largest value that
-/// still fills the visible window: `scroll_offset.min(total_rows - visible_rows)`
-/// (saturating at 0).
-///
-/// When a terminal resize *grows* `visible_rows` so that more — or all — card
-/// rows now fit, an offset left over from the previous overflow state would
-/// otherwise scroll the top rows off and leave blank space below the last card
-/// until the next navigation keystroke. This only ever *reduces* an over-large
-/// offset; while content genuinely overflows (`total_rows > visible_rows`) a
-/// legitimate offset is returned unchanged, so normal scrolling is untouched.
-///
-/// Crate-private: the only consumers are the render call site and the in-crate
-/// unit test, so it needs no crate-external visibility.
-pub(crate) fn clamp_scroll_offset(
-    scroll_offset: usize,
-    total_rows: usize,
-    visible_rows: usize,
-) -> usize {
-    scroll_offset.min(total_rows.saturating_sub(visible_rows))
 }
 
 // ---------------------------------------------------------------------------
@@ -2405,7 +2368,6 @@ struct UiState {
     /// not known until the next hydration.
     pane_authoring_kinds: HashMap<String, crate::authoring_seeds::AuthoringKind>,
     columns: usize,
-    scroll_offset: usize,
     status_message: Option<(String, std::time::Instant)>,
     /// PRD #341 M3 — the decay state of the big `COMMAND MODE` banner drawn over
     /// the focused pane. Modelled on `status_message`'s `Option<(_, Instant)>`
@@ -3347,7 +3309,6 @@ impl UiState {
             daemon_role_names: HashMap::new(),
             pane_authoring_kinds: HashMap::new(),
             columns: 1,
-            scroll_offset: 0,
             status_message: None,
             command_banner: CommandBannerState::default(),
             dir_picker: None,
@@ -24926,12 +24887,10 @@ fn title_session_total(state: &AppState, tab_view: &ActiveTabView) -> usize {
         .count()
 }
 
-/// The deck's title row: the product name, the session count, and — when the
-/// grid could not paint every card — the `  (↑a ↓b)` overflow indicator from
-/// [`scroll_indicator`].
+/// The deck's title row: the product name, the session count and `scroll_hint`.
 ///
-/// Split out of [`render_frame`] because two call sites build it (the card grid
-/// and the everything-filtered-out branch) and only one of them can overflow.
+/// The card column does not scroll (issue #104), so the deck's callers pass an
+/// empty hint; cards left out are counted by the column's `+K more` line.
 fn deck_title_line(
     showing: usize,
     total_sessions: usize,
@@ -25992,8 +25951,8 @@ mod deck_attention_tests {
 }
 
 /// Lay out and draw the deck's card grid into `area` — the title row, every card
-/// row that fits, and the filler above the stats bar — and return the stats-bar
-/// rect for the caller to draw into.
+/// row, and the filler above the stats bar — and return the stats-bar rect for
+/// the caller to draw into.
 ///
 /// Extracted from [`render_frame`] by issue #588 so the layout decision has one
 /// home and an L1 seam ([`render_card_grid_to_buffer`]) can drive the real thing
@@ -26004,16 +25963,11 @@ mod deck_attention_tests {
 /// * **`ui.columns` is written here and nowhere else.** It is what left/right
 ///   card navigation reads, so a column count computed independently of the one
 ///   the cards were laid out with desyncs selection movement from what is on
-///   screen — silently, since both look correct in isolation. It used to be
-///   computed by a second [`grid_columns`] call in the main loop, from a width
-///   that was recomputed rather than the `area` actually handed to the grid.
-///   Now it can only be the value that drew this frame.
-/// * **A sliced grid says so.** `visible_rows` may still be short of
-///   `total_rows` on a genuinely tiny deck; when it is, the title carries the
-///   `(↑a ↓b)` indicator counting the CARDS (not rows) off each end. Silence
-///   there was the bug: an unpainted role is indistinguishable from a role that
-///   failed to start, which sent two separate investigations after a hydration
-///   defect that was not there.
+///   screen.
+/// * **Nothing is hidden silently, and the column does not scroll** (issue
+///   #104). Cards are sized by [`card_row_heights`]; where there are more card
+///   rows than lines, each row takes one line, the selected card's row is among
+///   them, and a last `+K more` line counts the cards left out.
 #[allow(clippy::too_many_arguments)]
 fn render_card_grid(
     frame: &mut Frame,
@@ -26037,61 +25991,61 @@ fn render_card_grid(
 ) -> Rect {
     // 1 row for the title + 1 row for the stats bar at the bottom of the deck.
     let available_for_cards = area.height.saturating_sub(2);
-    let GridLayout { cols, density } =
-        choose_grid_layout(sessions.len(), area.width, available_for_cards);
-    let card_height = density.card_height();
+    let leads: Vec<bool> = sessions
+        .iter()
+        .map(|session| {
+            session.pane_id.as_deref().is_some_and(|pane_id| {
+                orchestrator_seats.is_some_and(|seats| seats.contains_key(pane_id))
+                    || dispatcher_labels.is_some_and(|labels| labels.contains_key(pane_id))
+            })
+        })
+        .collect();
+    let cols = choose_columns(&leads, area.width, available_for_cards);
     // Single writer — see this function's docs.
     ui.columns = cols;
 
     let all_rows: Vec<&[&SessionState]> = sessions.chunks(cols).collect();
     let all_row_ids: Vec<&[&String]> = session_ids.chunks(cols).collect();
-    let total_rows = all_rows.len();
+    let lead_rows: Vec<bool> = leads.chunks(cols).map(|row| row.contains(&true)).collect();
 
-    // Calculate how many rows fit in the available area
-    let visible_rows = (available_for_cards / card_height).max(1) as usize;
-
-    // Adjust scroll offset to keep selected row visible. PRD #113: only when a
-    // card is actively highlighted — an inactive selection (`None`) leaves the
-    // scroll position alone.
-    if let Some(sel) = ui.selected_index {
-        let selected_row = sel / cols;
-        if selected_row < ui.scroll_offset {
-            ui.scroll_offset = selected_row;
-        } else if selected_row >= ui.scroll_offset + visible_rows {
-            ui.scroll_offset = selected_row + 1 - visible_rows;
+    // The card rows drawn, as (row index, height).
+    let lines = usize::from(available_for_cards);
+    let shown: Vec<(usize, u16)> = if lead_rows.len() <= lines {
+        card_row_heights(available_for_cards, &lead_rows)
+            .into_iter()
+            .enumerate()
+            .collect()
+    } else {
+        // One line is the `+K more` line's, where there is more than one.
+        let room = if lines > 1 { lines - 1 } else { lines };
+        let mut rows: Vec<usize> = (0..room).collect();
+        // PRD #113: only an actively highlighted card moves the choice.
+        if let Some(selected_row) = ui.selected_index.map(|selected| selected / cols)
+            && selected_row >= room
+            && selected_row < lead_rows.len()
+            && let Some(last) = rows.last_mut()
+        {
+            *last = selected_row;
         }
-    }
+        rows.into_iter().map(|row| (row, 1)).collect()
+    };
+    let drawn: usize = shown.iter().map(|(row, _)| all_rows[*row].len()).sum();
+    let hidden = sessions.len() - drawn;
+    let more_line = hidden > 0 && lines > 1;
 
-    // Re-clamp after a resize may have grown `visible_rows`: an offset left over
-    // from a previous overflow state must shrink so the last card row still sits
-    // at the bottom (no scrolled-off top / blank tail). Only reduces an
-    // over-large offset; legitimate scrolling is unchanged.
-    ui.scroll_offset = clamp_scroll_offset(ui.scroll_offset, total_rows, visible_rows);
-
-    let end = (ui.scroll_offset + visible_rows).min(total_rows);
-    let rows = &all_rows[ui.scroll_offset..end];
-    let row_ids = &all_row_ids[ui.scroll_offset..end];
-
-    // Counted in CARDS, off the slice that is actually about to be painted —
-    // ground truth, rather than a second opinion from `choose_grid_layout`.
-    // Every row above the window is full, so `scroll_offset * cols` cards sit
-    // above; the tail row may be partial, hence the `min`.
-    let hidden_above = ui.scroll_offset * cols;
-    let hidden_below = sessions
-        .len()
-        .saturating_sub((end * cols).min(sessions.len()));
     let title = Paragraph::new(deck_title_line(
         sessions.len(),
         total_sessions,
-        &scroll_indicator(hidden_above, hidden_below),
+        "",
         title_attention(ui),
         area.width,
     ));
 
     let mut constraints: Vec<Constraint> = vec![Constraint::Length(1)]; // title
-    for _ in rows {
-        constraints.push(Constraint::Length(card_height));
+    for (_, height) in &shown {
+        constraints.push(Constraint::Length(*height));
     }
+    constraints.push(Constraint::Length(u16::from(more_line)));
     constraints.push(Constraint::Min(0)); // filler
     constraints.push(Constraint::Length(1)); // stats bar
 
@@ -26099,15 +26053,25 @@ fn render_card_grid(
 
     frame.render_widget(title, row_chunks[0]);
     record_attention_hits(ui, frame.buffer_mut(), row_chunks[0]);
+    if more_line {
+        frame.render_widget(
+            Paragraph::new(format!("  +{hidden} more")).style(text_primary()),
+            row_chunks[shown.len() + 1],
+        );
+    }
 
-    for (vi, (row, ids)) in rows.iter().zip(row_ids.iter()).enumerate() {
+    for (vi, (row_index, height)) in shown.iter().enumerate() {
+        let (row, ids) = (all_rows[*row_index], all_row_ids[*row_index]);
+        // A bordered card holds what its height fits; below that the card is
+        // plain lines, drawn from the same facts.
+        let density = CardDensity::Sized(*height);
         let col_constraints: Vec<Constraint> = (0..cols)
             .map(|_| Constraint::Ratio(1, cols as u32))
             .collect();
         let col_chunks = Layout::horizontal(col_constraints).split(row_chunks[vi + 1]);
 
         for (col_idx, session) in row.iter().enumerate() {
-            let flat_index = (ui.scroll_offset + vi) * cols + col_idx;
+            let flat_index = row_index * cols + col_idx;
             let is_selected = ui.selected_index == Some(flat_index);
             // PRD #127 finding #2: `ui.display_names` is populated by hydration
             // and explicit renames; a live scheduler-spawned card has no entry
@@ -26737,8 +26701,7 @@ fn render_frame(
 
     if sessions.is_empty() {
         if draw_sidebar {
-            // All filtered out. Nothing is drawn, so nothing can be hidden — no
-            // overflow indicator on this title.
+            // All filtered out: nothing is drawn.
             let title = Paragraph::new(deck_title_line(
                 showing,
                 total_sessions,
@@ -33652,16 +33615,10 @@ fn scroll_focused_agent_pane(
 ///
 /// ## Why "dropped" rather than "scrolls the card list"
 ///
-/// Because scrolling the card list is not a behaviour that exists to route to.
-/// `UiState::scroll_offset` is written only inside [`render_card_grid`] — by the
-/// keep-selection-visible clamp and by [`clamp_scroll_offset`] — plus the
-/// `#[doc(hidden)]` seam that drives that same renderer. No input path writes it
-/// at all, so the grid scrolls purely as a consequence of moving the selection,
-/// and a wheel-driven write would be re-clamped by the next frame. A wheel over
-/// the deck's cards was a no-op for the deck before this change too — the focused
-/// pane moved, not the grid — so nothing is taken away; giving the card grid its
-/// own scroll model is a feature, and belongs to whoever wants it rather than to
-/// this fix.
+/// Because the card list does not scroll (issue #104): every card is sized to
+/// fit it. A wheel over the deck's cards was a no-op for the deck before this
+/// change too — the focused pane moved, not the grid — so nothing is taken
+/// away.
 #[allow(clippy::too_many_arguments)]
 fn wheel_over_focused_pane(
     embedded: &EmbeddedPaneController,
@@ -33792,6 +33749,30 @@ fn render_ended_role_card(
     let error = palette::status_color(&SessionStatus::Error);
     let title_bold = text_primary().add_modifier(Modifier::BOLD);
     let num_prefix = card_number.map(|n| format!("{n} ")).unwrap_or_default();
+    if area.height < BORDERED_CARD_ROWS {
+        let error_style = Style::default().fg(error).add_modifier(Modifier::BOLD);
+        render_small_card(
+            frame,
+            area,
+            SmallCard {
+                selected: is_selected,
+                mode,
+                number: num_prefix,
+                number_style: title_bold,
+                name: ended.role_name.clone(),
+                kind_label: None,
+                name_style: title_bold,
+                marker: "",
+                status: vec![Span::styled(crate::ended_role::STATUS, error_style)],
+                // One line has room for the status, not the reason.
+                warning: (area.height > 1).then(|| (ended.reason(), Style::default().fg(error))),
+                inbox: None,
+                agent: None,
+                dir: String::new(),
+            },
+        );
+        return;
+    }
     let sel_prefix = if is_selected { "▸ " } else { "" };
     let badge = format!(" {} ", crate::ended_role::STATUS);
     let badge_width = unicode_width::UnicodeWidthStr::width(badge.as_str());
@@ -34192,8 +34173,8 @@ fn render_card_with_seat(
 
     let title_spans = truncate_styled_segments(title_segments, max_title);
     let mut chip = vec![Span::styled(status_text, status_style)];
-    if let Some(marker) = held_marker {
-        chip.push(Span::styled(marker, deck_attention_style()));
+    if let Some(marker) = &held_marker {
+        chip.push(Span::styled(marker.as_str(), deck_attention_style()));
     }
     let mut block = Block::default()
         .borders(Borders::ALL)
@@ -34388,6 +34369,71 @@ fn render_card_with_seat(
         ));
     }
 
+    // The name is producer-controlled, and it shares its row with the inbox
+    // line. A display name with nothing to draw counts as no name.
+    let tidied = |text: &str| collapse_blanks(&text_beside_inbox_line(text));
+    let name = display_name
+        .map(|name| tidied(name))
+        .filter(|name| drawn_width(name) > 0)
+        .unwrap_or_else(|| tidied(&id_display));
+
+    // Issue #96: an orchestrator's and a dispatcher's card stand out from the
+    // worker cards, and end the name row with the inbox line.
+    let is_lead = orchestrator_seat || kind_label.is_some();
+    let name_style = if is_lead {
+        Style::default()
+            .fg(palette::LEAD_NAME)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(palette::ROLE_NAME)
+    };
+
+    // Issue #104: too short for a border, the card is one or two plain lines.
+    if area.height < BORDERED_CARD_ROWS {
+        // What a person has to know first: a lost role, then a question, then
+        // the other reasons.
+        let question = question_badge.map(|badge| (badge, question_style));
+        let mut attention = attention.into_iter();
+        let warning = if is_orphaned {
+            attention.next()
+        } else {
+            question.or_else(|| attention.next())
+        };
+        let mut status = vec![Span::styled(format!("{dot} {status_label}"), status_style)];
+        if let Some(marker) = held_marker {
+            status.push(Span::raw(" "));
+            status.push(Span::styled(
+                marker.trim_end().to_string(),
+                deck_attention_style(),
+            ));
+        }
+        render_small_card(
+            frame,
+            area,
+            SmallCard {
+                selected: is_selected,
+                mode,
+                number: num_prefix,
+                number_style: shortcut_style,
+                name,
+                kind_label,
+                name_style,
+                marker: liveness_marker.trim_end(),
+                status,
+                warning,
+                inbox: session.card_inbox().filter(|_| !is_placeholder),
+                agent: (show_badge && !is_placeholder).then(|| {
+                    (
+                        agent_badge_text(&shown_agent_type, session.model().as_deref()),
+                        badge_style,
+                    )
+                }),
+                dir: text_beside_inbox_line(&cwd_display),
+            },
+        );
+        return;
+    }
+
     // Issue #1678: background work the agent left running after its turn
     // ended, under the status rows and above the prompt. `fit_card_rows`
     // sheds the separator, prompts and `Dir:` before a status row, but it
@@ -34412,7 +34458,7 @@ fn render_card_with_seat(
     // warning, it counts toward the width the line must leave.
     let folded_is_warning = !attention.is_empty() || (question_row && background.is_none());
     let first_reason_width = attention.first().map(|(text, _)| drawn_width(text));
-    let shares_row = density == CardDensity::Minimal && !attention.is_empty();
+    let shares_row = density.card_height() == BORDERED_CARD_ROWS && !attention.is_empty();
     // The rows the wrapped notice may take: what the card has left after its
     // tools and every other status row, between one and
     // [`CARD_AGENT_NOTICE_ROWS`].
@@ -34489,13 +34535,6 @@ fn render_card_with_seat(
         tool_lines.len(),
     );
 
-    // The name is producer-controlled, and it shares its row with the inbox
-    // line. A display name with nothing to draw counts as no name.
-    let tidied = |text: &str| collapse_blanks(&text_beside_inbox_line(text));
-    let name = display_name
-        .map(|name| tidied(name))
-        .filter(|name| drawn_width(name) > 0)
-        .unwrap_or_else(|| tidied(&id_display));
     // A 3-row card has one inner row: name, inbox line, then `Dir:`, dropped
     // right to left. A status row takes `Dir:`'s place (issue #1568). A lead
     // card drops in the same order but draws the line last, at the right edge.
@@ -34534,16 +34573,6 @@ fn render_card_with_seat(
     let (name, label, inbox_line) = fit_name_row(&name, kind_label, inbox.as_ref(), warning, w);
     let mut used = drawn_width(&name) + drawn_width(&label);
 
-    // Issue #96: an orchestrator's and a dispatcher's card stand out from the
-    // worker cards, and end the name row with the inbox line.
-    let is_lead = orchestrator_seat || kind_label.is_some();
-    let name_style = if is_lead {
-        Style::default()
-            .fg(palette::LEAD_NAME)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(palette::ROLE_NAME)
-    };
     let mut name_spans: Vec<Span<'_>> = vec![
         Span::styled(name, name_style),
         Span::styled(label, name_style),
@@ -34638,6 +34667,150 @@ fn render_card_with_seat(
 
     let content = Paragraph::new(lines);
     frame.render_widget(content, inner);
+}
+
+/// What a card of one or two lines is drawn from (issue #104).
+struct SmallCard<'a> {
+    selected: bool,
+    mode: UiMode,
+    /// The card number and the space after it.
+    number: String,
+    number_style: Style,
+    name: String,
+    /// A dispatcher's label, as [`card_name_text`] takes it.
+    kind_label: Option<&'a str>,
+    name_style: Style,
+    /// ` history`, ` view-only` or nothing.
+    marker: &'a str,
+    status: Vec<Span<'static>>,
+    /// Takes the status's place on a one-line card and the directory's on a
+    /// two-line card.
+    warning: Option<(String, Style)>,
+    inbox: Option<crate::inbox_display::CardInbox>,
+    agent: Option<(String, Style)>,
+    dir: String,
+}
+
+/// The mark down the left edge of a selected card that has no border.
+const SMALL_CARD_BAR: &str = "┃";
+
+/// The columns before a small card's number: the bar and a space.
+const SMALL_CARD_EDGE: usize = 2;
+
+/// `left`, then `right` ending at column `width`.
+fn spread_spans(
+    mut left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    width: usize,
+) -> Line<'static> {
+    let drawn = |spans: &[Span<'static>]| -> usize {
+        spans.iter().map(|span| drawn_width(&span.content)).sum()
+    };
+    let pad = width.saturating_sub(drawn(&left) + drawn(&right));
+    left.push(Span::raw(" ".repeat(pad)));
+    left.extend(right);
+    Line::from(left)
+}
+
+/// A card too short for a border (issue #104): the number, name and status, and
+/// on a second line the agent and the directory, or the warning, with the inbox
+/// line at the right.
+fn render_small_card(frame: &mut Frame, area: Rect, card: SmallCard<'_>) {
+    let width = usize::from(area.width);
+    if width == 0 || area.height == 0 {
+        return;
+    }
+    let two_lines = area.height >= 2;
+    let bar = || {
+        if card.selected {
+            let (_, emphasis) = card_border_glyph(true, card.mode);
+            Span::styled(
+                SMALL_CARD_BAR,
+                Style::default()
+                    .fg(palette::SELECTED)
+                    .add_modifier(emphasis),
+            )
+        } else {
+            Span::raw(" ")
+        }
+    };
+    let gap = CARD_NAME_ROW_GAP.len();
+    let indent = SMALL_CARD_EDGE + drawn_width(&card.number);
+    let inbox_style = text_primary().add_modifier(Modifier::BOLD);
+
+    // The right of line 1, cut to leave the name its floor.
+    let mut right: Vec<(String, Style)> = match &card.warning {
+        Some(warning) if !two_lines => vec![warning.clone()],
+        _ => card
+            .status
+            .iter()
+            .map(|span| (span.content.to_string(), span.style))
+            .collect(),
+    };
+    if !two_lines
+        && let Some(inbox) = &card.inbox
+        && let Some(line) = inbox.short_text().or_else(|| inbox.full_text())
+    {
+        right.push((format!(" {line}"), inbox_style));
+    }
+    let marker_width = drawn_width(card.marker);
+    let floor = drawn_width(&card.name).min(CARD_NAME_FLOOR);
+    let right = truncate_styled_segments(
+        right,
+        width.saturating_sub(indent + marker_width + floor + gap),
+    );
+    let right_width: usize = right.iter().map(|span| drawn_width(&span.content)).sum();
+
+    let room = width.saturating_sub(indent + marker_width + right_width + gap);
+    let (name, label) = card_name_text(&card.name, card.kind_label, room, CARD_NAME_FLOOR);
+    let left = vec![
+        bar(),
+        Span::raw(" "),
+        Span::styled(card.number.clone(), card.number_style),
+        Span::styled(name, card.name_style),
+        Span::styled(label, card.name_style),
+        Span::styled(card.marker.to_string(), text_dim()),
+    ];
+    let mut lines = vec![spread_spans(left, right, width)];
+
+    if two_lines {
+        let room = width.saturating_sub(indent);
+        // The full inbox line, or the pending count where that leaves the rest
+        // of the line too little.
+        let inbox = card.inbox.as_ref().and_then(|inbox| {
+            let readable = room.saturating_sub(CARD_WARNING_READABLE + gap);
+            inbox
+                .full_text()
+                .filter(|line| drawn_width(line) <= readable)
+                .or_else(|| inbox.short_text())
+                .or_else(|| inbox.full_text())
+        });
+        let room = inbox
+            .as_deref()
+            .map_or(room, |line| room.saturating_sub(drawn_width(line) + gap));
+        let content: Vec<(String, Style)> = match card.warning {
+            Some(warning) => vec![warning],
+            None => card
+                .agent
+                .into_iter()
+                .flat_map(|(agent, style)| {
+                    [
+                        (agent, style),
+                        (CARD_NAME_ROW_GAP.to_string(), Style::default()),
+                    ]
+                })
+                .chain([(card.dir, text_primary())])
+                .collect(),
+        };
+        let mut left = vec![bar(), Span::raw(" ".repeat(indent - 1))];
+        left.extend(truncate_styled_segments(content, room));
+        let right = inbox
+            .map(|line| vec![Span::styled(line, inbox_style)])
+            .unwrap_or_default();
+        lines.push(spread_spans(left, right, width));
+    }
+    // A selected card carries the bar on every line it has.
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// Issue #37: the columns of a dispatcher card's name that its row keeps
@@ -35200,7 +35373,7 @@ fn format_elapsed(last_activity: DateTime<Utc>, now: DateTime<Utc>) -> String {
 // `pub(crate)`-gated.
 
 /// Card density tier picked by the dashboard's adaptive layout
-/// (`choose_grid_layout`). Hidden-public so L1 snapshot tests can pin a
+/// (`choose_columns` and `card_row_heights`). Hidden-public so L1 snapshot tests can pin a
 /// specific tier rather than depending on the runtime calculation.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36066,8 +36239,8 @@ pub struct CardGridProbe {
 }
 
 /// L1 seam for the whole deck card grid — the real [`render_card_grid`], not a
-/// re-implementation of it: title row, adaptive column/density choice, the card
-/// rows that fit, and the overflow indicator.
+/// re-implementation of it: title row, adaptive column and height choice, the
+/// card rows, and the `+K more` line.
 ///
 /// Issue #588 added it because every pre-existing dashboard seam renders cards
 /// the caller has already laid out ([`render_dashboard_cards_to_buffer`] stacks
@@ -36081,7 +36254,8 @@ pub struct CardGridProbe {
 pub fn render_card_grid_to_buffer(
     cards: &[(&SessionState, Option<&str>)],
     selected: Option<usize>,
-    scroll_offset: usize,
+    // The column does not scroll (issue #104), so an offset changes nothing.
+    _scroll_offset: usize,
     now: DateTime<Utc>,
     width: u16,
     height: u16,
@@ -36093,7 +36267,6 @@ pub fn render_card_grid_to_buffer(
 
     let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
     ui.selected_index = selected;
-    ui.scroll_offset = scroll_offset;
 
     // `render_card_grid` reads display names out of `ui.display_names` keyed by
     // session id, falling back to `SessionState.display_name`. Feed the caller's

@@ -141,14 +141,17 @@ The desktop tile and the TUI card show `✉N queued` for messages awaiting ackno
 
 The model appears once the agent has reported one. Claude Code reports it when a session starts and, from version 2.1.345, also on tool calls and when a turn ends, so after `/model` the card updates at the next of these; an older version keeps the old name until the next session start. OpenCode reports it from your first message. Codex shows none while the deck's Codex hooks are not trusted, or under `dot-agent-deck wrap` without them. Devin has not been seen to report one.
 
-| Density | Prompts shown | Recent tool calls shown |
-|---|---|---|
-| Spacious | up to 3 | up to 3 |
-| Normal | 1 | up to 3 |
-| Compact | 1 | 1 |
-| Minimal | none | none |
+### Card sizes
 
-The deck picks the density that fits every card. A Minimal card is three rows (title; the name, inbox line and `Dir:` on one row; bottom border), and a Blocked reason, a `Background:` line or `Orphaned — delegation unavailable` takes the place of `Dir:`. When even Minimal cannot fit, the deck uses Compact cards and scrolls with the selection (`j`/`k`), the title row counting the cards above or below.
+Every card is on screen at once, and the card column does not scroll. Cards share the height of the column: an orchestrator's or a dispatcher's card gets about twice a worker's, and workers differ by at most one line. A wide deck lays cards out in two or three columns, and a narrower one takes a second column where that keeps the borders.
+
+| Card height | What it shows |
+|---|---|
+| 3 lines or more | A bordered card. As it grows it adds `Dir:`, the latest prompt, up to 3 tool calls, then up to 2 earlier prompts. At 3 lines the name, inbox line and `Dir:` share one row, and a warning takes the place of `Dir:`. |
+| 2 lines | No border: the number, name and status, then the agent and directory with the inbox line at the right. A warning or a waiting question takes the place of the agent and directory. |
+| 1 line | No border: the number, name, status and the pending message count. A warning or a waiting question takes the place of the status. |
+
+A `┃` down the left edge marks the selected card where it has no border. When there are more cards than lines, the last line reads `+K more`, counting the cards not shown. The selected card is kept on screen, so `j`/`k`, the arrow keys and the number keys reach the others.
 
 ### Pull request badge
 
