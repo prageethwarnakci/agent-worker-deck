@@ -3,6 +3,9 @@
 //! ready, by sending the same `Action::SpawnPane` again with that folder, so
 //! the trust check and the published context read the worktree.
 //!
+//! A team in its worktree still stands for a saved team held under the folder
+//! it was picked in ([`picked_identity`]), as one opened in that folder does.
+//!
 //! While the worktree is prepared the form stays open and takes no input but
 //! `Esc`, which cancels. A worktree created here in which no team was then
 //! started (cancelled, not approved, refused) is removed again.
@@ -10,7 +13,58 @@
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use super::*;
-use crate::team_worktree::{Job, Prepared, Target};
+use crate::team_worktree::{Job, Prepared, Target, TeamName};
+
+/// `team` as it would be had it opened in the folder the user picked, when it
+/// works in a worktree made or reused for it.
+pub(super) fn picked_identity(team: &SavedTeamIdentity) -> Option<SavedTeamIdentity> {
+    let picked = crate::team_worktree::picked_in(&TeamName {
+        dir: PathBuf::from(&team.project),
+        config: team.config_name.clone(),
+        title: team.title.clone(),
+    })?;
+    Some(SavedTeamIdentity {
+        project: comparable_project(picked.dir.to_str()?).into_owned(),
+        config_name: picked.config,
+        title: picked.title,
+    })
+}
+
+/// Whether `tab`, in its worktree, stands for the saved team `snap` of the
+/// folder it was picked in.
+pub(super) fn tab_stands_for(tab: OpenTeamTab<'_>, snap: &config::OrchestrationSnapshot) -> bool {
+    let (title, cwd, config_name) = tab;
+    picked_identity(&SavedTeamIdentity {
+        project: cwd.to_string(),
+        config_name: config_name.to_string(),
+        title: title.to_string(),
+    })
+    .is_some_and(|picked| picked.is(snap))
+}
+
+/// Which of `held` a save leaves out because one of the `live` teams is saved
+/// instead, one for one: first by the team's own folder, then by the folder it
+/// was picked in.
+pub(super) fn replaced_by_live(
+    mut live: Vec<SavedTeamIdentity>,
+    held: &[&config::SavedPane],
+) -> Vec<bool> {
+    fn take(teams: &mut Vec<SavedTeamIdentity>, saved: &config::SavedPane) -> bool {
+        let found = saved
+            .orchestration
+            .as_ref()
+            .and_then(|snap| teams.iter().position(|team| team.is(snap)));
+        found.map(|index| teams.remove(index)).is_some()
+    }
+    let mut replaced: Vec<bool> = held.iter().map(|saved| take(&mut live, saved)).collect();
+    if replaced.contains(&false) {
+        let mut picked: Vec<SavedTeamIdentity> = live.iter().filter_map(picked_identity).collect();
+        for (replaced, saved) in replaced.iter_mut().zip(held) {
+            *replaced = *replaced || take(&mut picked, saved);
+        }
+    }
+    replaced
+}
 
 /// What is under way between a submitted form and its team.
 #[derive(Default)]

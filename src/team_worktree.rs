@@ -5,6 +5,9 @@
 //! When that worktree's team file is missing or declares another team than the
 //! one picked, the picked folder's file is copied into it ([`team_file`]).
 //!
+//! Which folder the team was picked in is noted in the worktree's git metadata
+//! ([`picked_in`]), so a saved team held under that folder is still matched.
+//!
 //! This is git, naming and that copy; the screen that calls it is `ui_team_start.rs`.
 //! `dispatch` has its own paths and base and does not come through here. The
 //! worktree is created through [`crate::worktree::create_worktree_from`], so it
@@ -33,6 +36,8 @@ const OUTPUT_CAP: usize = 1024 * 1024;
 const BRANCH_TRIES: u32 = 20;
 /// A larger team file is not read.
 const FILE_CAP: u64 = 1024 * 1024;
+/// [`Picked`], in the worktree's git metadata folder.
+const PICKED_FILE: &str = "team-picked-in.json";
 
 /// A repository's main checkout, as the picked folder sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +148,8 @@ pub struct Target {
     slug: String,
     /// The team as picked on the form, read from the picked folder.
     chosen: OrchestrationConfig,
+    /// The Name as submitted; it titles the team unless empty.
+    typed: String,
 }
 
 impl Target {
@@ -155,6 +162,7 @@ impl Target {
             repo,
             slug,
             chosen: chosen.clone(),
+            typed: typed.to_string(),
         })
     }
 
@@ -286,9 +294,77 @@ impl Job {
     }
 }
 
+/// A team as its saved layout tells it apart: the folder, the configuration's
+/// name and the tab's title.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TeamName {
+    pub dir: PathBuf,
+    pub config: String,
+    pub title: String,
+}
+
+/// The team a worktree was made or reused for, and what it would have been
+/// had it opened in the picked folder.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Picked {
+    worktree: TeamName,
+    picked: TeamName,
+}
+
+/// Note where `prepared`'s team was picked. Best effort: without the note a
+/// held saved team of the picked folder is kept.
+fn note_pick(target: &Target, prepared: &Prepared) {
+    let name = |dir: &Path, config: &str| TeamName {
+        dir: dir.to_path_buf(),
+        config: config.to_string(),
+        title: if target.typed.is_empty() {
+            config.to_string()
+        } else {
+            target.typed.clone()
+        },
+    };
+    let note = Picked {
+        worktree: name(&prepared.team_dir, &prepared.config.name),
+        picked: name(&target.repo.dir, &target.chosen.name),
+    };
+    let written = crate::worktree_owner::git_dir_of(&target.worktree_dir)
+        .ok_or_else(|| "its git folder was not found".to_string())
+        .and_then(|git_dir| {
+            let text = serde_json::to_vec(&note).map_err(|e| e.to_string())?;
+            std::fs::write(git_dir.join(PICKED_FILE), text).map_err(|e| e.to_string())
+        });
+    if let Err(error) = written {
+        tracing::warn!(%error, "team worktree: where the team was picked was not noted");
+    }
+}
+
+/// For a team in a worktree made or reused for it, what it would have been had
+/// it opened in the folder it was picked in. `None` for any other team: one in
+/// another folder, or with another configuration or title. Runs no `git`.
+pub fn picked_in(team: &TeamName) -> Option<TeamName> {
+    let (top, link) = team.dir.ancestors().find_map(|dir| {
+        let link = dir.join(".git");
+        std::fs::symlink_metadata(&link).ok().map(|_| (dir, link))
+    })?;
+    // A main checkout's `.git` is a folder, which is not read.
+    let link = String::from_utf8(read_bounded(&link)?).ok()?;
+    let git_dir = top.join(link.strip_prefix("gitdir:")?.trim());
+    let note: Picked = serde_json::from_slice(&read_bounded(&git_dir.join(PICKED_FILE))?).ok()?;
+    let same = note.worktree.config == team.config
+        && note.worktree.title == team.title
+        && same_path(&note.worktree.dir, &team.dir);
+    same.then_some(note.picked)
+}
+
 /// Create or reuse `target`'s worktree. Blocking. An `Err` is a sentence for
 /// the user, and leaves nothing this call made behind.
 pub fn prepare(target: &Target) -> Result<Prepared, String> {
+    let prepared = create_or_reuse(target)?;
+    note_pick(target, &prepared);
+    Ok(prepared)
+}
+
+fn create_or_reuse(target: &Target) -> Result<Prepared, String> {
     if std::fs::symlink_metadata(&target.worktree_dir).is_ok() {
         return reuse(target);
     }
@@ -936,6 +1012,37 @@ mod tests {
         let changed = Target::new(&repo, "changed", &team).expect("a repository");
         assert!(prepare(&changed).expect_err("refused").contains("differs"));
         assert!(!changed.worktree_dir().exists());
+    }
+
+    #[test]
+    fn the_picked_folder_is_known_for_that_team_alone() {
+        let (sandbox, repo, _) = fixture();
+        let sub = repo.join("sub");
+        std::fs::create_dir_all(&sub).expect("create");
+        std::fs::write(sub.join(CONFIG_FILE), TEAM).expect("write config");
+        run(&repo, sandbox.path(), &["add", "sub"]);
+        run(&repo, sandbox.path(), &["commit", "-qm", "sub"]);
+        let team = crate::project_config::load_project_config(&sub)
+            .expect("load")
+            .expect("config")
+            .orchestrations
+            .remove(0);
+        let target = Target::new(&sub, "One team", &team).expect("a repository");
+        let prepared = prepare(&target).expect("create");
+        let named = |dir: &Path, title: &str| TeamName {
+            dir: dir.to_path_buf(),
+            config: "team".to_string(),
+            title: title.to_string(),
+        };
+        let picked = picked_in(&named(&prepared.team_dir, "One team")).expect("noted");
+        assert!(same_path(&picked.dir, &sub));
+        assert_eq!(
+            (picked.config.as_str(), picked.title.as_str()),
+            ("team", "One team")
+        );
+        assert_eq!(picked_in(&named(&prepared.team_dir, "Another")), None);
+        assert_eq!(picked_in(&named(target.worktree_dir(), "One team")), None);
+        assert_eq!(picked_in(&named(&sub, "One team")), None);
     }
 
     fn output(dir: &Path, args: &[&str]) -> String {

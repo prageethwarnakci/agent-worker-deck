@@ -16557,31 +16557,34 @@ fn keep_held_trust_restores(
     // tab that stands for its own saved team (`own`,
     // [`own_saved_team_role_panes`]), each leave out one held team of the
     // same identity, and no more.
-    let mut standing: Vec<(std::borrow::Cow<'_, str>, &str, &str)> = session
+    let mut standing: Vec<SavedTeamIdentity> = session
         .panes
         .iter()
-        .filter_map(|live| live.orchestration.as_ref().map(saved_team_identity))
+        .filter_map(|live| live.orchestration.as_ref().map(SavedTeamIdentity::of))
         .collect();
     for (pane_id, meta) in &ui.pane_metadata {
         if own.contains(pane_id)
             && let Some(orch) = meta.orchestration.as_ref()
         {
-            take_one(&mut standing, &saved_team_identity(orch));
+            take_one(&mut standing, &SavedTeamIdentity::of(orch));
         }
     }
-    let held: Vec<config::SavedPane> = ui
+    let held: Vec<&config::SavedPane> = ui
         .pending_trust_restores
         .iter()
         .map(|pending| &pending.saved_pane)
         .chain(open)
         .chain(&ui.declined_trust_restores)
         .chain(&ui.held_saved_team_restores)
-        .filter(|held| {
-            held.orchestration
-                .as_ref()
-                .is_none_or(|orch| !take_one(&mut standing, &saved_team_identity(orch)))
-        })
-        .cloned()
+        .collect();
+    // Issue 114: a live team in its worktree leaves out one held under the
+    // folder it was picked in, too.
+    let replaced = team_start::replaced_by_live(standing, &held);
+    let held: Vec<config::SavedPane> = held
+        .into_iter()
+        .zip(replaced)
+        .filter(|(_, replaced)| !replaced)
+        .map(|(pane, _)| pane.clone())
         .collect();
     session.panes.extend(held);
     // Journal/restore/258: a carried pane a recorded live pane took over left
@@ -16839,7 +16842,12 @@ fn claim_rebuilt_tab(
     match unclaimed
         .iter()
         .position(|tab| saved_orchestration_rebuilt(snap, dir, std::iter::once(*tab)))
-    {
+        // Issue 114: else a tab in the worktree of a team picked in `dir`.
+        .or_else(|| {
+            unclaimed
+                .iter()
+                .position(|tab| team_start::tab_stands_for(*tab, snap))
+        }) {
         Some(index) => {
             unclaimed.remove(index);
             true
@@ -16935,8 +16943,14 @@ fn remember_tab_team(ui: &mut UiState, tab_manager: &TabManager, tab_index: usiz
                 .map(SavedTeamIdentity::of)
         }))
         .collect();
+    // Issue 114: after its own identities, the one it would have in the folder
+    // the user picked.
+    let picked: Vec<SavedTeamIdentity> = identities
+        .iter()
+        .filter_map(team_start::picked_identity)
+        .collect();
     let teams = &mut ui.orch_tab(*id).teams;
-    for identity in identities {
+    for identity in identities.into_iter().chain(picked) {
         if !teams.contains(&identity) {
             teams.push(identity);
         }
@@ -16962,10 +16976,14 @@ fn remember_orchestration_tab_teams(ui: &mut UiState, tab_manager: &TabManager) 
 /// The caller passes nothing for a tab that stands for a saved team of its
 /// own ([`OrchestrationTabUi::own_saved_team`]).
 fn consume_saved_teams_of_closed_tab(ui: &mut UiState, closed: &[SavedTeamIdentity]) {
-    if let Some(index) = ui.held_saved_team_restores.iter().position(|held| {
-        held.orchestration
-            .as_ref()
-            .is_some_and(|snap| closed.iter().any(|live| live.is(snap)))
+    // In the order of `closed`: a team's own folder before the folder it was
+    // picked in (issue 114).
+    if let Some(index) = closed.iter().find_map(|live| {
+        ui.held_saved_team_restores.iter().position(|held| {
+            held.orchestration
+                .as_ref()
+                .is_some_and(|snap| live.is(snap))
+        })
     }) {
         ui.held_saved_team_restores.remove(index);
     }
