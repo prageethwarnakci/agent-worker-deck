@@ -48,7 +48,7 @@ expression: buf
    │  a / c              restart notice: list / dismiss  cards                                           │    
    │  i / x              interrupted work: list / hide                                                   │    
    │  pageup / pagedown  scroll focused pane             b               show / hide agent badge         │    
-   │  v                  copy mode (select & copy)                                                       │    
+   │  v                  copy mode (select & copy)       ctrl+a          next card view                  │    
    │  ?                  toggle this help                                                                │    
    │  [close]                                                                                            │    
    │  press ? or esc to close                                                                            │    

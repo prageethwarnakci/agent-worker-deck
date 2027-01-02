@@ -3812,6 +3812,85 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** exact Claude prose beyond the discovered sentinel filename; exact elapsed-time text; multiple cards or density changes caused by terminal height.
 - **Platform coverage:** mac+linux.
 
+#### dashboard/card-views
+
+##### dashboard/card-views/001 — Ext 1 cards share divider lines; idle cards take one content line and a working card more.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** four cards draw five border rows that fill the column; each name is inside its card; an idle card's one line holds the directory and counters.
+- **Does not assert:** every split of the spare lines (unit tests in `ext1.rs`) or colours.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/002 — An Ext 1 dispatcher card keeps its `· Dispatcher` label after the name.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the name and label are on the first line inside the card, and a worker's line has no label.
+- **Does not assert:** how a dispatcher is detected (`dispatch/card-label/*`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/003 — Ext 1 counts the cards that do not fit as `+N more`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** a column that holds three of ten cards reads `+7 more`, and a selected card past them is drawn.
+- **Does not assert:** a wheel-moved window (`dashboard/card-views/007`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/004 — Ext 2 boxes have equal heights, the orchestrator's taking the remainder, down to 3 lines.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** box top and bottom rows at two column heights, with each name inside its box.
+- **Does not assert:** a column too short for 3-line boxes (`dashboard/card-views/007`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/005 — Ext 2 hides idle workers of an orchestration tab behind `+N idle`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the orchestrator, working, `Idle (delegated)`, `Observing`, warned and selected cards stay, cards keep their numbers, and a Dashboard hides nothing.
+- **Does not assert:** each kind of warning, question or background work.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/006 — The Ext 2 `+N idle` and `hide idle` lines are clickable toggles.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the hit test answers on the drawn line only, and toggling shows every card and hides the idle ones again.
+- **Does not assert:** the mouse event's route through the run loop (`dashboard/card-views/010`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/007 — The mouse wheel over the card column scrolls the cards in all three views and leaves the selection.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** one notch moves the window and it stays on later frames, the selected index is unchanged, the notch back restores the frame, and a notch outside the column is not taken.
+- **Does not assert:** the run loop's routing (`dashboard/card-views/011`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/008 — Classic is the card grid unchanged, and each tab keeps its own view.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** a deck in Classic, at start and after three `Ctrl+A`, matches `render_card_grid_to_buffer` cell for cell; an orchestration tab's view does not move the Dashboard's.
+- **Does not assert:** what upstream's grid itself draws (`dashboard/grid/*`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/009 — `Ctrl+A` changes the view in command mode and reaches the agent from a focused pane.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `handle_key_event` and `draw_frame` through `CopyModeSeam`).
+- **Agent:** none.
+- **Asserts:** the card grows to the column after `Ctrl+A`; in PaneInput the pane receives byte `0x01` and the view stays.
+- **Does not assert:** a rebound key.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/010 — `Ctrl+A` cycles an orchestration tab's three views in the real TUI, with the idle line clickable.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** `Ctrl+A` typed into a pane reaches it; Classic, Ext 1, Ext 2 and Classic follow in command mode; clicks open and close the idle cards; a digit reaches a hidden card; the tab keeps its view across a visit to the Dashboard.
+- **Does not assert:** exact card heights, or a real agent's statuses.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/card-views/011 — The mouse wheel over the card column scrolls the cards in the real TUI.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** cards past the column come into view and back, and the orchestrator's card stays the selected one.
+- **Does not assert:** the wheel over an agent's pane (`mode/scroll/*`).
+- **Platform coverage:** mac+linux.
+
 #### dashboard/lead-card
 
 ##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names, and the ` · Dispatcher` label, are bold light cyan, and a worker's name is not.

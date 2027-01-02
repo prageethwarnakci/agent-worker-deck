@@ -10,6 +10,8 @@
 mod content;
 mod ext1;
 mod ext2;
+#[cfg(test)]
+mod render_tests;
 
 use super::*;
 
