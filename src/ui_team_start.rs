@@ -1,14 +1,16 @@
 //! Issue 114: the start screen's side of [`crate::team_worktree`]. A team
-//! picked in a repository's main checkout is started once its worktree is
-//! ready, by sending the same `Action::SpawnPane` again with that folder, so
-//! the trust check and the published context read the worktree.
+//! picked in a repository's main checkout is first approved as it reads
+//! there; only then is its worktree prepared. Once that is ready the same
+//! `Action::SpawnPane` is sent again with that folder, so the trust check and
+//! the published context read the worktree too.
 //!
 //! A team in its worktree still stands for a saved team held under the folder
 //! it was picked in ([`picked_identity`]), as one opened in that folder does.
 //!
 //! While the worktree is prepared the form stays open and takes no input but
 //! `Esc`, which cancels. A worktree created here in which no team was then
-//! started (cancelled, not approved, refused) is removed again.
+//! started (cancelled, not approved, refused) is removed again, unless an
+//! agent works in it.
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
@@ -242,12 +244,33 @@ fn settle(ui: &mut UiState) {
 
 /// No team was started in `prepared`'s worktree.
 fn abandon(ui: &mut UiState, prepared: &Prepared) {
-    if let Some(created) = &prepared.created {
-        created.remove();
+    if let Some(created) = &prepared.created
+        && let Some(kept) = created.remove_unless_used(agent_dirs().as_deref())
+    {
+        say(ui, &kept);
     }
     if let Some(note) = &prepared.left_changed {
         say(ui, note);
     }
+}
+
+/// The folders the daemon's agents work in; `None` when it does not say.
+fn agent_dirs() -> Option<Vec<String>> {
+    let answer =
+        send_daemon_request_blocking(&crate::daemon_protocol::AttachRequest::ListAgents).ok()?;
+    if !answer.ok {
+        return None;
+    }
+    let dirs = answer.agent_records?.into_iter().flat_map(|agent| {
+        let team = match agent.tab_membership {
+            Some(TabMembership::Orchestration {
+                orchestration_cwd, ..
+            }) => orchestration_cwd,
+            _ => None,
+        };
+        [agent.cwd, team].into_iter().flatten()
+    });
+    Some(dirs.collect())
 }
 
 /// Add `note` after what the status line says.

@@ -460,3 +460,35 @@ fn team_009_an_unused_worktree_is_removed_only_while_it_holds_no_work() {
             .is_empty()
     );
 }
+
+/// Scenario: Ask to take back a worktree no team was started in while an agent works in it or in a folder inside it, and when the agents' folders are not known: both times it is kept and the reason is answered. With agents only elsewhere it is removed.
+#[spec("worktree/team/012")]
+#[test]
+fn team_012_a_worktree_an_agent_works_in_is_kept() {
+    let fx = Fixture::new("main");
+    let prepared = prepare(&fx.target("one")).expect("create");
+    let created = prepared.created.as_ref().expect("created");
+    let dir = prepared.team_dir.clone();
+    std::fs::create_dir(dir.join("sub")).expect("create");
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+
+    for inside in [text(&dir), text(&dir.join("sub"))] {
+        let kept = created.remove_unless_used(Some(&[inside]));
+        assert!(
+            kept.as_deref()
+                .is_some_and(|why| why.contains("an agent works in it")),
+            "{kept:?}"
+        );
+        assert!(dir.exists());
+    }
+    let kept = created.remove_unless_used(None);
+    assert!(
+        kept.as_deref()
+            .is_some_and(|why| why.contains("it is not known")),
+        "{kept:?}"
+    );
+    assert!(dir.exists());
+
+    assert_eq!(created.remove_unless_used(Some(&[text(&fx.repo)])), None);
+    assert!(!dir.exists());
+}

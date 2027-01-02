@@ -173,13 +173,17 @@ impl Target {
     /// Whether one of the folders live teams run in is this worktree or inside
     /// it.
     pub fn is_taken(&self, live_team_dirs: &[String]) -> bool {
-        let Ok(worktree) = std::fs::canonicalize(&self.worktree_dir) else {
-            return false;
-        };
-        live_team_dirs
-            .iter()
-            .any(|dir| std::fs::canonicalize(dir).is_ok_and(|dir| dir.starts_with(&worktree)))
+        any_inside(live_team_dirs, &self.worktree_dir)
     }
+}
+
+/// Whether one of `dirs` is `worktree` or inside it.
+fn any_inside(dirs: &[String], worktree: &Path) -> bool {
+    let Ok(worktree) = std::fs::canonicalize(worktree) else {
+        return false;
+    };
+    dirs.iter()
+        .any(|dir| std::fs::canonicalize(dir).is_ok_and(|dir| dir.starts_with(&worktree)))
 }
 
 /// A worktree [`prepare`] created, which [`Created::remove`] takes back when no
@@ -205,6 +209,24 @@ struct Copied {
 }
 
 impl Created {
+    /// [`Self::remove`], unless an agent works in the worktree. `agent_dirs`
+    /// are the folders agents work in; `None`, when that is not known, keeps
+    /// it. Answers what the user is told when it is kept for either reason.
+    pub fn remove_unless_used(&self, agent_dirs: Option<&[String]>) -> Option<String> {
+        let why = match agent_dirs {
+            None => "it is not known whether an agent works in it",
+            Some(dirs) if any_inside(dirs, &self.worktree_dir) => "an agent works in it",
+            Some(_) => {
+                self.remove();
+                return None;
+            }
+        };
+        Some(format!(
+            "The worktree {} was left: {why}.",
+            self.worktree_dir.to_string_lossy()
+        ))
+    }
+
     /// Remove the worktree and its branch, unless either holds work: `git
     /// worktree remove` refuses a changed tree, and the branch is deleted only
     /// while it still points where it was cut. A copied team file is not work:

@@ -6027,11 +6027,60 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Does not assert:** `Esc` while the worktree is prepared; closing the team; a real agent.
 - **Platform coverage:** mac+linux.
 
-##### worktree/team/011 — A declined trust review removes the worktree created for it.
+##### worktree/team/011 — Nothing of the project runs before its review is approved.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
 - **Agent:** none.
-- **Asserts:** the worktree exists while the review is open; `Esc` removes it and its branch and starts nothing; approving the next time starts both roles and keeps the worktree.
+- **Asserts:** with a `devbox.json`, a stand-in `devbox`, and an ssh command and checkout filter in the repository's git configuration, there is no worktree, branch or run of any of them while the review is open or after `Esc`; approving runs all three and starts both roles in the worktree.
 - **Does not assert:** a reused worktree, which is not removed (`worktree/team/003`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/012 — A worktree an agent works in is not removed.
+- **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
+- **Agent:** none.
+- **Asserts:** kept, with the reason, when an agent's folder is the worktree or inside it and when the folders are not known; removed when agents are only elsewhere.
+- **Does not assert:** the daemon's answer (`worktree/team/018`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/013 — A save leaves out one held team of the picked folder.
+- **Layer:** L1 (`src/ui.rs` unit tests, a real repository and team worktree in a tempdir with a mock pane controller).
+- **Agent:** none.
+- **Asserts:** one for one by the picked folder, the worktree's own first; another title or folder stays.
+- **Does not assert:** the TUI's startup restore.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/014 — Closing the tab consumes one held team of the picked folder.
+- **Layer:** L1 (`src/ui.rs` unit tests, a real repository and team worktree in a tempdir with a mock pane controller).
+- **Agent:** none.
+- **Asserts:** one for one by the picked folder, the worktree's own first; another title or folder stays.
+- **Does not assert:** the worktree on disk (`worktree/team/016`).
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/015 — A rebuilt tab holds one saved team of the picked folder.
+- **Layer:** L1 (`src/ui.rs` unit tests, a real repository and team worktree in a tempdir with a mock pane controller).
+- **Agent:** none.
+- **Asserts:** one of two alike is claimed; another title or folder claims none.
+- **Does not assert:** a real daemon restart.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/016 — Closing a team keeps its worktree.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** after Ctrl+W on the team's tab the roles are gone and the worktree and branch stay.
+- **Does not assert:** `worktree reclaim`.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/017 — Esc while preparing leaves no worktree.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** with the preparation held in a stand-in `devbox`, `Esc` cancels, and the worktree and branch are removed once it ends.
+- **Does not assert:** cancelling during the fetch or checkout.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/018 — A cancelled start keeps a worktree an agent works in.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_team_worktree.rs`, the real TUI on a committed copy of the `config-trust` fixture, whose roles are `cat` stand-ins).
+- **Agent:** none.
+- **Asserts:** an agent another client started in the worktree keeps it and its branch, and the status line says so.
+- **Does not assert:** a daemon that does not answer (`worktree/team/012`).
 - **Platform coverage:** mac+linux.
 
 #### worktree/reclaim

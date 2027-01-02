@@ -15349,12 +15349,6 @@ fn dispatch_action(
             if pane.is_available() {
                 let dir_str = req.dir.display().to_string();
 
-                // Issue 114: first its worktree, which sends this action again.
-                if let Some(target) = team_start::target(&req) {
-                    team_start::begin(ui, target, req, submitted_orchestration_form);
-                    return Flow::Continue;
-                }
-
                 // PRD #1885: an orchestration opens only when the daemon says its
                 // commands and prompts are approved as they now read, and what
                 // opens is exactly that text. Otherwise the trust prompt asks
@@ -15405,6 +15399,15 @@ fn dispatch_action(
                             return Flow::Continue;
                         }
                     }
+                }
+
+                // Issue 114: its worktree, which sends this action again and is
+                // checked as the picked folder was. Only after that check:
+                // making a worktree runs what the repository's git
+                // configuration and `devbox.json` name.
+                if let Some(target) = team_start::target(&req) {
+                    team_start::begin(ui, target, req, submitted_orchestration_form);
+                    return Flow::Continue;
                 }
 
                 // Orchestration path — manage own panes, no agent pane.
@@ -63157,6 +63160,191 @@ mod tests {
             serde_json::to_value(&ui.held_saved_team_restores).unwrap(),
             serde_json::to_value(vec![titled_saved_team("/p", "team", Some("Live"))]).unwrap(),
             "closing the tab consumes one held team, not both"
+        );
+    }
+
+    /// A repository with a team file, and the worktree its team titled `One`
+    /// was given.
+    #[cfg(unix)]
+    struct PickedTeam {
+        _sandbox: tempfile::TempDir,
+        picked: String,
+        worktree: String,
+        elsewhere: String,
+    }
+
+    #[cfg(unix)]
+    impl PickedTeam {
+        fn new() -> Self {
+            let sandbox = crate::test_temp::tempdir().expect("tempdir");
+            let root = std::fs::canonicalize(sandbox.path()).expect("canonicalize");
+            let (repo, elsewhere) = (root.join("proj"), root.join("other"));
+            std::fs::create_dir(&repo).expect("create repo");
+            std::fs::create_dir(&elsewhere).expect("create the other folder");
+            let git = |args: &[&str]| {
+                let out = crate::git_env::fixture_git(&repo, &root)
+                    .args(args)
+                    .output()
+                    .expect("run git");
+                assert!(out.status.success(), "git {args:?}: {out:?}");
+            };
+            std::fs::write(
+                repo.join(".dot-agent-deck.toml"),
+                "[[orchestrations]]\nname = \"team\"\n\n[[orchestrations.roles]]\n\
+                 name = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n",
+            )
+            .expect("write config");
+            git(&["init", "-q"]);
+            git(&["add", ".dot-agent-deck.toml"]);
+            git(&["commit", "-qm", "init"]);
+            let chosen = load_project_config(&repo)
+                .expect("load")
+                .expect("config")
+                .orchestrations
+                .remove(0);
+            let target =
+                crate::team_worktree::Target::new(&repo, "One", &chosen).expect("a repository");
+            let prepared = crate::team_worktree::prepare(&target).expect("create");
+            let text = |path: &Path| path.to_str().expect("UTF-8").to_string();
+            Self {
+                picked: text(&repo),
+                worktree: text(&prepared.team_dir),
+                elsewhere: text(&elsewhere),
+                _sandbox: sandbox,
+            }
+        }
+
+        /// The saved team `team` titled `title`, held under `dir`.
+        fn held(&self, dir: &str, title: &str) -> config::SavedPane {
+            titled_saved_team(dir, "team", Some(title))
+        }
+
+        /// A UI with the worktree's team open in a tab titled `One`.
+        fn open_tab(&self) -> (UiState, TabManager, usize) {
+            let mut tab_manager = TabManager::new(Arc::new(OpenTabPC::new()));
+            let (tab_idx, _) = tab_manager
+                .open_orchestration_tab(
+                    &orch_config_local("team"),
+                    &self.worktree,
+                    None,
+                    Some("One"),
+                    (24, 80),
+                )
+                .expect("open the team's tab");
+            let mut ui = default_ui();
+            remember_tab_team(&mut ui, &tab_manager, tab_idx);
+            (ui, tab_manager, tab_idx)
+        }
+    }
+
+    #[cfg(unix)]
+    fn as_json(panes: &[config::SavedPane]) -> serde_json::Value {
+        serde_json::to_value(panes).expect("serialize")
+    }
+
+    /// Scenario: a team works in its worktree while saved teams are held. A
+    /// session save keeps the live team and leaves out one held under the
+    /// folder it was picked in, keeping a second alike, one under another
+    /// title and one of another folder; a held team of the worktree itself is
+    /// the one left out when there is one.
+    #[cfg(unix)]
+    #[spec("worktree/team/013")]
+    #[test]
+    fn team_013_a_save_leaves_out_one_held_team_of_the_picked_folder() {
+        let team = PickedTeam::new();
+        let picked = team.held(&team.picked, "One");
+        let renamed = team.held(&team.picked, "Two");
+        let other = team.held(&team.elsewhere, "One");
+        let own = team.held(&team.worktree, "One");
+        let live = own.clone();
+        let saved = |held: Vec<config::SavedPane>| {
+            let mut ui = default_ui();
+            ui.held_saved_team_restores = held;
+            let mut session = config::SavedSession {
+                panes: vec![live.clone()],
+                ..Default::default()
+            };
+            keep_held_trust_restores(&ui, &HashSet::new(), &mut session);
+            as_json(&session.panes)
+        };
+
+        assert_eq!(
+            saved(vec![picked.clone(), picked.clone()]),
+            as_json(&[live.clone(), picked.clone()])
+        );
+        assert_eq!(
+            saved(vec![renamed.clone(), other.clone()]),
+            as_json(&[live.clone(), renamed, other])
+        );
+        assert_eq!(
+            saved(vec![picked.clone(), own]),
+            as_json(&[live.clone(), picked])
+        );
+    }
+
+    /// Scenario: the person closes the tab of a team working in its worktree.
+    /// One held team of the folder it was picked in goes with it, and a second
+    /// alike, one under another title and one of another folder stay; a held
+    /// team of the worktree itself goes first.
+    #[cfg(unix)]
+    #[spec("worktree/team/014")]
+    #[test]
+    fn team_014_closing_the_tab_consumes_one_held_team_of_the_picked_folder() {
+        use tokio::sync::RwLock;
+        let team = PickedTeam::new();
+        let picked = team.held(&team.picked, "One");
+        let renamed = team.held(&team.picked, "Two");
+        let other = team.held(&team.elsewhere, "One");
+        let own = team.held(&team.worktree, "One");
+        let left = |held: Vec<config::SavedPane>| {
+            let (mut ui, mut tab_manager, tab_idx) = team.open_tab();
+            ui.held_saved_team_restores = held;
+            let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+            close_tab_by_index(tab_idx, &mut ui, &state, &mut tab_manager, false);
+            assert_eq!(tab_manager.tab_count(), 1, "precondition: the tab closed");
+            as_json(&ui.held_saved_team_restores)
+        };
+
+        assert_eq!(
+            left(vec![picked.clone(), picked.clone()]),
+            as_json(std::slice::from_ref(&picked))
+        );
+        assert_eq!(
+            left(vec![renamed.clone(), other.clone()]),
+            as_json(&[renamed, other])
+        );
+        assert_eq!(left(vec![picked.clone(), own]), as_json(&[picked]));
+    }
+
+    /// Scenario: a start finds the tab the daemon rebuilt for a team in its
+    /// worktree and two saved teams alike under the folder it was picked in:
+    /// the tab holds one and the other is carried. A tab under another title,
+    /// or a saved team of another folder, is matched with nothing.
+    #[cfg(unix)]
+    #[spec("worktree/team/015")]
+    #[test]
+    fn team_015_a_rebuilt_tab_holds_one_saved_team_of_the_picked_folder() {
+        let team = PickedTeam::new();
+        let picked = team.held(&team.picked, "One");
+        let other = team.held(&team.elsewhere, "One");
+        let carried = |saved: &[config::SavedPane], title: &str| {
+            let tab = (title, team.worktree.as_str(), "team");
+            as_json(&carried_saved_teams(
+                saved,
+                &HashSet::new(),
+                std::iter::once(tab),
+            ))
+        };
+
+        let alike = [picked.clone(), picked.clone()];
+        assert_eq!(
+            carried(&alike, "One"),
+            as_json(std::slice::from_ref(&picked))
+        );
+        assert_eq!(carried(&alike, "Two"), as_json(&alike));
+        assert_eq!(
+            carried(std::slice::from_ref(&other), "One"),
+            as_json(std::slice::from_ref(&other))
         );
     }
 
