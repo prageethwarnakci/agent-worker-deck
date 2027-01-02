@@ -91,11 +91,6 @@ enum CardDensity {
     Compact,  // 6 rows: 1 prompt, 1 tool
     Normal,   // 9 rows: 1 prompt, 3 tools
     Spacious, // 11 rows: 3 prompts, 3 tools
-    /// A card of this many rows with both its border lines, sized by the deck's
-    /// grid (issue #104): it holds what fits, in the order
-    /// [`CardDensity::max_tools`] and [`CardDensity::max_prompts`] give. A card
-    /// of `h` lines in the grid, divider included, is `Sized(h + 1)`.
-    Sized(u16),
 }
 
 impl CardDensity {
@@ -116,14 +111,7 @@ impl CardDensity {
     /// a CONDITIONAL status row (`Orphaned`, the Blocked reason): those are
     /// fitted inside this height by `fit_card_rows` (issue #1368), because
     /// every card in a grid row shares one height.
-    ///
-    /// A [`CardDensity::Sized`] card is the other way round: the grid gives the
-    /// height and the content follows. At 3, 6, 9 and 11 rows it holds what
-    /// Minimal, Compact, Normal and Spacious hold.
     fn card_height(self) -> u16 {
-        if let CardDensity::Sized(rows) = self {
-            return rows;
-        }
         let prompts = self.max_prompts() as u16;
         let tools = self.max_tools() as u16;
         let separator = u16::from(self.has_separator());
@@ -136,8 +124,6 @@ impl CardDensity {
             CardDensity::Minimal => 0,
             CardDensity::Compact => 1,
             CardDensity::Normal | CardDensity::Spacious => 3,
-            // After the name, `Dir:` and the last prompt.
-            CardDensity::Sized(rows) => usize::from(rows.saturating_sub(5)).min(3),
         }
     }
 
@@ -146,20 +132,12 @@ impl CardDensity {
             CardDensity::Minimal => 0,
             CardDensity::Compact | CardDensity::Normal => 1,
             CardDensity::Spacious => 3,
-            // The last prompt comes before the tool lines, the other two after
-            // them and the separator.
-            CardDensity::Sized(rows) if rows < 5 => 0,
-            CardDensity::Sized(rows) => 1 + usize::from(rows.saturating_sub(9)).min(2),
         }
     }
 
     /// Whether the card draws a blank row between its prompts and its tools.
     fn has_separator(self) -> bool {
-        match self {
-            CardDensity::Normal | CardDensity::Spacious => true,
-            CardDensity::Sized(rows) => rows >= 9,
-            CardDensity::Minimal | CardDensity::Compact => false,
-        }
+        matches!(self, CardDensity::Normal | CardDensity::Spacious)
     }
 }
 
@@ -205,48 +183,94 @@ const BORDERED_CARD_ROWS: u16 = 3;
 /// content (issue #104).
 const MIN_CARD_LINES: u16 = 2;
 
-/// With this many lines or fewer on its shortest card, a column writes number,
-/// name and status on every card's divider (issue #104).
-const COMPACT_CARD_LINES: u16 = 3;
+/// A card of this many lines or more, divider included, labels its directory
+/// `Dir:` (issue #104).
+const LABELLED_DIR_CARD_LINES: u16 = 4;
 
 /// The height of each card row, top to bottom, where `lead_rows` says which
-/// rows hold an orchestrator's or a dispatcher's card and the rows share
-/// `lines` lines, the column's closing line not among them (issue #104). The
-/// caller passes no more than `lines / MIN_CARD_LINES` rows.
+/// rows hold an orchestrator's or a dispatcher's card, `active_rows` which hold
+/// a card that is not at rest ([`card_is_active`]), and the rows share `lines`
+/// lines, the column's closing line not among them (issue #104). The caller
+/// passes no more than `lines / MIN_CARD_LINES` rows.
 ///
-/// A lead row counts as two. With `W` worker rows and `D` lead rows a lead
-/// takes `lines * 2 / (W + 2D)` lines, rounded half up and capped so that each
-/// worker row keeps [`MIN_CARD_LINES`], and the workers split the rest, the earlier ones
-/// taking the odd lines. Where the rows are all of one kind they split `lines`
-/// the same way.
-fn card_row_heights(lines: u16, lead_rows: &[bool]) -> Vec<u16> {
+/// While a worker row is active, every row starts at [`MIN_CARD_LINES`] and
+/// shares out the spare lines: with `A` active worker rows and `D` lead rows
+/// the leads together take `spare * 2D / (A + 2D)`, rounded half up, whether or
+/// not they are active, and the active rows split the rest. An idle worker row
+/// takes none.
+///
+/// While none is, a lead row counts as two. With `W` worker rows and `D` lead
+/// rows a lead takes `lines * 2 / (W + 2D)` lines, rounded half up and capped so
+/// that each worker row keeps [`MIN_CARD_LINES`], and the workers split the
+/// rest. Where the rows are all of one kind they split `lines` the same way.
+///
+/// In both, the earlier of the rows that split a number take its odd lines.
+fn card_row_heights(lines: u16, lead_rows: &[bool], active_rows: &[bool]) -> Vec<u16> {
     let lines = usize::from(lines);
+    let min = usize::from(MIN_CARD_LINES);
     let leads = lead_rows.iter().filter(|lead| **lead).count();
     let workers = lead_rows.len() - leads;
-    let (lead, rest, sharers) = if leads == 0 || workers == 0 {
-        (0, lines, lead_rows.len())
-    } else {
-        let shares = workers + 2 * leads;
-        let kept = workers * usize::from(MIN_CARD_LINES);
-        let lead = ((4 * lines + shares) / (2 * shares)).min(lines.saturating_sub(kept) / leads);
-        (lead, lines.saturating_sub(leads * lead), workers)
-    };
-    // Whether the lead rows take `lead` and stay out of the split.
-    let apart = leads > 0 && workers > 0;
-    let mut sharer = 0;
-    lead_rows
+    let active: Vec<bool> = lead_rows
         .iter()
-        .map(|is_lead| {
-            let height = if *is_lead && apart {
-                lead
-            } else {
-                let height = rest / sharers + usize::from(sharer < rest % sharers);
-                sharer += 1;
-                height
-            };
-            u16::try_from(height).unwrap_or(u16::MAX)
-        })
+        .zip(active_rows)
+        .map(|(lead, active)| !lead && *active)
+        .collect();
+    let growing = active.iter().filter(|active| **active).count();
+
+    let heights: Vec<usize> = if growing > 0 {
+        let spare = lines.saturating_sub(lead_rows.len() * min);
+        let shares = growing + 2 * leads;
+        let to_leads = (4 * leads * spare + shares) / (2 * shares);
+        let mut lead_parts = even_split(to_leads, leads);
+        let mut active_parts = even_split(spare - to_leads, growing);
+        lead_rows
+            .iter()
+            .zip(&active)
+            .map(|(lead, active)| {
+                let part = if *lead {
+                    lead_parts.next()
+                } else if *active {
+                    active_parts.next()
+                } else {
+                    None
+                };
+                min + part.unwrap_or(0)
+            })
+            .collect()
+    } else {
+        // Whether the lead rows take `lead` and stay out of the split.
+        let apart = leads > 0 && workers > 0;
+        let (lead, rest, sharers) = if apart {
+            let shares = workers + 2 * leads;
+            let kept = workers * min;
+            let lead =
+                ((4 * lines + shares) / (2 * shares)).min(lines.saturating_sub(kept) / leads);
+            (lead, lines.saturating_sub(leads * lead), workers)
+        } else {
+            (0, lines, lead_rows.len())
+        };
+        let mut parts = even_split(rest, sharers);
+        lead_rows
+            .iter()
+            .map(|is_lead| {
+                if *is_lead && apart {
+                    lead
+                } else {
+                    parts.next().unwrap_or(0)
+                }
+            })
+            .collect()
+    };
+    heights
+        .into_iter()
+        .map(|height| u16::try_from(height).unwrap_or(u16::MAX))
         .collect()
+}
+
+/// `total` in `parts` parts that differ by at most one, the earlier ones taking
+/// the odd units.
+fn even_split(total: usize, parts: usize) -> impl Iterator<Item = usize> {
+    (0..parts).map(move |part| total / parts + usize::from(part < total % parts))
 }
 
 /// Whether `rows` card rows of [`MIN_CARD_LINES`] and the closing line fit in
@@ -24810,6 +24834,61 @@ fn card_reads_observing(
     !ended && session.reads_observing(observing_agents, declared)
 }
 
+/// Whether `session`'s card takes a share of the column's spare lines (issue
+/// #104). A card is at rest, and two lines while others are active, only when
+/// it reads idle (any idle form) or has no agent and it has no background work,
+/// warning or waiting question. An exited role's card is not at rest.
+///
+/// The warnings are the status rows and the held marker
+/// [`render_card_with_seat`] draws, and have to be kept in step with it.
+fn card_is_active(
+    ui: &UiState,
+    observing_agents: &HashSet<String>,
+    session: &SessionState,
+    now: DateTime<Utc>,
+) -> bool {
+    let pane_id = session.pane_id.as_deref();
+    let ended = pane_id.is_some_and(|pane_id| {
+        ended_role_for(
+            ui,
+            pane_id,
+            session.agent_id.as_deref(),
+            &session.incarnation,
+        )
+        .is_some()
+    });
+    if ended
+        || session.orchestration_orphaned
+        || session.input_held_notice().is_some()
+        || session
+            .card_inbox()
+            .and_then(|inbox| inbox.attention_words())
+            .is_some()
+    {
+        return true;
+    }
+    let delegated = card_reads_delegated(ui, &ui.delegated_panes, session);
+    if !delegated && card_reads_observing(ui, observing_agents, session) {
+        return true;
+    }
+    let has_agent = session.agent_type != AgentType::None
+        || pane_id
+            .and_then(|pane_id| ui.pane_declared_agent.get(pane_id))
+            .is_some_and(|declared| *declared != AgentType::None);
+    // A card with no agent shows no status, question or background work.
+    has_agent
+        && (!matches!(session.status, SessionStatus::Idle | SessionStatus::Unknown)
+            || session.pending_question.is_some()
+            || session.delivery_notice().is_some()
+            || session.status_reason().is_some()
+            || session.inbox_notice().is_some()
+            || session.shown_restore_warning().is_some()
+            || session
+                .background_work()
+                .and_then(|work| background_work_label(&work, now))
+                .is_some())
+}
+
 /// Whether `session`'s card reads `Idle (delegated)`: it owes a report, and,
 /// as for [`card_reads_observing`], its role's agent has not exited.
 fn card_reads_delegated(
@@ -25976,7 +26055,8 @@ mod deck_attention_tests {
 ///   screen.
 /// * **Nothing is hidden silently, and the column does not scroll** (issue
 ///   #104). Every card is boxed, cards one above another share a divider and
-///   one line closes each column. Cards are sized by [`card_row_heights`];
+///   one line closes each column. Cards are sized by [`card_row_heights`], by
+///   what each is doing;
 ///   where not every card row fits at [`MIN_CARD_LINES`], the rows that do are
 ///   drawn, the selected card's among them, and a `+K more` line counts the
 ///   cards left out.
@@ -26023,10 +26103,19 @@ fn render_card_grid(
     // The card rows drawn, as (row index, height).
     let lines = usize::from(available_for_cards);
     let shown: Vec<(usize, u16)> = if card_rows_fit(lead_rows.len(), available_for_cards) {
-        card_row_heights(available_for_cards.saturating_sub(1), &lead_rows)
-            .into_iter()
-            .enumerate()
-            .collect()
+        let active: Vec<bool> = sessions
+            .iter()
+            .map(|session| card_is_active(ui, observing_agents, session, now))
+            .collect();
+        let active_rows: Vec<bool> = active.chunks(cols).map(|row| row.contains(&true)).collect();
+        card_row_heights(
+            available_for_cards.saturating_sub(1),
+            &lead_rows,
+            &active_rows,
+        )
+        .into_iter()
+        .enumerate()
+        .collect()
     } else {
         // Two lines are the closing line's and the `+K more` line's.
         let min = usize::from(MIN_CARD_LINES);
@@ -26054,16 +26143,6 @@ fn render_card_grid(
     let hidden = sessions.len() - drawn;
     let cards_lines: usize = shown.iter().map(|(_, height)| usize::from(*height)).sum();
     let more_line = hidden > 0 && lines > cards_lines + 1;
-    // A column is compact as a whole, by its shortest card.
-    let compact: Vec<bool> = (0..cols)
-        .map(|col| {
-            shown
-                .iter()
-                .filter(|(row, _)| col < all_rows[*row].len())
-                .any(|(_, height)| *height <= COMPACT_CARD_LINES)
-        })
-        .collect();
-
     let title = Paragraph::new(deck_title_line(
         sessions.len(),
         total_sessions,
@@ -26092,11 +26171,8 @@ fn render_card_grid(
         );
     }
 
-    for (vi, (row_index, height)) in shown.iter().enumerate() {
+    for (vi, (row_index, _)) in shown.iter().enumerate() {
         let (row, ids) = (all_rows[*row_index], all_row_ids[*row_index]);
-        // The card's own bottom border is the next card's divider, or the
-        // column's closing line.
-        let density = CardDensity::Sized(height.saturating_add(1));
         let col_constraints: Vec<Constraint> = (0..cols)
             .map(|_| Constraint::Ratio(1, cols as u32))
             .collect();
@@ -26197,7 +26273,6 @@ fn render_card_grid(
                 })
                 .filter(|line| line.y + 1 < area.bottom());
             let boxed = BoxedCard {
-                compact: compact[col_idx],
                 first: vi == 0,
                 below_selected: vi > 0
                     && ui.selected_index == Some(shown[vi - 1].0 * cols + col_idx),
@@ -26234,7 +26309,9 @@ fn render_card_grid(
                 display_name,
                 kind_label,
                 card_number,
-                density,
+                // A card the grid boxes is filled by its height, not by a
+                // density ([`render_boxed_card_content`]).
+                CardDensity::Compact,
                 // PRD #341 M4: the live deck's mode, so the seam that pins the
                 // selection accent and the running app cannot disagree.
                 ui.mode,
@@ -33794,8 +33871,6 @@ fn card_border_glyph(is_selected: bool, mode: UiMode) -> (BorderType, Modifier) 
 /// divider line and its content; it has no bottom border of its own.
 #[derive(Debug, Clone, Copy)]
 struct BoxedCard {
-    /// Number, name and status go on the divider.
-    compact: bool,
     /// Whether the card opens its column, so that its top is a border rather
     /// than a divider.
     first: bool,
@@ -33917,7 +33992,9 @@ fn render_ended_role_card_in(
         );
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    paint_card_divider_of(frame, area, boxed, is_selected, mode);
+    if let Some(boxed) = boxed {
+        paint_card_divider(frame, area, boxed, is_selected, mode);
+    }
     if let Some(closing) = boxed.and_then(|boxed| boxed.closing) {
         let line = Block::default()
             .borders(Borders::BOTTOM | Borders::LEFT | Borders::RIGHT)
@@ -34296,7 +34373,6 @@ fn render_card_with_seat(
         session.tool_count as usize,
     );
 
-    let compact = boxed.is_some_and(|boxed| boxed.compact);
     let title_spans = truncate_styled_segments(title_segments, max_title);
     let mut chip = vec![Span::styled(status_text, status_style)];
     if let Some(marker) = &held_marker {
@@ -34311,8 +34387,8 @@ fn render_card_with_seat(
         .border_style(border_style)
         .title_alignment(ratatui::layout::Alignment::Left)
         .title(Line::from(chip).alignment(ratatui::layout::Alignment::Right));
-    // A compact card's left title is its number and name, set below.
-    if !compact {
+    // A boxed card's left title is its number and name, set below.
+    if boxed.is_none() {
         block = block.title(Line::from(title_spans));
     }
     let badge_title =
@@ -34321,29 +34397,11 @@ fn render_card_with_seat(
     let stats_title = stats_title.map(|stats| {
         Line::from(Span::styled(stats, text_primary())).alignment(ratatui::layout::Alignment::Right)
     });
-    // Where the grid boxes the card there is no bottom border of its own: the
-    // counters go on the column's closing line, or on the card's last row
-    // where that is free.
-    let mut footer: Option<Block<'_>> = None;
-    let mut spare_footer: Vec<Line<'_>> = Vec::new();
-    match boxed {
-        Some(BoxedCard {
-            closing: Some(_), ..
-        }) => {
-            let mut line = Block::default()
-                .borders(Borders::BOTTOM | Borders::LEFT | Borders::RIGHT)
-                .border_type(border_type)
-                .border_style(border_style);
-            for title in badge_title.into_iter().chain(stats_title) {
-                line = line.title_bottom(title);
-            }
-            footer = Some(line);
-        }
-        Some(_) => spare_footer.extend(badge_title.into_iter().chain(stats_title)),
-        None => {
-            for title in badge_title.into_iter().chain(stats_title) {
-                block = block.title_bottom(title);
-            }
+    // A card the grid boxes has no bottom border of its own, so it places
+    // these inside it ([`render_boxed_card_content`]).
+    if boxed.is_none() {
+        for title in badge_title.into_iter().chain(stats_title) {
+            block = block.title_bottom(title);
         }
     }
 
@@ -34556,18 +34614,9 @@ fn render_card_with_seat(
             .background_work()
             .and_then(|work| background_work_label(&work, now))
     };
-    // Issue #104: a compact card has its name on the divider, and inside it the
-    // agent and directory, the last prompt and the newest tool calls.
-    if compact {
-        // What a person has to know first: a lost role, then a question, then
-        // the other reasons.
-        let question = question_badge.map(|badge| (badge, question_style));
-        let mut attention = attention.into_iter();
-        let warning = if is_orphaned {
-            attention.next()
-        } else {
-            question.or_else(|| attention.next())
-        };
+    // Issue #104: a card the grid boxes has its number, name and status on the
+    // divider, at every height.
+    if let Some(boxed) = boxed {
         let prefix = format!(" {sel_prefix}{num_prefix}");
         let marker = liveness_marker.trim_end();
         // One column parts the name from the border.
@@ -34582,92 +34631,37 @@ fn render_card_with_seat(
         ];
         block = block.title(Line::from(truncate_styled_segments(title, max_title)));
         frame.render_widget(block, area);
-        paint_card_divider_of(frame, area, boxed, is_selected, mode);
-
-        // One column each side parts the content from the border.
-        let content = Rect {
-            x: inner.x.saturating_add(1),
-            width: inner.width.saturating_sub(2),
-            ..inner
-        };
-        let width = usize::from(content.width);
-        let rows = usize::from(content.height);
-        let gap = CARD_NAME_ROW_GAP.len();
-        // The full inbox line, or the pending count where that leaves the rest
-        // of the line too little.
-        let inbox = session
-            .card_inbox()
-            .filter(|_| !is_placeholder)
-            .and_then(|inbox| {
-                let readable = width.saturating_sub(CARD_WARNING_READABLE + gap);
-                inbox
-                    .full_text()
-                    .filter(|line| drawn_width(line) <= readable)
-                    .or_else(|| inbox.short_text())
-                    .or_else(|| inbox.full_text())
-            });
-        let room = inbox
-            .as_deref()
-            .map_or(width, |line| width.saturating_sub(drawn_width(line) + gap));
+        paint_card_divider(frame, area, boxed, is_selected, mode);
+        if let Some(closing) = boxed.closing {
+            let line = Block::default()
+                .borders(Borders::BOTTOM | Borders::LEFT | Borders::RIGHT)
+                .border_type(border_type)
+                .border_style(border_style);
+            frame.render_widget(line, closing);
+        }
         let agent = (show_badge && !is_placeholder).then(|| {
             (
                 agent_badge_text(&shown_agent_type, session.model().as_deref()),
                 badge_style,
             )
         });
-        // A warning takes the directory's place, and the agent's too where it
-        // would otherwise be cut.
-        let agent = agent.filter(|(agent, _)| {
-            warning
-                .as_ref()
-                .is_none_or(|(text, _)| drawn_width(agent) + gap + drawn_width(text) <= room)
-        });
-        let first: Vec<(String, Style)> = agent
-            .into_iter()
-            .flat_map(|agent| [agent, (CARD_NAME_ROW_GAP.to_string(), Style::default())])
-            .chain([
-                warning.unwrap_or_else(|| (text_beside_inbox_line(&cwd_display), text_primary()))
-            ])
-            .collect();
-        let right = inbox
-            .map(|line| {
-                vec![Span::styled(
-                    line,
-                    text_primary().add_modifier(Modifier::BOLD),
-                )]
-            })
-            .unwrap_or_default();
-        let mut lines = vec![spread_spans(
-            truncate_styled_segments(first, room),
-            right,
-            width,
-        )];
-        let prompt = if is_placeholder {
-            Some("Launch an agent to get started".to_string())
-        } else {
-            collect_recent_prompts(session, 1).pop().map(|prompt| {
-                format!(
-                    "Prmt: {}",
-                    truncate_with_ellipsis(&prompt, width.saturating_sub(6))
-                )
-            })
-        };
-        lines.extend(prompt.map(|prompt| Line::from(Span::styled(prompt, text_primary()))));
-        let tools = rows.saturating_sub(lines.len()).min(CARD_COMPACT_TOOLS);
-        lines.extend(recent_tool_lines(session, tools));
-        // Background work only takes a row nothing else wants.
-        if lines.len() < rows
-            && let Some(text) = background
-        {
-            lines.push(Line::from(Span::styled(
-                truncate_with_ellipsis(&text, width),
-                text_primary(),
-            )));
-        }
-        let used = lines.len().min(rows);
-        lines.truncate(rows);
-        frame.render_widget(Paragraph::new(lines), content);
-        finish_card(frame, inner, used, boxed, footer, spare_footer);
+        render_boxed_card_content(
+            frame,
+            inner,
+            BoxedContent {
+                session,
+                is_placeholder,
+                agent,
+                cwd: text_beside_inbox_line(&cwd_display),
+                attention,
+                wrapped_notice,
+                wrapped_warning,
+                wrapped_hold,
+                question: question_badge.map(|badge| (badge, question_style)),
+                background,
+                elapsed,
+            },
+        );
         return;
     }
 
@@ -34760,7 +34754,7 @@ fn render_card_with_seat(
     // A 3-row card has one inner row: name, inbox line, then `Dir:`, dropped
     // right to left. A status row takes `Dir:`'s place (issue #1568). A lead
     // card drops in the same order but draws the line last, at the right edge.
-    let fold_dir = boxed.is_none() && area.height == 3;
+    let fold_dir = area.height == 3;
     let folded_status = if fold_dir && !status_lines.is_empty() {
         Some(status_lines.remove(0))
     } else {
@@ -34853,7 +34847,6 @@ fn render_card_with_seat(
         name_spans.push(line);
     }
     frame.render_widget(block, area);
-    paint_card_divider_of(frame, area, boxed, is_selected, mode);
 
     let mut lines: Vec<Line<'_>> = vec![Line::from(name_spans)];
     if plan.dir && !fold_dir {
@@ -34888,53 +34881,298 @@ fn render_card_with_seat(
     }
     lines.extend(tool_lines);
 
-    let used = lines.len();
     let content = Paragraph::new(lines);
     frame.render_widget(content, inner);
-    finish_card(frame, inner, used, boxed, footer, spare_footer);
 }
 
-/// [`paint_card_divider`] for a card the grid boxes, and nothing for another.
-fn paint_card_divider_of(
-    frame: &mut Frame,
-    area: Rect,
-    boxed: Option<BoxedCard>,
-    is_selected: bool,
-    mode: UiMode,
-) {
-    if let Some(boxed) = boxed {
-        paint_card_divider(frame, area, boxed, is_selected, mode);
-    }
+/// What [`render_boxed_card_content`] fills a card with, as
+/// [`render_card_with_seat`] gathered it.
+struct BoxedContent<'a> {
+    session: &'a SessionState,
+    is_placeholder: bool,
+    /// The agent badge, where the card shows one.
+    agent: Option<(String, Style)>,
+    cwd: String,
+    /// The status rows' text, in the order a card gives them.
+    attention: Vec<(String, Style)>,
+    /// Which of `attention` wrap over several rows, and the last of the three
+    /// breaks at words.
+    wrapped_notice: Option<usize>,
+    wrapped_warning: Option<usize>,
+    wrapped_hold: Option<usize>,
+    question: Option<(String, Style)>,
+    background: Option<String>,
+    elapsed: String,
 }
 
-/// Draw what a boxed card has below its content (issue #104): the column's
-/// closing line under its last card, and the counters of any other card on its
-/// last row where `used` rows of content leave it free.
-fn finish_card(
-    frame: &mut Frame,
-    inner: Rect,
-    used: usize,
-    boxed: Option<BoxedCard>,
-    footer: Option<Block<'_>>,
-    spare_footer: Vec<Line<'_>>,
-) {
-    if let (Some(footer), Some(closing)) = (footer, boxed.and_then(|boxed| boxed.closing)) {
-        frame.render_widget(footer, closing);
+/// The most tool calls a boxed card shows.
+const CARD_BOXED_TOOLS: usize = 3;
+
+/// The most prompts a boxed card shows.
+const CARD_BOXED_PROMPTS: usize = 3;
+
+/// Fill a card the grid boxes (issue #104), `inner` being the rows between its
+/// divider and the next card's. In order, as rows allow: the agent and
+/// directory with the inbox line; what else needs saying; the last prompt; the
+/// newest tool calls; the earlier prompts. A warning or a waiting question
+/// takes the directory's place. The `Last`/`Tools` counters and the pull
+/// request badge take a row left free, and otherwise end the first row.
+fn render_boxed_card_content(frame: &mut Frame, inner: Rect, card: BoxedContent<'_>) {
+    // One column each side parts the content from the border.
+    let content = Rect {
+        x: inner.x.saturating_add(1),
+        width: inner.width.saturating_sub(2),
+        ..inner
+    };
+    let width = usize::from(content.width);
+    let rows = usize::from(content.height);
+    if rows == 0 || width == 0 {
+        return;
     }
-    if used < usize::from(inner.height) {
+    let gap = CARD_NAME_ROW_GAP.len();
+    let session = card.session;
+
+    // What a person has to know first: a lost role, then a question, then the
+    // other reasons.
+    let mut attention: Vec<(Option<usize>, (String, Style))> = card
+        .attention
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| (Some(i), item))
+        .collect();
+    if let Some(question) = card.question {
+        let at = usize::from(session.orchestration_orphaned).min(attention.len());
+        attention.insert(at, (None, question));
+    }
+    let mut attention = attention.into_iter();
+    let mut warning = attention.next();
+    let others: Vec<_> = attention.collect();
+
+    // The full inbox line, or the pending count where that leaves the rest of
+    // the row too little.
+    let inbox = session
+        .card_inbox()
+        .filter(|_| !card.is_placeholder)
+        .and_then(|inbox| {
+            let readable = width.saturating_sub(CARD_WARNING_READABLE + gap);
+            inbox
+                .full_text()
+                .filter(|line| drawn_width(line) <= readable)
+                .or_else(|| inbox.short_text())
+                .or_else(|| inbox.full_text())
+        });
+    let inbox_width = inbox.as_deref().map_or(0, |line| drawn_width(line) + gap);
+    let room = width.saturating_sub(inbox_width);
+    let beside_agent = card
+        .agent
+        .as_ref()
+        .map_or(0, |(agent, _)| drawn_width(agent) + gap);
+
+    let wraps_index = |index: Option<usize>| {
+        index.is_some()
+            && [card.wrapped_notice, card.wrapped_warning, card.wrapped_hold].contains(&index)
+    };
+    // A notice too long for the first row moves, whole, to the rows below,
+    // where the card has them.
+    let moved = warning
+        .as_ref()
+        .is_some_and(|(index, (text, _))| {
+            rows > 1 && wraps_index(*index) && beside_agent + drawn_width(text) > room
+        })
+        .then(|| warning.take())
+        .flatten();
+    let first_is_moved = moved.is_some();
+
+    let tool_count = recent_tool_lines(session, CARD_BOXED_TOOLS).len();
+    let mut status: Vec<_> = moved.into_iter().chain(others).collect();
+    let wraps = status
+        .iter()
+        .filter(|(index, _)| wraps_index(*index))
+        .count();
+    let other_rows = status.len() - wraps + usize::from(card.background.is_some());
+    let notice_rows = (rows.saturating_sub(1 + tool_count + other_rows) / wraps.max(1))
+        .clamp(1, CARD_AGENT_NOTICE_ROWS);
+    let mut body: Vec<Line<'static>> = Vec::new();
+    for (index, (text, style)) in status.drain(..) {
+        let wrapped = if wraps_index(index) && index == card.wrapped_hold {
+            card_wrapped_rows_at_words(&text, width, notice_rows)
+        } else if wraps_index(index) && notice_rows > 1 {
+            card_wrapped_rows(&text, width, notice_rows)
+        } else {
+            vec![truncate_with_ellipsis(&text, width)]
+        };
+        body.extend(
+            wrapped
+                .into_iter()
+                .map(|row| Line::from(Span::styled(row, style))),
+        );
+    }
+    if let Some(text) = card.background {
+        body.push(Line::from(Span::styled(
+            truncate_with_ellipsis(&text, width),
+            text_primary(),
+        )));
+    }
+
+    // The last prompt, then tool calls, then the prompts before it.
+    let free = rows.saturating_sub(1 + body.len());
+    let mut prompts = if card.is_placeholder {
+        vec!["Launch an agent to get started".to_string()]
+    } else {
+        collect_recent_prompts(session, CARD_BOXED_PROMPTS)
+    };
+    let last_prompt = usize::from(!prompts.is_empty()).min(free);
+    let tools = recent_tool_lines(session, (free - last_prompt).min(CARD_BOXED_TOOLS));
+    let earlier = prompts
+        .len()
+        .saturating_sub(last_prompt)
+        .min(free - last_prompt - tools.len());
+    prompts.drain(..prompts.len() - last_prompt - earlier);
+    let spare = free - prompts.len() - tools.len();
+    // A blank row parts several prompts from the tools, where one is left for
+    // the counters as well.
+    let separator = earlier > 0 && !tools.is_empty() && spare >= 2;
+    body.extend(prompts.into_iter().enumerate().map(|(i, prompt)| {
+        let text = if card.is_placeholder {
+            prompt
+        } else {
+            let prefix = if i == 0 { "Prmt: " } else { "      " };
+            format!(
+                "{prefix}{}",
+                truncate_with_ellipsis(&prompt, width.saturating_sub(6))
+            )
+        };
+        Line::from(Span::styled(text, text_primary()))
+    }));
+    if separator {
+        body.push(Line::from(""));
+    }
+    body.extend(tools);
+
+    let free_row = 1 + body.len() < rows;
+
+    // The first row: agent, then the warning or the directory. With each goes
+    // how much of it the counters do not cut into: all of a warning, and the
+    // start of a directory's name.
+    let warns = warning.is_some();
+    let (main, kept) = match warning {
+        Some((_, warning)) => {
+            let kept = drawn_width(&warning.0);
+            (Some(warning), kept)
+        }
+        None if first_is_moved => (None, 0),
+        None => {
+            // `inner` is the card without its divider.
+            let label = if inner.height + 1 >= LABELLED_DIR_CARD_LINES {
+                CARD_DIR_LABEL
+            } else {
+                ""
+            };
+            let kept = drawn_width(label) + drawn_width(&card.cwd).min(CARD_WARNING_READABLE);
+            (Some((format!("{label}{}", card.cwd), text_primary())), kept)
+        }
+    };
+    // A warning takes the agent's place too where it would otherwise be cut.
+    let mut agent = card
+        .agent
+        .filter(|(agent, _)| !warns || drawn_width(agent) + gap + kept <= room);
+    let agent_width = |agent: &Option<(String, Style)>| {
+        agent
+            .as_ref()
+            .map_or(0, |(agent, _)| drawn_width(agent) + gap)
+    };
+    let mut counters = None;
+    let mut badge = Vec::new();
+    if !free_row {
+        let tool_calls = session.tool_count as usize;
+        let beside = |agent_width: usize| {
+            let budget = room.saturating_sub(agent_width + kept + gap);
+            // The label's own padding is not drawn here.
+            let budget = u16::try_from(budget + 2).unwrap_or(u16::MAX);
+            card_stats_border_label(budget, &card.elapsed, tool_calls)
+                .map(|label| label.trim().to_string())
+        };
+        // The counters shorten before the agent badge is dropped for them.
+        counters = beside(agent_width(&agent));
+        if counters.is_none() && agent.is_some() {
+            counters = beside(0);
+            if counters.is_some() {
+                agent = None;
+            }
+        }
+        if let Some(pr) = session.pull_request.as_ref() {
+            let used = agent_width(&agent)
+                + kept
+                + counters
+                    .as_ref()
+                    .map_or(0, |label| drawn_width(label) + gap);
+            let left = room.saturating_sub(used);
+            if let Some(mut form) = pull_request_badge_forms(pr).into_iter().find(|form| {
+                form.iter()
+                    .map(|span| drawn_width(&span.content))
+                    .sum::<usize>()
+                    <= left
+            }) {
+                // Its trailing blank is not drawn at the end of the row.
+                form.pop();
+                badge = form;
+            }
+        }
+    }
+
+    let mut right: Vec<Span<'static>> = Vec::new();
+    if let Some(line) = inbox {
+        right.push(Span::styled(
+            line,
+            text_primary().add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(label) = counters {
+        if !right.is_empty() {
+            right.push(Span::raw(CARD_NAME_ROW_GAP));
+        }
+        right.push(Span::styled(label, text_primary()));
+    }
+    right.extend(badge);
+    let right_width: usize = right.iter().map(|span| drawn_width(&span.content)).sum();
+    let left_room = width.saturating_sub(right_width + if right_width > 0 { gap } else { 0 });
+    let first: Vec<(String, Style)> = agent
+        .into_iter()
+        .flat_map(|agent| [agent, (CARD_NAME_ROW_GAP.to_string(), Style::default())])
+        .chain(main)
+        .collect();
+    let mut lines = vec![spread_spans(
+        truncate_styled_segments(first, left_room),
+        right,
+        width,
+    )];
+    lines.extend(body);
+    lines.truncate(rows);
+    frame.render_widget(Paragraph::new(lines), content);
+
+    if free_row {
+        // The labels carry their own padding, so they span `inner`.
         let last = Rect {
             y: inner.bottom() - 1,
             height: 1,
             ..inner
         };
-        for line in spare_footer {
-            frame.render_widget(line, last);
+        let (badge, stats) = card_bottom_border_labels(
+            inner.width,
+            session.pull_request.as_ref(),
+            &card.elapsed,
+            session.tool_count as usize,
+        );
+        if let Some(badge) = badge {
+            frame.render_widget(Line::from(badge), last);
+        }
+        if let Some(stats) = stats {
+            let stats = Line::from(Span::styled(stats, text_primary()))
+                .alignment(ratatui::layout::Alignment::Right);
+            frame.render_widget(stats, last);
         }
     }
 }
-
-/// The most tool calls a compact card shows.
-const CARD_COMPACT_TOOLS: usize = 3;
 
 /// `left`, then `right` ending at column `width`.
 fn spread_spans(

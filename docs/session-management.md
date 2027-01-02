@@ -117,7 +117,7 @@ If Blocked never appears for Claude Code or OpenCode, the hook or plugin may be 
 
 ## Message delivery
 
-The desktop tile and the TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` once the agent has received them. On a TUI card the line is on the name row, after the agent's name, or at the row's right edge on an orchestrator's or dispatcher's card; a long name is shortened with `…` to make room, and narrow cards shorten the line to `✉N` or leave it out. A message that cannot be delivered shows **Error** and a `not delivered: …` notice. The `Prmt:` line shows `✉ <subject>` for a deck message. Delivery means receipt, not that the task is finished.
+The desktop tile and the TUI card show `✉N queued` for messages awaiting acknowledgement and `✉ delivered` once the agent has received them. On a TUI card the line is on the first line inside the card, after the directory; narrow cards shorten it to `✉N`. A message that cannot be delivered shows **Error** and a `not delivered: …` notice. The `Prmt:` line shows `✉ <subject>` for a deck message. Delivery means receipt, not that the task is finished.
 
 - A task reported as not delivered can still arrive, so check the agent's pane before posting it again.
 - A message Claude Code, OpenCode or Pi has kept for an hour without starting on it shows a one-time reminder with **Retry** and **Cancel**; the agent may still be working on it.
@@ -130,33 +130,35 @@ The desktop tile and the TUI card show `✉N queued` for messages awaiting ackno
 
 *This section is about the TUI. The desktop app's rows are described on [Desktop app → Dashboard](desktop/dashboard.md#rows-and-columns).*
 
-- **Title row**: the card number, the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it; on a card too narrow for the whole title, the model is left out first), `QUESTION` and its age while a [question waits](#when-a-question-waits), and on the right an animated dot and the status. Keys `1`-`9` jump to cards 1 to 9. A card past 9 cannot be opened by number: after a jump with the number keys (the default jump keys), a digit that would spell such a card's number is ignored, along with the digits and `Enter` typed right after it.
-- **Name row**: the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card) and the [inbox line](#message-delivery). An orchestrator's name, and a dispatcher's name with its `Dispatcher` label, are bold light cyan, other cards' names light red.
-- **`Dir:`**: the working directory's basename.
+- **Divider line**: the card number, the display name (followed by `Dispatcher`, or `Dispatcher(A)`, `Dispatcher(B)` and so on, on a [dispatcher's](dispatcher-mode.md#how-a-dispatchers-card-reads) card) and, on the right, an animated dot and the status. An orchestrator's name, and a dispatcher's name with its `Dispatcher` label, are bold light cyan, other cards' names light red. Keys `1`-`9` jump to cards 1 to 9. A card past 9 cannot be opened by number: after a jump with the number keys (the default jump keys), a digit that would spell such a card's number is ignored, along with the digits and `Enter` typed right after it.
+- **First line inside**: the agent badge (the agent type and, when the agent reports it, its model, for example `ClaudeCode (opus-4-1)`; `b` in command mode hides and shows it), the working directory's name (labelled `Dir:` on a card of four lines or more) and the [inbox line](#message-delivery). A warning, or `QUESTION` and its age while a [question waits](#when-a-question-waits), takes the directory's place.
 - **`Background:`**: [work left running after a turn](#work-left-running-after-a-turn).
 - **`Prmt:`**: the most recent prompt or prompts.
 - **Recent tool calls**: the last commands the agent ran.
-- **`Last:` and `Tools:`**: time since the last activity and the tool-call count, bottom right; narrow cards shorten them to `2m · 14`.
-- **Pull request**: bottom left, for example `#1234 ⊙ ✓ ◉` ([Pull request badge](#pull-request-badge)).
+- **`Last:` and `Tools:`**: time since the last activity and the tool-call count, on a free line of the card, or at the end of its first line where it has none; narrow cards shorten them to `2m · 14`.
+- **Pull request**: beside `Last:` and `Tools:`, for example `#1234 ⊙ ✓ ◉` ([Pull request badge](#pull-request-badge)).
 
 The model appears once the agent has reported one. Claude Code reports it when a session starts and, from version 2.1.345, also on tool calls and when a turn ends, so after `/model` the card updates at the next of these; an older version keeps the old name until the next session start. OpenCode reports it from your first message. Codex shows none while the deck's Codex hooks are not trusted, or under `dot-agent-deck wrap` without them. Devin has not been seen to report one.
 
 ### Card sizes
 
-Every card is on screen at once, and the card column does not scroll. Every card has a border, and cards one above another share a divider line. Cards share the height of the column: an orchestrator's or a dispatcher's card gets about twice a worker's, and workers differ by at most one line. A wide deck lays cards out in two or three columns, and a narrower one takes a second column where one cannot hold every card.
+Every card is on screen at once, and the card column does not scroll. Every card has a border, and cards one above another share a divider line. A wide deck lays cards out in two or three columns, and a narrower one takes a second column where one cannot hold every card.
 
-A card is at least two lines: its divider and one line inside. How the whole column is drawn depends on its shortest card.
+A card's height follows what its agent is doing.
 
-| Shortest card in the column | What each card shows |
+| Card | Height |
 |---|---|
-| 4 lines or more | The agent and status on the divider. Inside, the name, then as the card grows `Dir:`, the latest prompt, up to 3 tool calls, then up to 2 earlier prompts. |
-| 2 or 3 lines | The number, name and status on the divider. Inside, the agent and directory with the inbox line at the right, then the latest prompt and up to 3 tool calls where the card has room. A warning or a waiting question takes the place of the directory. |
+| Idle, or no agent, with no background work, warning or waiting question | Two lines while another worker is active: its divider and one line inside. |
+| Anything else: thinking, working, compacting, waiting, needing input, blocked, in error, exited, observing, with background work, a warning or a question | A share of the spare lines. Active workers differ by at most one line. |
+| Orchestrator or dispatcher, whatever its status | About twice an active worker's share of the spare lines. |
 
-The selected card has `▸` before its number and a heavier border. `Last:` and `Tools:` are on the line that closes the column for its last card, and on another card's last line where that line is free. When there are more cards than fit, a `+K more` line under the column counts the cards not shown. The selected card is kept on screen, so `j`/`k`, the arrow keys and the number keys reach the others.
+When no worker is active, all cards share the height of the column, an orchestrator's or dispatcher's card getting about twice a worker's. In two or three columns, a row of cards grows if any card in it is active.
+
+A taller card shows more: any other warnings, the latest prompt, up to 3 tool calls, then up to 2 earlier prompts. The selected card has `▸` before its number and a heavier border. A card with no free line and little width leaves out `Last:`, `Tools:` and the pull request badge. When there are more cards than fit, a `+K more` line under the column counts the cards not shown. The selected card is kept on screen, so `j`/`k`, the arrow keys and the number keys reach the others.
 
 ### Pull request badge
 
-When an agent's branch has a pull request on GitHub, its card shows the number and glyphs for its state, CI checks and review, in GitHub's colours. The badge sits with `Last:` and `Tools:`, so a card with no free line for them does not show it.
+When an agent's branch has a pull request on GitHub, its card shows the number and glyphs for its state, CI checks and review, in GitHub's colours. The badge sits with `Last:` and `Tools:`, and is the first to be left out where the card has no room.
 
 | Glyph | State |
 |---|---|
