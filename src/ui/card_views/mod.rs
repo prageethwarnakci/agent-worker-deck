@@ -50,7 +50,14 @@ pub(super) struct CardViews {
     hidden: Vec<usize>,
     /// Where the last frame drew `+N idle` or `hide idle`.
     toggle: Option<Rect>,
+    /// The card column of the last frame, where the wheel scrolls the cards.
+    column: Option<Rect>,
+    /// Set while the wheel has moved the window: the deck, selected card and
+    /// mode it was moved under.
+    held: Option<Pin>,
 }
+
+type Pin = (Option<DeckKey>, Option<usize>, UiMode);
 
 impl CardViews {
     /// The tab the next frame draws.
@@ -62,6 +69,7 @@ impl CardViews {
     pub(super) fn clear_frame(&mut self) {
         self.hidden.clear();
         self.toggle = None;
+        self.column = None;
     }
 
     pub(super) fn cycle(&mut self, deck: Option<DeckKey>) {
@@ -70,6 +78,7 @@ impl CardViews {
             entry.view = entry.view.next();
         }
         self.hidden.clear();
+        self.held = None;
     }
 
     pub(super) fn toggle_idle(&mut self, deck: Option<DeckKey>) {
@@ -83,6 +92,38 @@ impl CardViews {
     pub(super) fn toggle_at(&self, col: u16, row: u16) -> bool {
         self.toggle
             .is_some_and(|rect| point_in_rect(&rect, col, row))
+    }
+
+    /// Move the card window one row. The selection stays where it is, because
+    /// selecting a card also focuses its pane. The next frame clamps `offset`.
+    fn scroll(&mut self, offset: &mut usize, selected: Option<usize>, mode: UiMode, up: bool) {
+        let next = if up {
+            offset.saturating_sub(1)
+        } else {
+            offset.saturating_add(1)
+        };
+        if next != *offset {
+            *offset = next;
+            self.held = Some((self.current, selected, mode));
+        }
+    }
+
+    /// Whether the window stays where the wheel left it. A change of tab,
+    /// selected card or mode hands it back to the selection.
+    fn holds(&mut self, selected: Option<usize>, mode: UiMode) -> bool {
+        if self.held != Some((self.current, selected, mode)) {
+            self.held = None;
+        }
+        self.held.is_some()
+    }
+
+    /// The card the window has to keep on screen.
+    pub(super) fn follow(&mut self, selected: Option<usize>, mode: UiMode) -> Option<usize> {
+        if self.holds(selected, mode) {
+            None
+        } else {
+            selected
+        }
     }
 
     /// Carry a selection that a step put on a hidden card on to the next card
@@ -135,6 +176,25 @@ impl Deck<'_> {
     }
 }
 
+/// Scroll the cards, in any view, where `mouse` is a wheel notch over the card
+/// column. Returns whether it was one.
+pub(super) fn wheel(ui: &mut UiState, mouse: &crossterm::event::MouseEvent) -> bool {
+    let up = match mouse.kind {
+        crossterm::event::MouseEventKind::ScrollUp => true,
+        crossterm::event::MouseEventKind::ScrollDown => false,
+        _ => return false,
+    };
+    let over_cards = ui
+        .card_views
+        .column
+        .is_some_and(|rect| point_in_rect(&rect, mouse.column, mouse.row));
+    if over_cards {
+        ui.card_views
+            .scroll(&mut ui.scroll_offset, ui.selected_index, ui.mode, up);
+    }
+    over_cards
+}
+
 /// Draw the deck in the current tab's view and return the stats bar's rect, or
 /// `None`, having drawn nothing, where the view is Classic.
 pub(super) fn render(
@@ -143,6 +203,7 @@ pub(super) fn render(
     ui: &mut UiState,
     deck: &Deck<'_>,
 ) -> Option<Rect> {
+    ui.card_views.column = Some(area);
     match ui.card_views.deck().view {
         View::Classic => None,
         View::SharedLines => Some(ext1::render(frame, area, ui, deck)),
@@ -342,6 +403,19 @@ mod tests {
         assert_eq!(views.deck().view, View::Classic);
         views.show(Some(DeckKey::Orchestration(1)));
         assert_eq!(views.deck().view, View::SharedLines);
+    }
+
+    #[test]
+    fn the_wheel_holds_the_window_until_the_selection_moves() {
+        let mut views = CardViews::default();
+        let mut offset = 0;
+        views.scroll(&mut offset, Some(0), UiMode::Normal, true);
+        assert_eq!(views.follow(Some(0), UiMode::Normal), Some(0));
+        views.scroll(&mut offset, Some(0), UiMode::Normal, false);
+        assert_eq!(offset, 1);
+        assert_eq!(views.follow(Some(0), UiMode::Normal), None);
+        assert_eq!(views.follow(Some(1), UiMode::Normal), Some(1));
+        assert_eq!(views.follow(Some(0), UiMode::Normal), Some(0));
     }
 
     #[test]

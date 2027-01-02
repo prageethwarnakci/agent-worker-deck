@@ -23639,7 +23639,11 @@ pub fn run_tui(
                     // swallow scroll-wheel events so they don't scroll the pane
                     // behind the overlay. Scroll in Normal / PaneInput is left
                     // untouched below (pane scroll + child-app forwarding).
-                    if is_scroll && overlay_blocks_mouse(&ui.mode) {
+                    // Issue #104: with no overlay, the wheel over the card column
+                    // scrolls the cards and goes no further.
+                    if is_scroll
+                        && (overlay_blocks_mouse(&ui.mode) || card_views::wheel(&mut ui, &mouse))
+                    {
                         if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
@@ -26092,7 +26096,7 @@ fn render_card_grid(
     // Adjust scroll offset to keep selected row visible. PRD #113: only when a
     // card is actively highlighted — an inactive selection (`None`) leaves the
     // scroll position alone.
-    if let Some(sel) = ui.selected_index {
+    if let Some(sel) = ui.card_views.follow(ui.selected_index, ui.mode) {
         let selected_row = sel / cols;
         if selected_row < ui.scroll_offset {
             ui.scroll_offset = selected_row;
@@ -33671,7 +33675,7 @@ fn scroll_focused_agent_pane(
 ///
 /// A wheel event reaches the focused agent pane only while the pointer is inside
 /// that pane's content area ([`pane_inner_coords`]). **Of everything that reaches
-/// this function, anything else — the deck's card list, the stats bar, the tab
+/// this function, anything else — the stats bar, the tab
 /// bar, the bottom button bar, a pane's border, a non-focused pane — is
 /// dropped**, exactly as a click that lands on no hit-testable rect is dropped.
 ///
@@ -33694,18 +33698,10 @@ fn scroll_focused_agent_pane(
 /// So both branches take the same test, and the deck matches every other pointer
 /// affordance it has.
 ///
-/// ## Why "dropped" rather than "scrolls the card list"
+/// ## The card column
 ///
-/// Because scrolling the card list is not a behaviour that exists to route to.
-/// `UiState::scroll_offset` is written only inside [`render_card_grid`] — by the
-/// keep-selection-visible clamp and by [`clamp_scroll_offset`] — plus the
-/// `#[doc(hidden)]` seam that drives that same renderer. No input path writes it
-/// at all, so the grid scrolls purely as a consequence of moving the selection,
-/// and a wheel-driven write would be re-clamped by the next frame. A wheel over
-/// the deck's cards was a no-op for the deck before this change too — the focused
-/// pane moved, not the grid — so nothing is taken away; giving the card grid its
-/// own scroll model is a feature, and belongs to whoever wants it rather than to
-/// this fix.
+/// A wheel over the deck's cards scrolls them (issue #104). [`card_views::wheel`]
+/// takes that event before this function is reached.
 #[allow(clippy::too_many_arguments)]
 fn wheel_over_focused_pane(
     embedded: &EmbeddedPaneController,

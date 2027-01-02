@@ -156,6 +156,8 @@ This is the **Classic** card view, which the TUI starts in.
 
 In the TUI, press `Ctrl+A` in command mode to switch the current tab's cards from Classic to Ext 1, then Ext 2, then back. Each tab keeps its own view until you quit. While you type in an agent's pane, `Ctrl+A` goes to the agent. If your terminal multiplexer uses `Ctrl+A` itself, remap `cycle_card_view` ([Customizing Keybindings](keyboard-shortcuts.md#customizing-keybindings)).
 
+In all three views, the mouse wheel over the cards scrolls them when they do not all fit, including the ones behind Ext 1's `+N more`. It leaves the selected card and the focused pane as they are, and the view returns to the selected card when you next change the selection or mode. Over an agent's pane, the wheel scrolls that pane.
+
 **Ext 1** shows every card without scrolling, with neighbouring cards sharing a divider line:
 
 - While a worker is busy or needs you, idle workers take two lines and the busy ones, with the orchestrator or dispatcher, take the rest. Otherwise the cards share the column, an orchestrator's or dispatcher's getting about twice a worker's.

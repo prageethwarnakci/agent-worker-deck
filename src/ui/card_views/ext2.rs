@@ -65,7 +65,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
     } else {
         usize::from(lines / CardDensity::Compact.card_height()).max(1)
     };
-    if let Some(selected) = ui.selected_index
+    if let Some(selected) = ui.card_views.follow(ui.selected_index, ui.mode)
         && let Some(position) = cards.iter().position(|&index| index == selected)
     {
         let row = position / cols;
