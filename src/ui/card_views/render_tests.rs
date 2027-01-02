@@ -113,6 +113,31 @@ impl TestDeck {
             .collect()
     }
 
+    /// A left press at `(column, row)` at `now`, as the run loop hands it over,
+    /// selecting the card it is for. Returns that card and the click count.
+    fn press(&mut self, column: u16, row: u16, now: std::time::Instant) -> Option<(usize, u8)> {
+        let cards: Vec<(&String, &SessionState)> = self
+            .sessions
+            .iter()
+            .map(|session| (&session.session_id, session))
+            .collect();
+        let pressed = press(&mut self.ui, column, row, now, &cards);
+        if let Some((card, _)) = pressed {
+            self.ui.selected_index = Some(card);
+        }
+        pressed
+    }
+
+    /// Where the last frame drew the card at `index`.
+    fn rect_of(&self, index: usize) -> Rect {
+        self.ui
+            .card_rects
+            .iter()
+            .find(|(card, _)| *card == index)
+            .unwrap_or_else(|| panic!("card {index} is not drawn"))
+            .1
+    }
+
     /// One wheel notch at `column`, as the run loop hands it over.
     fn wheel(&mut self, up: bool, column: u16) -> bool {
         use crossterm::event::{MouseEvent, MouseEventKind};
@@ -476,4 +501,90 @@ fn card_views_009_ctrl_a_cycles_in_command_mode_and_reaches_a_focused_pane() {
     assert_eq!(seam.forwarded(), [0x01], "the agent gets Ctrl+A");
     seam.ui.mode = UiMode::Normal;
     assert_eq!(bottom(&mut seam), ext1, "the view did not change");
+}
+
+/// Scenario: Draw ten idle cards in Ext 1 on a column that holds three, wheel to
+/// cards 5 to 7 and press card 6 twice, drawing between the presses. The cards
+/// stay where they were, and the second press is a double click on card 6.
+#[spec("dashboard/card-views/012")]
+#[test]
+fn card_views_012_ext1_a_double_click_after_the_wheel_stays_on_its_card() {
+    let names: Vec<String> = (1..=10).map(|n| format!("card-{n:02}")).collect();
+    let cards: Vec<(&str, SessionStatus)> = names
+        .iter()
+        .map(|name| (name.as_str(), SessionStatus::Idle))
+        .collect();
+    let mut deck = TestDeck::new(DeckKey::Dashboard, 10, &cards);
+    deck.cycle(1);
+    deck.ui.selected_index = Some(0);
+    deck.draw();
+    for _ in 0..4 {
+        assert!(deck.wheel(false, 3));
+        deck.draw();
+    }
+    let screen = deck.draw();
+    assert!(
+        shows(&screen, "card-05") && shows(&screen, "card-07") && !shows(&screen, "card-04"),
+        "{screen:#?}"
+    );
+
+    let card = deck.rect_of(5);
+    let now = std::time::Instant::now();
+    assert_eq!(deck.press(card.x + 3, card.y + 1, now), Some((5, 1)));
+    deck.draw();
+    assert_eq!(deck.rect_of(5), card, "the window stays");
+    let later = now + std::time::Duration::from_millis(100);
+    assert_eq!(deck.press(card.x + 3, card.y + 1, later), Some((5, 2)));
+}
+
+/// Scenario: On an orchestration tab in Ext 2 with an idle worker selected, press
+/// a working card twice low down, drawing between the presses. The idle card
+/// hides and another card moves under the pointer, and the second press is still
+/// a double click on the first card. Two quick presses on different cards are
+/// two single clicks, and a card closed after its first press gets no second.
+#[spec("dashboard/card-views/013")]
+#[test]
+fn card_views_013_a_double_click_stays_on_the_card_its_first_press_selected() {
+    let mut deck = TestDeck::new(
+        ORCHESTRATION,
+        24,
+        &[
+            ("captain", SessionStatus::Working),
+            ("sleeper", SessionStatus::Idle),
+            ("bravo", SessionStatus::Working),
+            ("charlie", SessionStatus::Working),
+            ("delta", SessionStatus::Working),
+        ],
+    )
+    .with_lead("captain");
+    deck.cycle(2);
+    deck.ui.selected_index = Some(1);
+    deck.draw();
+
+    let card = deck.rect_of(2);
+    let (column, row) = (card.x + 3, card.bottom() - 2);
+    let now = std::time::Instant::now();
+    let after = |millis| now + std::time::Duration::from_millis(millis);
+    assert_eq!(deck.press(column, row, now), Some((2, 1)));
+    deck.draw();
+    assert_eq!(
+        hit_test_card(&deck.ui.card_rects, column, row),
+        Some(3),
+        "the cards moved"
+    );
+    assert!(press_repeats(&deck.ui, column, row, after(100)));
+    assert_eq!(deck.press(column, row, after(100)), Some((2, 2)));
+
+    // Another card, quickly.
+    deck.draw();
+    let other = deck.rect_of(4);
+    assert_eq!(
+        deck.press(other.x + 3, other.y + 1, after(200)),
+        Some((4, 1))
+    );
+
+    deck.sessions.remove(4);
+    deck.ui.selected_index = None;
+    deck.draw();
+    assert_eq!(deck.press(other.x + 3, other.y + 1, after(300)), None);
 }

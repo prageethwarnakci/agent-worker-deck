@@ -23851,6 +23851,7 @@ pub fn run_tui(
                     // the bottom bar collapses the banner — it is the surface whose
                     // buttons are the mouse equivalent of a command-mode binding.
                     let mut hit_bottom_bar = false;
+                    let now = std::time::Instant::now();
                     let mouse_action = if !(is_down || is_up) {
                         None
                     } else {
@@ -23874,9 +23875,14 @@ pub fn run_tui(
                                         )
                                     })
                                     .or_else(|| {
-                                        ui.card_views
-                                            .toggle_at(mouse.column, mouse.row)
-                                            .then_some(Action::ToggleIdleCards)
+                                        (ui.card_views.toggle_at(mouse.column, mouse.row)
+                                            && !card_views::press_repeats(
+                                                &ui,
+                                                mouse.column,
+                                                mouse.row,
+                                                now,
+                                            ))
+                                        .then_some(Action::ToggleIdleCards)
                                     });
                         }
                         action
@@ -23930,33 +23936,19 @@ pub fn run_tui(
                     // (the same Action::Focus the Enter key dispatches). The paired
                     // Up is consumed. Cards are their own rect region, so this
                     // coexists with the in-pane text-selection multi-click path.
+                    // Issue #104: a down goes through the card views, which keep
+                    // a double click on the card its first press selected.
                     if !modal_active
                         && !text_input_mode
                         && (is_down || is_up)
-                        && let Some(card_idx) =
+                        && let Some((card_idx, click_count)) = if is_down {
+                            card_views::press(&mut ui, mouse.column, mouse.row, now, &filtered)
+                        } else {
                             hit_test_card(&ui.card_rects, mouse.column, mouse.row)
+                                .map(|card| (card, 0))
+                        }
                     {
                         if is_down {
-                            // Region-aware double-click discrimination: same row,
-                            // within 3 columns, inside the 400ms window, AND the
-                            // previous click was also on a card (PRD #80 review
-                            // FIX 4).
-                            let now = std::time::Instant::now();
-                            let click_count = LastClick::next_count(
-                                ui.last_click,
-                                now,
-                                mouse.column,
-                                mouse.row,
-                                ClickRegion::Card,
-                            );
-                            ui.last_click = Some(LastClick {
-                                at: now,
-                                col: mouse.column,
-                                row: mouse.row,
-                                count: click_count,
-                                region: ClickRegion::Card,
-                            });
-
                             let frame_area = terminal.get_frame().area();
                             // Single click → select exactly this card.
                             dispatch_action(

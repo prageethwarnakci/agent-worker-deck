@@ -28,11 +28,11 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
         .collect();
 
     let held = ui.card_views.holds(ui.selected_index, ui.mode);
-    if !held {
-        ui.scroll_offset = 0;
-    }
     // The card rows drawn, as (row index, height).
     let shown: Vec<(usize, u16)> = if rows_fit(rows, body.height) {
+        if !held {
+            ui.scroll_offset = 0;
+        }
         let active_rows: Vec<bool> = (0..rows)
             .map(|row| row_of(row).any(|index| card_is_active(ui, deck, deck.sessions[index])))
             .collect();
@@ -43,14 +43,23 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
     } else {
         // Two lines are the closing line's and the `+K more` line's.
         let room = (lines.saturating_sub(2) / min).max(1);
-        // The wheel moves the run of rows drawn; otherwise the selected row
+        let selected_row = ui
+            .selected_index
+            .map(|selected| selected / cols)
+            .filter(|row| *row < rows);
+        // The wheel moves the run of rows drawn, which stays while it has the
+        // selected row. Otherwise the run starts at the top and the selected row
         // takes the last place.
+        let in_window = selected_row
+            .is_some_and(|row| (ui.scroll_offset..ui.scroll_offset + room).contains(&row));
+        if !held && !in_window {
+            ui.scroll_offset = 0;
+        }
         ui.scroll_offset = clamp_scroll_offset(ui.scroll_offset, rows, room);
         let mut kept: Vec<usize> = (ui.scroll_offset..rows).take(room).collect();
         if !held
-            && let Some(selected) = ui.selected_index.map(|selected| selected / cols)
-            && selected >= room
-            && selected < rows
+            && let Some(selected) = selected_row
+            && !kept.contains(&selected)
             && let Some(last) = kept.last_mut()
         {
             *last = selected;

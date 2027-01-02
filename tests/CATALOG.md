@@ -3891,6 +3891,20 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the wheel over an agent's pane (`mode/scroll/*`).
 - **Platform coverage:** mac+linux.
 
+##### dashboard/card-views/012 — A double click in Ext 1 after wheel scrolling stays on its card.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** after the wheel, the first press on a card leaves it where it was, and the second press, on the redrawn deck, is click two on the same card.
+- **Does not assert:** the terminal's mouse events, or the focus the second click dispatches.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/013 — A double click stays on the card its first press selected, even where the cards move.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** an Ext 2 idle card hiding moves another card under the pointer and the second press still goes to the first card; a quick press on a different card is a single click; a card gone before the second press gets none.
+- **Does not assert:** the terminal's mouse events, or the focus the second click dispatches.
+- **Platform coverage:** all.
+
 #### dashboard/lead-card
 
 ##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names, and the ` · Dispatcher` label, are bold light cyan, and a worker's name is not.
