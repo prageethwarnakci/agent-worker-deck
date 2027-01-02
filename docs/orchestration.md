@@ -92,10 +92,13 @@ A team you open with `Ctrl+n` in a git repository works in a git worktree of its
 
 While the worktree is prepared the form takes no input; `Esc` cancels. The team stays in the folder you picked when that folder is not a git repository, is already a linked worktree, or is a repository with no commit yet. Files git does not track, such as `.env`, are not in a new worktree.
 
-The team does not start, and the form says why, when:
+If the worktree's `.dot-agent-deck.toml` is missing, or its team differs from the one you picked, the file is copied from the folder you picked, and the status line says so.
 
-- the team in the worktree's `.dot-agent-deck.toml` differs from the one you picked, or the file is not there: commit and push the file, or update your checkout, so both read the same;
-- a team is already running in that worktree, or something else is at that path: choose another name.
+- **A file git does not track** is also listed in the repository's `.git/info/exclude`, so `git status` does not show it, in your own checkout either. Add it with `git add -f` if you later want to commit it.
+- **A tracked file** shows as changed in the worktree. The orchestrator then does not update the branch, and `worktree reclaim` keeps the worktree.
+- **A reused worktree** keeps the replaced file as `saved-team-file-<number>.toml` in its git folder; the status line names the path. Removing the worktree removes that copy too.
+
+The team does not start, and the form says why, when a team is already running in that worktree, or something else is at that path (choose another name), or the file to copy is a link that leaves the repository.
 
 ### 4. Give the orchestrator a request
 

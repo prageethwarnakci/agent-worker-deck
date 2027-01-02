@@ -131,7 +131,7 @@ pub(super) fn tick(
         return;
     };
     match answer {
-        Ok(prepared) if cancelled => remove_created(&prepared),
+        Ok(prepared) if cancelled => abandon(ui, &prepared),
         Err(_) if cancelled => {}
         Err(why) => {
             let form = ui.new_pane_form.take();
@@ -180,23 +180,31 @@ fn settle(ui: &mut UiState) {
             .is_some_and(|team| team.project_path == dir)
     });
     if !started {
-        remove_created(&prepared);
-    } else if let Some(note) = prepared.note {
-        let said = ui
-            .status_message
-            .take()
-            .map_or_else(String::new, |(text, _)| format!("{text}. "));
-        ui.status_message = Some((
-            format!("{said}{}", escape(&note)),
-            std::time::Instant::now(),
-        ));
+        abandon(ui, &prepared);
+    } else if let Some(note) = &prepared.note {
+        say(ui, note);
     }
 }
 
-fn remove_created(prepared: &Prepared) {
+/// No team was started in `prepared`'s worktree.
+fn abandon(ui: &mut UiState, prepared: &Prepared) {
     if let Some(created) = &prepared.created {
         created.remove();
     }
+    if let Some(note) = &prepared.left_changed {
+        say(ui, note);
+    }
+}
+
+/// Add `note` after what the status line says.
+fn say(ui: &mut UiState, note: &str) {
+    let said = ui
+        .status_message
+        .take()
+        .map_or_else(String::new, |(text, _)| {
+            format!("{}. ", text.trim_end_matches('.'))
+        });
+    ui.status_message = Some((format!("{said}{}", escape(note)), std::time::Instant::now()));
 }
 
 fn escape(text: &str) -> String {

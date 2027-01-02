@@ -2,7 +2,10 @@
 //! `<repo>-<name>` beside the repository, created on a new branch from the
 //! default branch of `origin`, or reused when it is already there.
 //!
-//! This is git and naming only; the screen that calls it is `ui_team_start.rs`.
+//! When that worktree's team file is missing or declares another team than the
+//! one picked, the picked folder's file is copied into it ([`team_file`]).
+//!
+//! This is git, naming and that copy; the screen that calls it is `ui_team_start.rs`.
 //! `dispatch` has its own paths and base and does not come through here. The
 //! worktree is created through [`crate::worktree::create_worktree_from`], so it
 //! carries the ownership marker `worktree reclaim` reads, and closing the team
@@ -28,6 +31,8 @@ const LS_REMOTE_BOUND: Duration = Duration::from_secs(10);
 const OUTPUT_CAP: usize = 1024 * 1024;
 /// How many branch names are tried before giving up on a name.
 const BRANCH_TRIES: u32 = 20;
+/// A larger team file is not read.
+const FILE_CAP: u64 = 1024 * 1024;
 
 /// A repository's main checkout, as the picked folder sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,12 +182,26 @@ pub struct Created {
     worktree_dir: PathBuf,
     branch: String,
     sha: String,
+    /// The team file [`team_file`] wrote into it, if it did.
+    copied: Option<Copied>,
+}
+
+/// A team file copied into a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Copied {
+    path: PathBuf,
+    /// `path` from the worktree's top, as git names it.
+    relative: String,
+    written: Vec<u8>,
+    tracked: bool,
 }
 
 impl Created {
     /// Remove the worktree and its branch, unless either holds work: `git
     /// worktree remove` refuses a changed tree, and the branch is deleted only
-    /// while it still points where it was cut.
+    /// while it still points where it was cut. A copied team file is not work:
+    /// a tracked one is put back first. One edited since the copy keeps the
+    /// worktree, because git would delete an ignored file without refusing.
     pub fn remove(&self) {
         let dir = self.worktree_dir.to_string_lossy();
         let branch_ref = format!("refs/heads/{}", self.branch);
@@ -194,6 +213,28 @@ impl Created {
         .is_ok_and(|tip| tip.trim() == self.sha);
         if !unmoved {
             return;
+        }
+        if let Some(copy) = &self.copied {
+            let is_file = std::fs::symlink_metadata(&copy.path).is_ok_and(|m| m.is_file());
+            if !is_file || read_bounded(&copy.path).as_ref() != Some(&copy.written) {
+                tracing::warn!("team worktree: the copied team file changed; worktree left");
+                return;
+            }
+            if copy.tracked {
+                let file = format!(":(literal){}", copy.relative);
+                let restore = [
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "checkout",
+                    "-q",
+                    "--",
+                    &file,
+                ];
+                if let Err(error) = git(&self.worktree_dir, &restore, LOCAL_BOUND) {
+                    tracing::warn!(%error, "team worktree: worktree left");
+                    return;
+                }
+            }
         }
         let removed = git(&self.root, &["worktree", "remove", &dir], LOCAL_BOUND)
             .and_then(|_| git(&self.root, &["branch", "-D", &self.branch], LOCAL_BOUND));
@@ -208,12 +249,15 @@ impl Created {
 pub struct Prepared {
     /// The folder the team works in.
     pub team_dir: PathBuf,
-    /// The picked team, as the worktree's own config file loads it.
+    /// The picked team, as the worktree's config file loads it.
     pub config: OrchestrationConfig,
     /// `None` when the worktree was already there.
     pub created: Option<Created>,
     /// What the user is told beside the start.
     pub note: Option<String>,
+    /// What the user is told when no team was started: a worktree that was
+    /// already there keeps the file copied into it.
+    pub left_changed: Option<String>,
 }
 
 /// [`prepare`] on a thread of its own.
@@ -250,40 +294,40 @@ pub fn prepare(target: &Target) -> Result<Prepared, String> {
     }
     let repo = &target.repo;
     let base = base(&repo.root)?;
-    // Before anything is created: the worktree must run the team that was
-    // picked, and its file is the base commit's.
-    let file = format!("{}:{}{CONFIG_FILE}", base.sha, repo.prefix);
-    let contents = git(&repo.root, &["show", &file], LOCAL_BOUND).map_err(|_| {
-        format!(
-            "{} has no {CONFIG_FILE}; commit and push it, then try again",
-            base.name
-        )
-    })?;
-    let team_dir = repo.inside(&target.worktree_dir);
-    let config = same_team(target, &contents, &team_dir, &base.name)?;
-
     let mut branch = format!("agent/team-{}", target.slug);
     let mut left_alone = None;
     for attempt in 2..=BRANCH_TRIES + 1 {
         match add_worktree(target, &branch, &base.sha)? {
             WorktreeCreation::Created => {
+                let mut created = Created {
+                    root: repo.root.clone(),
+                    worktree_dir: target.worktree_dir.clone(),
+                    branch: branch.clone(),
+                    sha: base.sha,
+                    copied: None,
+                };
+                let file = match team_file(target, false) {
+                    Ok(file) => file,
+                    Err(why) => {
+                        created.remove();
+                        return Err(why);
+                    }
+                };
+                created.copied = file.copied;
                 let note = [
                     base.note,
                     left_alone.map(|old: String| {
                         format!("Branch {old} was already there and is left as it is.")
                     }),
                     Some(format!("Worktree on the new branch {branch}.")),
+                    file.note,
                 ];
                 return Ok(Prepared {
-                    team_dir,
-                    config,
-                    created: Some(Created {
-                        root: repo.root.clone(),
-                        worktree_dir: target.worktree_dir.clone(),
-                        branch,
-                        sha: base.sha,
-                    }),
+                    team_dir: repo.inside(&target.worktree_dir),
+                    config: file.config,
+                    created: Some(created),
                     note: Some(note.into_iter().flatten().collect::<Vec<_>>().join(" ")),
+                    left_changed: None,
                 });
             }
             WorktreeCreation::AlreadyClaimed => return reuse(target),
@@ -326,7 +370,7 @@ fn add_worktree(target: &Target, branch: &str, sha: &str) -> Result<WorktreeCrea
 }
 
 /// Take a directory that is already at the worktree's path, if it is a linked
-/// worktree of this repository and runs the picked team.
+/// worktree of this repository.
 fn reuse(target: &Target) -> Result<Prepared, String> {
     let dir = &target.worktree_dir;
     let shown = dir.to_string_lossy().into_owned();
@@ -335,21 +379,253 @@ fn reuse(target: &Target) -> Result<Prepared, String> {
             "{shown} already exists and is not a worktree of this repository; choose another name"
         ));
     }
-    let team_dir = target.repo.inside(dir);
-    let contents = std::fs::read_to_string(team_dir.join(CONFIG_FILE))
-        .map_err(|_| format!("the worktree {shown} has no {CONFIG_FILE}; choose another name"))?;
-    let config = same_team(
-        target,
-        &contents,
-        &team_dir,
-        &format!("the worktree {shown}"),
-    )?;
+    let file = team_file(target, true)?;
+    let mut note = format!("Reused the worktree {shown}.");
+    if let Some(copied) = &file.note {
+        note = format!("{note} {copied}");
+    }
     Ok(Prepared {
-        team_dir,
-        config,
+        team_dir: target.repo.inside(dir),
+        config: file.config,
         created: None,
-        note: Some(format!("Reused the worktree {shown}.")),
+        note: Some(note),
+        left_changed: file.note,
     })
+}
+
+/// The team a worktree runs, and the copy that made it so.
+struct TeamFile {
+    config: OrchestrationConfig,
+    copied: Option<Copied>,
+    /// What the user is told about the copy.
+    note: Option<String>,
+}
+
+/// The worktree's team file when it declares the picked team. Otherwise the
+/// picked folder's file is copied over it, after the old one of a `reused`
+/// worktree is saved in that worktree's git metadata folder.
+fn team_file(target: &Target, reused: bool) -> Result<TeamFile, String> {
+    let worktree = &target.worktree_dir;
+    let team_dir = target.repo.inside(worktree);
+    let there = read_bounded(&team_dir.join(CONFIG_FILE))
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|contents| same_team(target, &contents, &team_dir, "the worktree").ok());
+    if let Some(config) = there {
+        return Ok(TeamFile {
+            config,
+            copied: None,
+            note: None,
+        });
+    }
+
+    let contents = picked_file(&target.repo)?;
+    let config = same_team(target, &contents, &team_dir, "the folder you picked")?;
+    let path = writable_team_file(worktree, &target.repo.prefix)?;
+    let relative = std::fs::canonicalize(worktree)
+        .ok()
+        .and_then(|top| path.strip_prefix(top).ok()?.to_str().map(str::to_string))
+        .ok_or_else(|| format!("could not name the worktree's {CONFIG_FILE}"))?;
+    let saved = if reused {
+        save_old(worktree, &path)?
+    } else {
+        None
+    };
+    replace(&path, contents.as_bytes())
+        .map_err(|e| format!("could not copy {CONFIG_FILE} into the worktree: {e}"))?;
+
+    let pathspec = format!(":(literal){relative}");
+    let tracked = git(
+        worktree,
+        &["ls-files", "--error-unmatch", "--", &pathspec],
+        LOCAL_BOUND,
+    )
+    .is_ok();
+    let mut note = format!("Copied {CONFIG_FILE} from the folder you picked into the worktree.");
+    if let Some(saved) = saved {
+        note = format!(
+            "{note} The old one is saved as {}.",
+            saved.to_string_lossy()
+        );
+    }
+    if tracked {
+        let status = ["status", "--porcelain", "--", &pathspec];
+        if git(worktree, &status, LOCAL_BOUND).is_ok_and(|out| !out.is_empty()) {
+            note.push_str(" It is tracked there, so git shows it as changed.");
+        }
+    } else if let Err(error) = exclude(worktree, &relative) {
+        tracing::warn!(%error, "team worktree: the copied team file was not excluded");
+        note.push_str(" git status still lists it.");
+    }
+    Ok(TeamFile {
+        config,
+        copied: Some(Copied {
+            path,
+            relative,
+            written: contents.into_bytes(),
+            tracked,
+        }),
+        note: Some(note),
+    })
+}
+
+/// A regular file's bytes, following a link; `None` for anything else.
+fn read_bounded(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    // Asked before the open: opening a FIFO blocks.
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= FILE_CAP) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(FILE_CAP)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+/// The picked folder's team file, which may be a link only to a file inside
+/// the repository.
+fn picked_file(repo: &Repo) -> Result<String, String> {
+    let path = repo.dir.join(CONFIG_FILE);
+    let shown = path.to_string_lossy().into_owned();
+    let unreadable = || format!("{shown} could not be read");
+    let real = std::fs::canonicalize(&path).map_err(|_| unreadable())?;
+    let root = std::fs::canonicalize(&repo.root).map_err(|_| unreadable())?;
+    if !real.starts_with(root) {
+        return Err(format!(
+            "{shown} is a link that leaves the repository, so it is not copied"
+        ));
+    }
+    read_bounded(&real)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(unreadable)
+}
+
+/// Where the team file of `worktree` is written: its folders are made as
+/// needed, and none may lead out of the worktree.
+fn writable_team_file(worktree: &Path, prefix: &str) -> Result<PathBuf, String> {
+    let refused = || {
+        format!(
+            "{CONFIG_FILE} cannot be copied into {}: a folder on the way is a link that leaves it, \
+             or is not a folder",
+            worktree.to_string_lossy()
+        )
+    };
+    let top = std::fs::canonicalize(worktree).map_err(|_| refused())?;
+    let mut folder = top.clone();
+    for part in Path::new(prefix).components() {
+        let next = folder.join(part);
+        if std::fs::symlink_metadata(&next).is_err() {
+            std::fs::create_dir(&next).map_err(|_| refused())?;
+        }
+        folder = std::fs::canonicalize(&next).map_err(|_| refused())?;
+        if !folder.starts_with(&top) || !folder.is_dir() {
+            return Err(refused());
+        }
+    }
+    Ok(folder.join(CONFIG_FILE))
+}
+
+/// Keep what is at `path` in the worktree's git metadata folder, under a name
+/// not used before. A link is kept as the text of its target.
+fn save_old(worktree: &Path, path: &Path) -> Result<Option<PathBuf>, String> {
+    use std::io::Write as _;
+    let failed = |why: &str| format!("the worktree's {CONFIG_FILE} could not be saved: {why}");
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(failed(&e.to_string())),
+    };
+    let old = if meta.is_symlink() {
+        std::fs::read_link(path)
+            .map_err(|e| failed(&e.to_string()))?
+            .into_os_string()
+            .into_encoded_bytes()
+    } else if meta.is_file() {
+        std::fs::read(path).map_err(|e| failed(&e.to_string()))?
+    } else {
+        return Err(failed("it is not a file"));
+    };
+    let git_dir = crate::worktree_owner::git_dir_of(worktree)
+        .ok_or_else(|| failed("its git folder was not found"))?;
+    for number in 1..=1000 {
+        let saved = git_dir.join(format!("saved-team-file-{number}.toml"));
+        match std::fs::File::create_new(&saved) {
+            Ok(mut file) => {
+                file.write_all(&old)
+                    .and_then(|()| file.sync_all())
+                    .map_err(|e| failed(&e.to_string()))?;
+                return Ok(Some(saved));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(failed(&e.to_string())),
+        }
+    }
+    Err(failed("too many are saved already"))
+}
+
+/// Put `contents` at `path` by a rename, which replaces a link rather than
+/// writing through it.
+fn replace(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let new = path.with_file_name(format!("{CONFIG_FILE}.{}.new", std::process::id()));
+    let written = std::fs::File::create_new(&new)
+        .and_then(|mut file| file.write_all(contents))
+        .and_then(|()| std::fs::rename(&new, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
+}
+
+/// Keep the untracked `relative` out of `git status` through the repository's
+/// `info/exclude`, adding its line once.
+fn exclude(worktree: &Path, relative: &str) -> Result<(), String> {
+    let ignored = || {
+        git(
+            worktree,
+            &["check-ignore", "-q", "--", relative],
+            LOCAL_BOUND,
+        )
+        .is_ok()
+    };
+    if ignored() {
+        return Ok(());
+    }
+    let common = git(worktree, &["rev-parse", "--git-common-dir"], LOCAL_BOUND)?;
+    let info = worktree.join(common.trim_end_matches('\n')).join("info");
+    let path = info.join("exclude");
+    let mut line = String::from("/");
+    for c in relative.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[') {
+            line.push('\\');
+        }
+        line.push(c);
+    }
+    let mut text = match std::fs::read(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !text
+        .split(|b| *b == b'\n')
+        .any(|old| old == line.as_bytes())
+    {
+        if text.last().is_some_and(|b| *b != b'\n') {
+            text.push(b'\n');
+        }
+        text.extend_from_slice(line.as_bytes());
+        text.push(b'\n');
+        std::fs::create_dir_all(&info)
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|e| e.to_string())?;
+    }
+    if ignored() {
+        Ok(())
+    } else {
+        Err("an ignore rule of the repository takes it back".to_string())
+    }
 }
 
 /// The team in `contents` that is the picked one, named as a load from
@@ -379,8 +655,7 @@ fn same_team(
         })
         .ok_or_else(|| {
             format!(
-                "the '{}' team in {place} differs from the one picked here; bring the two to the \
-                 same text, then try again",
+                "the '{}' team in {place} differs from the one picked here; pick it again",
                 chosen.name
             )
         })
@@ -413,8 +688,6 @@ fn is_linked_worktree_of(dir: &Path, root: &Path) -> bool {
 /// The commit a new worktree is cut from.
 struct Base {
     sha: String,
-    /// `origin/main`, or `local main`.
-    name: String,
     note: Option<String>,
 }
 
@@ -490,11 +763,7 @@ fn base(root: &Path) -> Result<Base, String> {
         && let Some(name) = default.as_deref()
         && let Some(sha) = resolve(&format!("refs/remotes/origin/{name}"))
     {
-        return Ok(Base {
-            sha,
-            name: format!("origin/{name}"),
-            note: None,
-        });
+        return Ok(Base { sha, note: None });
     }
 
     let why = match (has_origin, fetched) {
@@ -511,7 +780,6 @@ fn base(root: &Path) -> Result<Base, String> {
     Ok(Base {
         note: Some(format!("{why}: cut from {name}.")),
         sha,
-        name,
     })
 }
 
@@ -668,5 +936,90 @@ mod tests {
         let changed = Target::new(&repo, "changed", &team).expect("a repository");
         assert!(prepare(&changed).expect_err("refused").contains("differs"));
         assert!(!changed.worktree_dir().exists());
+    }
+
+    fn output(dir: &Path, args: &[&str]) -> String {
+        git(dir, args, LOCAL_BOUND).expect("git")
+    }
+
+    /// The team in the picked folder, edited so its second role runs `command`.
+    fn edit_team(repo: &Path, command: &str) -> OrchestrationConfig {
+        let text = TEAM.replace(
+            "name = \"coder\"\ncommand = \"cat\"",
+            &format!("name = \"coder\"\ncommand = \"{command}\""),
+        );
+        std::fs::write(repo.join(CONFIG_FILE), text).expect("edit config");
+        crate::project_config::load_project_config(repo)
+            .expect("load")
+            .expect("config")
+            .orchestrations
+            .remove(0)
+    }
+
+    #[test]
+    fn a_tracked_file_that_differs_is_replaced_and_put_back_on_removal() {
+        let (_sandbox, repo, _) = fixture();
+        let team = edit_team(&repo, "other");
+        let target = Target::new(&repo, "one", &team).expect("a repository");
+        let prepared = prepare(&target).expect("create");
+        assert_eq!(prepared.config.roles, team.roles);
+        assert!(prepared.note.expect("note").contains("shows it as changed"));
+        prepared.created.expect("created").remove();
+        assert!(!target.worktree_dir().exists());
+    }
+
+    #[test]
+    fn an_untracked_file_is_copied_excluded_once_and_the_old_one_is_saved() {
+        let (sandbox, repo, _) = fixture();
+        run(
+            &repo,
+            sandbox.path(),
+            &["rm", "-q", "--cached", CONFIG_FILE],
+        );
+        run(&repo, sandbox.path(), &["commit", "-qm", "untrack"]);
+        let team = edit_team(&repo, "first");
+        let target = Target::new(&repo, "one", &team).expect("a repository");
+        let first = prepare(&target).expect("create");
+        let worktree = target.worktree_dir().to_path_buf();
+        assert_eq!(output(&worktree, &["status", "--porcelain"]), "");
+
+        let team = edit_team(&repo, "second");
+        let again = Target::new(&repo, "one", &team).expect("a repository");
+        let second = prepare(&again).expect("reuse");
+        assert!(second.left_changed.expect("note").contains("saved as"));
+        let git_dir = crate::worktree_owner::git_dir_of(&worktree).expect("git dir");
+        let saved = std::fs::read_to_string(git_dir.join("saved-team-file-1.toml"));
+        assert!(saved.expect("saved").contains("first"));
+        let excluded = std::fs::read_to_string(repo.join(".git/info/exclude")).expect("exclude");
+        assert_eq!(excluded.matches(CONFIG_FILE).count(), 1);
+
+        // Edited since the first copy, so that creation no longer removes it.
+        first.created.expect("created").remove();
+        assert!(worktree.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_repository_is_not_copied_or_written_through() {
+        use std::os::unix::fs::symlink;
+        let (sandbox, repo, _) = fixture();
+        let team = edit_team(&repo, "other");
+        let outside = sandbox.path().join("outside.toml");
+        std::fs::rename(repo.join(CONFIG_FILE), &outside).expect("move");
+        symlink(&outside, repo.join(CONFIG_FILE)).expect("link");
+        let target = Target::new(&repo, "one", &team).expect("a repository");
+        assert!(prepare(&target).expect_err("refused").contains("leaves"));
+        assert!(!target.worktree_dir().exists());
+
+        std::fs::remove_file(repo.join(CONFIG_FILE)).expect("unlink");
+        std::fs::copy(&outside, repo.join(CONFIG_FILE)).expect("restore");
+        prepare(&target).expect("create");
+        let there = target.worktree_dir().join(CONFIG_FILE);
+        std::fs::write(&outside, "kept").expect("outside");
+        std::fs::remove_file(&there).expect("remove");
+        symlink(&outside, &there).expect("link");
+        prepare(&target).expect("reuse");
+        assert_eq!(std::fs::read_to_string(&outside).expect("read"), "kept");
+        assert!(!there.is_symlink());
     }
 }
