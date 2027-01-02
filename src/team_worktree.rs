@@ -105,19 +105,26 @@ impl Repo {
 
 /// The repository a team opened on `dir` gets a worktree of. `None` means the
 /// team works in `dir` itself: `dir` is in no git repository, is in a linked
-/// worktree already, or the repository has no commit to cut a branch from.
+/// worktree already or in a submodule, or the repository has no commit to cut a
+/// branch from.
 pub fn detect(dir: &Path) -> Option<Repo> {
     if !crate::directory_listing::in_git_work_tree(dir) {
         return None;
     }
+    // To name a superproject git lists that repository's index, which would run
+    // its `core.fsmonitor` program.
     let answer = git_before_approval(
         dir,
         &[
+            "-c",
+            "core.fsmonitor=false",
             "rev-parse",
             "--show-toplevel",
             "--git-dir",
             "--git-common-dir",
             "--show-prefix",
+            // Prints a line only in a submodule, so it is asked last.
+            "--show-superproject-working-tree",
         ],
     )
     .ok()?;
@@ -126,7 +133,8 @@ pub fn detect(dir: &Path) -> Option<Repo> {
     let git_dir = dir.join(lines.next()?);
     let common_dir = dir.join(lines.next()?);
     let prefix = lines.next().unwrap_or_default().to_string();
-    if !same_path(&git_dir, &common_dir) || root.parent().is_none() {
+    let submodule = lines.next().is_some_and(|line| !line.is_empty());
+    if submodule || !same_path(&git_dir, &common_dir) || root.parent().is_none() {
         return None;
     }
     // Not `HEAD^{commit}`, which opens the commit: a partial clone that lacks
@@ -169,10 +177,10 @@ impl Target {
         &self.worktree_dir
     }
 
-    /// Whether one of the folders live teams run in is this worktree or inside
-    /// it.
-    pub fn is_taken(&self, live_team_dirs: &[String]) -> bool {
-        any_inside(live_team_dirs, &self.worktree_dir)
+    /// Whether one of `dirs`, folders something runs in, is this worktree or
+    /// inside it.
+    pub fn is_taken(&self, dirs: &[String]) -> bool {
+        any_inside(dirs, &self.worktree_dir)
     }
 }
 
@@ -1047,15 +1055,28 @@ fn base(root: &Path) -> Result<Base, String> {
         (true, false) => "origin could not be fetched",
         (true, true) => "origin names no default branch",
     };
-    let local = default.and_then(|name| {
-        resolve(&format!("refs/heads/{name}"))
-            .map(|sha| (sha, format!("local {name}")))
-            .or_else(|| {
-                resolve(&format!("refs/remotes/origin/{name}"))
-                    .map(|sha| (sha, format!("origin/{name} as last fetched")))
-            })
+    // The newest of the default branch on this machine: the one last fetched
+    // from `origin`, unless the local branch already contains it.
+    let newest = default.and_then(|name| {
+        let local = resolve(&format!("refs/heads/{name}"));
+        let remote = resolve(&format!("refs/remotes/origin/{name}"));
+        let contained = |local: &str, remote: &str| {
+            git(
+                root,
+                &["merge-base", "--is-ancestor", remote, local],
+                LOCAL_BOUND,
+            )
+            .is_ok()
+        };
+        match (local, remote) {
+            (Some(local), Some(remote)) if !contained(&local, &remote) => {
+                Some((remote, format!("origin/{name} as last fetched")))
+            }
+            (Some(local), _) => Some((local, format!("local {name}"))),
+            (None, remote) => remote.map(|sha| (sha, format!("origin/{name} as last fetched"))),
+        }
     });
-    let (sha, name) = local
+    let (sha, name) = newest
         .or_else(|| resolve("HEAD").map(|sha| (sha, "the checked-out commit".to_string())))
         .ok_or_else(|| "the repository has no commit to start from".to_string())?;
     Ok(Base {

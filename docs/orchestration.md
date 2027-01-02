@@ -86,19 +86,19 @@ The first time, and again after its roles' commands, descriptions or prompts cha
 
 A team you open with `Ctrl+n` in a git repository works in a git worktree of its own, beside the repository, so it does not share files with you or with other teams. The form's **Folder** line shows it: `../<repository>-<name>`, from the **Name** field, or the team's name when **Name** is empty (a Name that already starts with `<repository>-` is not doubled).
 
-- **A new name** gets a new worktree on a branch `agent/team-<name>`, cut from the latest default branch of `origin`. If `origin` cannot be reached, or there is none, it is cut from your local default branch, or from the last fetched default branch of `origin` if you have no local one, and the status line says so.
+- **A new name** gets a new worktree on a branch `agent/team-<name>`, cut from the latest default branch of `origin`. If `origin` cannot be reached, or there is none, it is cut from the newest default branch already on your machine: the last fetched one of `origin`, or your local one when that already contains it. The status line says which.
 - **A worktree already there** is used again, as it is. The orchestrator updates it when that is safe.
 - **Closing the team** keeps the worktree. `dot-agent-deck worktree reclaim` removes it once its branch's pull request is merged.
 
-While the worktree is prepared the form takes no input; `Esc` cancels. The team stays in the folder you picked when that folder is not a git repository, is already a linked worktree, or is a repository with no commit yet. Files git does not track, such as `.env`, are not in a new worktree.
+While the worktree is prepared the form takes no input; `Esc` cancels. The team stays in the folder you picked when that folder is not a git repository, is in a submodule, is already a linked worktree, or is a repository with no commit yet. Files git does not track, such as `.env`, are not in a new worktree.
 
 If the worktree's `.dot-agent-deck.toml` is missing, or its team differs from the one you picked, the file is copied from the folder you picked, and the status line says so.
 
-- **A file git does not track** is also listed in the repository's `.git/info/exclude`, so `git status` does not show it, in your own checkout either. Add it with `git add -f` if you later want to commit it.
+- **A file git does not track** is also listed in the repository's `.git/info/exclude`, so `git status` does not show it, in your own checkout either. Add it with `git add -f` if you later want to commit it. If you edit the copy, reclaiming the worktree keeps it.
 - **A tracked file** shows as changed in the worktree. The orchestrator then does not update the branch, and `worktree reclaim` keeps the worktree.
 - **A reused worktree** keeps the replaced file as `saved-team-file-<number>.toml` in its git folder; the status line names the path. Removing the worktree removes that copy too.
 
-The team does not start, and the form says why, when a team is already running in that worktree, or something else is at that path (choose another name), or the file to copy is a link that leaves the repository.
+The team does not start, and the form says why, when a team or a single agent is already working in that worktree, or something else is at that path (choose another name), or the deck cannot tell whether anything is working there, or the file to copy is a link that leaves the repository.
 
 ### 4. Give the orchestrator a request
 

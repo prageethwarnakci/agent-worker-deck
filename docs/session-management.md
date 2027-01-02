@@ -160,13 +160,13 @@ In all three views, the mouse wheel over the cards scrolls them when they do not
 
 **Ext 1** shows every card without scrolling, with neighbouring cards sharing a divider line:
 
-- While a worker is busy or needs you, idle workers take two lines and the busy ones, with the orchestrator or dispatcher, take the rest. Otherwise the cards share the column, an orchestrator's or dispatcher's getting about twice a worker's.
+- While a worker is busy or needs you, idle workers take two lines and the busy ones, with the orchestrator or dispatcher, take the rest. Otherwise the cards share the column, an orchestrator's or dispatcher's getting about twice a worker's. A worker that turns **Idle** keeps its height for 5 seconds.
 - `Last:`, `Tools:` and the pull request badge are inside the card, and are left out where there is no room.
 - When the cards do not fit at two lines each, a `+N more` line counts the rest. The selected card stays on screen.
 
 **Ext 2** gives every card its own box, all the same height; an orchestrator's or dispatcher's card also takes the lines left over. A box is at least three lines, and where that does not fit, the cards scroll as in Classic.
 
-- On an orchestration tab, Ext 2 hides idle workers behind a `+N idle` line. Click it to show them, and click `hide idle` to hide them again.
+- On an orchestration tab, Ext 2 hides idle workers behind a `+N idle` line. Click it to show them, and click `hide idle` to hide them again. A worker that turns **Idle** is hidden 5 seconds later, and while a `/` filter is applied every card that matches it is shown.
 - A card stays on screen while it is selected, or while it has work, a question, a warning or a held message. The orchestrator's card always shows.
 - Hidden cards keep their numbers, so a number key still opens one. `j`/`k` and the arrow keys pass over them.
 

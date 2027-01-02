@@ -114,10 +114,8 @@ pub(super) fn begin(
     let shown = escape(&target.worktree_dir().to_string_lossy());
     let refusal = if ui.team_start.pending.is_some() {
         Some("a cancelled worktree is still being finished; try again in a moment".to_string())
-    } else if target.is_taken(&live_orchestration_cwds_and_titles().0) {
-        Some(already_running(&target))
     } else {
-        None
+        occupied(&target)
     };
     if let Some(why) = refusal {
         restore_form_after_refusal(ui, form, team_not_started(&why));
@@ -136,11 +134,27 @@ pub(super) fn begin(
     });
 }
 
-fn already_running(target: &Target) -> String {
-    format!(
-        "a team is already running in {}; choose another name",
-        escape(&target.worktree_dir().to_string_lossy())
-    )
+/// Why `target`'s team may not start in its worktree now: a team or a single
+/// agent works there, or the daemon does not say.
+fn occupied(target: &Target) -> Option<String> {
+    let dir = escape(&target.worktree_dir().to_string_lossy());
+    let Some(agents) = listed_agents() else {
+        return Some(format!(
+            "it could not be told whether a team is already running in {dir}, because the daemon \
+             did not list its agents"
+        ));
+    };
+    if target.is_taken(&team_dirs(&agents)) {
+        Some(format!(
+            "a team is already running in {dir}; choose another name"
+        ))
+    } else if target.is_taken(&all_dirs(&agents)) {
+        Some(format!(
+            "an agent is already working in {dir}; choose another name"
+        ))
+    } else {
+        None
+    }
 }
 
 /// Whether `ev` is to be dropped because the form's worktree is being
@@ -219,13 +233,15 @@ pub(super) fn tick(
             let form = ui.new_pane_form.take();
             restore_form_after_refusal(ui, form, team_not_started(&failed.to_string()));
         }
-        // Another client may have started a team there during the wait.
-        Ok(prepared) if target.is_taken(&live_orchestration_cwds_and_titles().0) => {
-            let form = ui.new_pane_form.take();
-            restore_form_after_refusal(ui, form, team_not_started(&already_running(&target)));
-            abandon(ui, &prepared);
-        }
         Ok(prepared) => {
+            // Another client may have started a team or an agent there during
+            // the wait.
+            if let Some(why) = occupied(&target) {
+                let form = ui.new_pane_form.take();
+                restore_form_after_refusal(ui, form, team_not_started(&why));
+                abandon(ui, &prepared);
+                return;
+            }
             req.dir = prepared.team_dir.clone();
             req.orchestration_config = Some(prepared.config.clone());
             ui.submitted_orchestration_form = ui.new_pane_form.take();
@@ -286,23 +302,39 @@ fn abandon(ui: &mut UiState, prepared: &Prepared) {
     }
 }
 
-/// The folders the daemon's agents work in; `None` when it does not say.
-fn agent_dirs() -> Option<Vec<String>> {
+/// The daemon's agents; `None` when it does not say.
+fn listed_agents() -> Option<Vec<crate::agent_pty::AgentRecord>> {
     let answer =
         send_daemon_request_blocking(&crate::daemon_protocol::AttachRequest::ListAgents).ok()?;
     if !answer.ok {
         return None;
     }
-    let dirs = answer.agent_records?.into_iter().flat_map(|agent| {
-        let team = match agent.tab_membership {
+    answer.agent_records
+}
+
+/// The folders the teams of `agents` run in.
+fn team_dirs(agents: &[crate::agent_pty::AgentRecord]) -> Vec<String> {
+    agents
+        .iter()
+        .filter_map(|agent| match &agent.tab_membership {
             Some(TabMembership::Orchestration {
                 orchestration_cwd, ..
-            }) => orchestration_cwd,
+            }) => orchestration_cwd.clone(),
             _ => None,
-        };
-        [agent.cwd, team].into_iter().flatten()
-    });
-    Some(dirs.collect())
+        })
+        .collect()
+}
+
+/// Every folder `agents` or their teams work in.
+fn all_dirs(agents: &[crate::agent_pty::AgentRecord]) -> Vec<String> {
+    let mut dirs = team_dirs(agents);
+    dirs.extend(agents.iter().filter_map(|agent| agent.cwd.clone()));
+    dirs
+}
+
+/// The folders the daemon's agents work in; `None` when it does not say.
+fn agent_dirs() -> Option<Vec<String>> {
+    listed_agents().map(|agents| all_dirs(&agents))
 }
 
 /// Add `note` after what the status line says.

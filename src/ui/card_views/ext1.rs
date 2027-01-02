@@ -35,7 +35,7 @@ pub(super) fn render(frame: &mut Frame, area: Rect, ui: &mut UiState, deck: &Dec
             ui.scroll_offset = 0;
         }
         let active_rows: Vec<bool> = (0..rows)
-            .map(|row| row_of(row).any(|index| card_is_active(ui, deck, deck.sessions[index])))
+            .map(|row| row_of(row).any(|index| ui.card_views.is_unrested(deck.session_ids[index])))
             .collect();
         row_heights(body.height.saturating_sub(1), &lead_rows, &active_rows)
             .into_iter()
@@ -157,6 +157,8 @@ fn columns(cards: usize, width: u16, lines: u16) -> usize {
 /// shares out the spare lines: with `A` active worker rows and `D` lead rows
 /// the leads together take `spare * 2D / (A + 2D)`, rounded half up, and the
 /// active rows split the rest. An idle worker row takes none.
+///
+/// A worker that turned idle counts as active for [`REST_AFTER`] more.
 ///
 /// While none is, a lead row counts as two: with `W` worker rows and `D` lead
 /// rows a lead takes `lines * 2 / (W + 2D)` lines, rounded half up and capped

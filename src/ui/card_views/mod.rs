@@ -15,6 +15,10 @@ mod render_tests;
 
 use super::*;
 
+/// How long a card that turned idle stays as it was before a view hides or
+/// shrinks it.
+const REST_AFTER: chrono::TimeDelta = chrono::TimeDelta::seconds(5);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum View {
     #[default]
@@ -61,6 +65,9 @@ pub(super) struct CardViews {
     max_offset: Option<usize>,
     /// The first press of the latest click on a card.
     pressed: Option<Pressed>,
+    /// The cards not yet at rest, by session id: `None` while one is at work,
+    /// else when a frame first saw it idle since. A card not in here is at rest.
+    unrested: HashMap<String, Option<DateTime<Utc>>>,
 }
 
 /// A card pressed: the deck, the card's session and where it was drawn then.
@@ -147,6 +154,12 @@ impl CardViews {
             self.held = None;
         }
         self.held.is_some()
+    }
+
+    /// Whether the card of session `id` is at work, or turned idle less than
+    /// [`REST_AFTER`] ago, as of the last [`note_rest`].
+    fn is_unrested(&self, id: &str) -> bool {
+        self.unrested.contains_key(id)
     }
 
     /// The card the window has to keep on screen.
@@ -294,11 +307,35 @@ pub(super) fn render(
     deck: &Deck<'_>,
 ) -> Option<Rect> {
     ui.card_views.column = Some(area);
+    // In Classic too, so that a change of view does not restart the wait.
+    note_rest(ui, deck);
     match ui.card_views.deck().view {
         View::Classic => None,
         View::SharedLines => Some(ext1::render(frame, area, ui, deck)),
         View::EqualBoxes => Some(ext2::render(frame, area, ui, deck)),
     }
+}
+
+/// Note which of the deck's cards are at work and since when the others have
+/// been idle. A card first seen idle is at rest at once: only one a frame has
+/// seen at work waits [`REST_AFTER`].
+fn note_rest(ui: &mut UiState, deck: &Deck<'_>) {
+    let mut unrested = std::mem::take(&mut ui.card_views.unrested);
+    for (session, &id) in deck.sessions.iter().zip(deck.session_ids) {
+        if card_is_active(ui, deck, session) {
+            unrested.insert(id.clone(), None);
+        } else if let Some(since) = unrested.get_mut(id) {
+            since.get_or_insert(deck.now);
+        }
+    }
+    // A card last seen at work and no longer drawn turned idle at a time not
+    // known, so it is forgotten.
+    let drawn: HashSet<&String> = deck.session_ids.iter().copied().collect();
+    unrested.retain(|id, since| match since {
+        Some(since) => deck.now.signed_duration_since(*since) < REST_AFTER,
+        None => drawn.contains(id),
+    });
+    ui.card_views.unrested = unrested;
 }
 
 /// The rows between the title and the stats bar, and the stats bar.
