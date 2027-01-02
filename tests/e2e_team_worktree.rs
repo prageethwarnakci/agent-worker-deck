@@ -666,6 +666,12 @@ impl ListingRefused {
         let dir = common::harness_tempdir().expect("tempdir");
         let socket = dir.path().join("p.sock");
         let listener = UnixListener::bind(&socket).expect("listen before the daemon");
+        // The deck connects only to a socket that is its owner's alone.
+        std::fs::set_permissions(
+            &socket,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
+        )
+        .expect("restrict the socket");
         let refuse = std::sync::Arc::new(AtomicBool::new(false));
         let refused = std::sync::Arc::new(AtomicUsize::new(0));
         let (real, armed, count) = (daemon.to_path_buf(), refuse.clone(), refused.clone());
