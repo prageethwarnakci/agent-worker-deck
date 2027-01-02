@@ -19,12 +19,14 @@ const CTRL_D: &[u8] = b"\x04";
 const PANE_INPUT_HINT: &str = "[Command Mode Ctrl+D]";
 const BUDGET: Duration = Duration::from_secs(120);
 
-/// The card column of `grid`, which is `width` cells wide.
+/// The card column of `grid`, which is `width` cells wide, without the product
+/// name in its heading: that name holds the worker's.
 fn cards(grid: &str, width: usize) -> String {
     grid.lines()
         .map(|line| line.chars().take(width).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n")
+        .replace("agent-worker-deck", "")
 }
 
 /// Whether `cards` holds an Ext 1 divider, light or heavy on either side.
