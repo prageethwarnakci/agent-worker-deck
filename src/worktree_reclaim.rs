@@ -735,10 +735,11 @@ fn keep_if_its_team_file_was_edited(verdict: Verdict, worktree: &Path) -> Verdic
         return verdict;
     }
     match crate::team_worktree::edited_copy(worktree) {
-        Some(file) => Verdict::Keep(format!(
+        Ok(Some(file)) => Verdict::Keep(format!(
             "the team file copied into it ({file:?}) was edited there, and git does not track it"
         )),
-        None => verdict,
+        Ok(None) => verdict,
+        Err(e) => Verdict::Keep(format!("{e}; kept in case the file was edited")),
     }
 }
 

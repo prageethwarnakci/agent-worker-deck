@@ -6354,7 +6354,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### worktree/team/029 — A private team file stays private.
 - **Layer:** fast synthetic integration (`tests/team_worktree.rs`: `team_worktree` against real `git` repositories in a tempdir; no PTY, no daemon).
 - **Agent:** none.
-- **Asserts:** a `0600` team file's copy and saved old file give group and others nothing.
+- **Asserts:** a `0600` team file's copy and saved old file give group and others nothing, and the record of the copy does not hold its text.
 - **Does not assert:** a tracked file's mode.
 - **Platform coverage:** mac+linux.
 
@@ -6447,6 +6447,27 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** none (`cat` stand-in roles).
 - **Asserts:** a submit during a cancelled preparation is refused and starts nothing.
 - **Does not assert:** a submit after it ends.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/043 — Asking for the repository runs nothing with an older git.
+- **Layer:** Fast (`tests/team_worktree.rs`, real git repositories in a tempdir, a stand-in `git` on `PATH`).
+- **Agent:** none.
+- **Asserts:** an ssh command the outer repository names does not run when `GIT_NO_LAZY_FETCH` is ignored.
+- **Does not assert:** a real older git.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/044 — Closing keeps an edited team file.
+- **Layer:** Fast (`src/worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** the keep check, the close preview and the cleanup after a stop keep the worktree.
+- **Does not assert:** the close dialog.
+- **Platform coverage:** mac+linux.
+
+##### worktree/team/045 — An unreadable copy record keeps the worktree.
+- **Layer:** Fast (`src/worktree.rs`, real git repositories in a tempdir).
+- **Agent:** none.
+- **Asserts:** a damaged, oversized or FIFO record leaves the check unanswered and the worktree in place.
+- **Does not assert:** `worktree reclaim`.
 - **Platform coverage:** mac+linux.
 
 #### worktree/live

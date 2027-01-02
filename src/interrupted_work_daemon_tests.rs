@@ -502,7 +502,8 @@ fn journal_restore_287_a_reclaim_leaves_a_symlink_a_claimed_agent_is_reached_thr
 /// Scenario: A team opened from the start screen reuses a dispatched unit's
 /// clean worktree and copies the untracked team file into it, and the copy is
 /// then edited. The Interrupted work screen's Reclaim of the unit, dry run or
-/// not, keeps the worktree and the edited file.
+/// not, keeps the worktree and the edited file and names such a file as a
+/// reason.
 #[cfg(unix)]
 #[spec("worktree/team/040")]
 #[test]
@@ -576,6 +577,12 @@ fn team_040_the_interrupted_work_reclaim_keeps_an_edited_team_file() {
         );
         assert_ne!(dry.verdict, ReclaimVerdict::WouldRemove, "{dry:?}");
         assert_ne!(real.verdict, ReclaimVerdict::Removed, "{real:?}");
+        for outcome in [&dry, &real] {
+            assert!(
+                outcome.message.contains("edited team file"),
+                "the message must be true for an edited copy: {outcome:?}"
+            );
+        }
         assert!(closes(&registry).is_empty());
     });
 }

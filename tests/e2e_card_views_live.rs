@@ -27,6 +27,11 @@ fn cards(grid: &str, width: usize) -> String {
         .join("\n")
 }
 
+/// Whether `cards` holds an Ext 1 divider, light or heavy on either side.
+fn ext1_divider(cards: &str) -> bool {
+    cards.contains(['├', '┡', '┢', '┣'])
+}
+
 /// Scenario: Open an orchestration with a real Claude Haiku worker, change to
 /// Ext 1 and post it a task that copies a sentinel file: its card reads
 /// `Working` and then `Idle`. Change to Ext 2, where the idle worker is hidden
@@ -98,11 +103,11 @@ fn card_views_023_a_real_agent_works_under_ext1_and_ext2() {
     deck.wait_for_absence(PANE_INPUT_HINT);
     deck.send_keys(CTRL_A);
     wait("Ext 1 shows both cards on shared lines", &|c| {
-        c.contains('├') && c.contains("worker")
+        ext1_divider(c) && c.contains("worker")
     });
     post(EXT1_PROOF);
     wait("the worker reads Working in Ext 1", &|c| {
-        c.contains('├') && c.contains("Working")
+        ext1_divider(c) && c.contains("Working")
     });
     proved(EXT1_PROOF);
     wait("the worker rests in Ext 1", &|c| {

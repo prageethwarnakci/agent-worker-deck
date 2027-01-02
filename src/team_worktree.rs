@@ -656,33 +656,55 @@ fn team_file(target: &Target, reused: bool) -> Result<TeamFile, String> {
     })
 }
 
-/// The team files copied into a worktree, as written, by their path from its
-/// top. Kept in the worktree's git metadata folder.
+/// A digest of each team file copied into a worktree, as written, by its path
+/// from the worktree's top. Kept in the worktree's git metadata folder.
 type Copies = std::collections::BTreeMap<String, String>;
 
-fn read_copies(git_dir: &Path) -> Option<Copies> {
-    serde_json::from_slice(&std::fs::read(git_dir.join(COPIES_FILE)).ok()?).ok()
+fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Empty when there is no record; `Err` when there is one that cannot be read.
+fn read_copies(git_dir: &Path) -> Result<Copies, String> {
+    let path = git_dir.join(COPIES_FILE);
+    let unreadable = || "the record of the copied team file could not be read".to_string();
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Copies::new()),
+        Err(_) => return Err(unreadable()),
+        Ok(_) => {}
+    }
+    read_bounded(&path)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(unreadable)
 }
 
 fn record_copy(worktree: &Path, relative: &str, written: &str) -> Result<(), String> {
     let git_dir = crate::worktree_owner::git_dir_of(worktree)
         .ok_or_else(|| "its git folder was not found".to_string())?;
-    let mut copies = read_copies(&git_dir).unwrap_or_default();
-    copies.insert(relative.to_string(), written.to_string());
+    let mut copies = read_copies(&git_dir)?;
+    copies.insert(relative.to_string(), digest(written.as_bytes()));
     let text = serde_json::to_vec(&copies).map_err(|e| e.to_string())?;
     std::fs::write(git_dir.join(COPIES_FILE), text).map_err(|e| e.to_string())
 }
 
 /// A team file copied into `worktree`, changed since, that git does not track,
-/// so that `git status` may not show the change.
-pub(crate) fn edited_copy(worktree: &Path) -> Option<String> {
-    let copies = read_copies(&crate::worktree_owner::git_dir_of(worktree)?)?;
-    copies.into_iter().find_map(|(relative, written)| {
+/// so that `git status` may not show the change. `Err` when the record of the
+/// copies cannot be read, so whether one changed is not known.
+pub(crate) fn edited_copy(worktree: &Path) -> Result<Option<String>, String> {
+    let Some(git_dir) = crate::worktree_owner::git_dir_of(worktree) else {
+        return Ok(None);
+    };
+    let copies = read_copies(&git_dir)?;
+    Ok(copies.into_iter().find_map(|(relative, written)| {
         let path = worktree.join(&relative);
         let unchanged = match std::fs::symlink_metadata(&path) {
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
             Ok(meta) => {
-                meta.is_file() && read_bounded(&path).is_some_and(|now| now == written.as_bytes())
+                meta.is_file() && read_bounded(&path).is_some_and(|now| digest(&now) == written)
             }
         };
         let pathspec = format!(":(literal){relative}");
@@ -695,7 +717,7 @@ pub(crate) fn edited_copy(worktree: &Path) -> Option<String> {
             .is_ok()
         };
         (!unchanged && !tracked()).then_some(relative)
-    })
+    }))
 }
 
 /// A regular file's bytes, following a link; `None` for anything else.
@@ -1093,9 +1115,11 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// A question asked before the user approved anything: [`git`], and git is told
-/// to fetch no missing object (git before 2.45 ignores that).
+/// to fetch no missing object and to use no transport. The second is there
+/// because git before 2.45 ignores the first.
 fn git_before_approval(dir: &Path, args: &[&str]) -> Result<String, String> {
-    git_with(dir, args, LOCAL_BOUND, &[("GIT_NO_LAZY_FETCH", "1")])
+    let env = [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
+    git_with(dir, args, LOCAL_BOUND, &env)
 }
 
 /// `git -C <dir> <args>` under `bound`: its stdout, or why it failed. It never

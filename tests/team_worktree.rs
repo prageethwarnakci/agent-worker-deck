@@ -711,7 +711,7 @@ fn team_028_a_remote_cannot_forge_or_flood_the_log() {
     assert!(log.len() < 64 * 1024, "the log holds {} bytes", log.len());
 }
 
-/// Scenario: The untracked team file is readable by its owner alone. The copy in a new worktree stays so, and so does the saved old file when a later reuse replaces it.
+/// Scenario: The untracked team file is readable by its owner alone. The copy in a new worktree stays so, and so does the saved old file when a later reuse replaces it; the record of the copy does not hold its text.
 #[spec("worktree/team/029")]
 #[test]
 fn team_029_a_private_team_file_stays_private() {
@@ -731,6 +731,12 @@ fn team_029_a_private_team_file_stays_private() {
     let prepared = prepare(&fx.target("one")).expect("create");
     let copy = prepared.team_dir.join(CONFIG);
     assert_eq!(others(&copy), 0, "the copy is readable by others");
+    let git_dir = fx.git(&prepared.team_dir, &["rev-parse", "--absolute-git-dir"]);
+    let record = read(&Path::new(&git_dir).join("team-copied-files.json"));
+    assert!(
+        record.contains(CONFIG) && !record.contains("[[orchestrations"),
+        "the record must name the file and not hold its text: {record}"
+    );
 
     std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     let team = fx.edit_team("second");
@@ -891,4 +897,74 @@ fn team_036_offline_a_diverged_local_main_gives_way_to_origin() {
     let head = fx.git(&prepared.team_dir, &["rev-parse", "HEAD"]);
     assert_ne!(local, fetched, "precondition: the two commits differ");
     assert_eq!(head, fetched, "note: {:?}", prepared.note);
+}
+
+/// Scenario: A folder holds a repository of its own inside a partial clone with a sparse index, a missing folder object and an ssh command that leaves a mark. With a `git` that ignores `GIT_NO_LAZY_FETCH`, as git before 2.45 does, asking for the folder's repository does not run the command.
+#[spec("worktree/team/043")]
+#[test]
+fn team_043_asking_runs_nothing_when_git_ignores_the_lazy_fetch_switch() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = Fixture::new("main");
+    let script = |path: &Path, body: String| {
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write a script");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("make executable");
+    };
+    let marker = fx.root.join("ssh-ran");
+    let ssh = fx.root.join("ssh.sh");
+    script(&ssh, format!("touch '{}'\nexit 1", marker.display()));
+
+    fx.write("kept/file", "kept");
+    fx.write("left/file", "left");
+    fx.commit(&fx.repo, "two folders");
+    fx.git(
+        &fx.repo,
+        &["sparse-checkout", "init", "--cone", "--sparse-index"],
+    );
+    fx.git(&fx.repo, &["sparse-checkout", "set", "kept"]);
+    let tree = fx.git(&fx.repo, &["rev-parse", "HEAD:left"]);
+    let (folder, object) = tree.split_at(2);
+    std::fs::remove_file(fx.repo.join(".git/objects").join(folder).join(object))
+        .expect("remove the folder object");
+    for (key, value) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.url", "ssh://example.invalid/proj"),
+        ("remote.origin.promisor", "true"),
+        ("core.sshCommand", ssh.to_str().expect("utf-8")),
+    ] {
+        fx.git(&fx.repo, &["config", key, value]);
+    }
+    let picked = fx.repo.join("picked");
+    std::fs::create_dir_all(&picked).expect("create");
+    fx.git(&picked, &["init", "-q"]);
+    fx.git(&picked, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let path = std::env::var_os("PATH").expect("PATH");
+    let real = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .expect("git on PATH");
+    let bin = fx.root.join("old-git");
+    std::fs::create_dir_all(&bin).expect("create");
+    script(
+        &bin.join("git"),
+        format!("unset GIT_NO_LAZY_FETCH\nexec '{}' \"$@\"", real.display()),
+    );
+    let shimmed = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+        .expect("join PATH");
+    // SAFETY: nextest runs each test in a process of its own, and the stand-in
+    // passes every call on to the real git.
+    unsafe { std::env::set_var("PATH", shimmed) };
+
+    let _ = detect(&picked);
+    assert!(!marker.exists(), "nothing the configuration names may run");
+
+    // The set-up is armed: the same question, unguarded, runs the command.
+    let _ = fx
+        .command(&picked)
+        .args(["rev-parse", "--show-superproject-working-tree"])
+        .output()
+        .expect("run git");
+    assert!(marker.exists());
 }

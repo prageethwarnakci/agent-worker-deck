@@ -901,8 +901,7 @@ pub fn interrupted_footer(count: usize) -> String {
 
 pub const RECLAIM_REMOVED: &str = "Reclaimed: its worktree was removed and its branch kept.";
 pub const RECLAIM_WOULD_REMOVE: &str = "Reclaim would remove its worktree and keep its branch.";
-pub const RECLAIM_KEPT_DIRTY: &str =
-    "Kept: its worktree has uncommitted changes. Commit or discard them, then reclaim it again.";
+pub const RECLAIM_KEPT_DIRTY: &str = "Kept: its worktree has uncommitted changes, or an edited team file that git does not list. Save or discard them, then reclaim it again.";
 pub const RECLAIM_KEPT_HOLDS_WORKTREES: &str =
     "Kept: other worktrees lie inside its worktree. Remove them first, then reclaim it again.";
 pub const RECLAIM_KEPT_COULD_NOT_CHECK: &str =
