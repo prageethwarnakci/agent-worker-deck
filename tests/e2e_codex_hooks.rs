@@ -313,7 +313,7 @@ fn codex_card_header(grid: &str) -> Option<String> {
     common::card_headings(grid)
         .into_iter()
         .map(|card| card.top)
-        .find(|top| top.starts_with(['┌', '┏']) && top.contains(" Codex "))
+        .find(|top| top.contains(" Codex "))
 }
 
 /// Issue #1493: the dashboard shows the Codex card as Idle, and only Idle, for

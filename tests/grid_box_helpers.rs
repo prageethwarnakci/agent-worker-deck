@@ -204,40 +204,45 @@ fn orchestration_pane_crop_drops_the_sidebar_and_reports_a_missing_anchor() {
 }
 
 /// Scenario: Look up cards in a hand-built grid of two adjacent cards, whose
-/// names hold a wide character and a vertical border character. Each name row is
-/// read up to its own card's edge, and a shorter name does not match a longer
-/// one that starts with it.
+/// names hold a wide character and a vertical border character, beside a pane
+/// box with no number. Each name is read from its own card's divider, a shorter
+/// name does not match a longer one that starts with it, and the pane box is not
+/// a card.
 #[test]
-fn card_lookup_reads_the_whole_name_row_and_matches_whole_names() {
+fn card_lookup_reads_the_name_on_the_divider_and_matches_whole_names() {
     const GRID: &str = "\
-┌ 1 Idle ──────┐┌ 2 Idle ──────┐
-│coder two     ││日本 a│b  ✉2  │
-└──────────────┘└──────────────┘";
+┌ 1 coder two ── ● Idle ┐┌ ▸ 2 日本 a│b ── ● Idle ┐┌orchestrator┐
+│dir                    ││dir                  ✉2 ││ready       │
+└───────────────────────┘└─────────────────────────┘└────────────┘";
 
     let rows: Vec<String> = common::card_headings(GRID)
         .into_iter()
         .map(|card| card.row)
         .collect();
-    assert_eq!(rows, ["coder two", "日本 a│b  ✉2"]);
+    assert_eq!(rows, ["coder two", "日本 a│b"]);
     assert!(common::card_is_named(GRID, "coder two"));
     assert!(!common::card_is_named(GRID, "coder"));
     assert!(common::card_is_named(GRID, "日本 a│b"));
     assert!(!common::card_is_named(GRID, "日本 a"));
+    assert!(!common::card_is_named(GRID, "orchestrator"));
 }
 
-/// Scenario: Look up a dispatcher's card, whose label follows its name, and a
-/// card whose name row holds only the name.
+/// Scenario: Look up two cards that share a divider line, the first a
+/// dispatcher's with its label after its name. Both are found, and the status on
+/// the divider and the agent badge on the line below are read for each.
 #[test]
-fn card_lookup_matches_a_name_followed_by_a_dispatcher_label() {
+fn card_lookup_finds_cards_that_share_a_divider() {
     const GRID: &str = "\
-┌ 1 Idle ────────────────┐
-│proj · Dispatcher(A)    │
-└────────────────────────┘
-┌ 2 Idle ────────────────┐
-│plain                   │
-└────────────────────────┘";
+┌ 1 proj · Dispatcher(A) ─── ● Idle ┐
+│ClaudeCode  proj                   │
+├ 2 plain ──────────────── ● Working ┤
+│Codex  plain                       │
+└───────────────────────────────────┘";
 
     assert!(common::card_is_named(GRID, "proj"));
     assert!(common::card_is_named(GRID, "plain"));
     assert!(!common::card_is_named(GRID, "pro"));
+    assert!(common::card_title_has(GRID, "proj", "ClaudeCode"));
+    assert!(common::card_title_has(GRID, "plain", "Working"));
+    assert!(!common::card_title_has(GRID, "proj", "Working"));
 }

@@ -5120,18 +5120,47 @@ pub fn label_in_box_top_border(grid: &str, label: &str) -> bool {
     })
 }
 
-/// One boxed card on the grid: where it writes its name, its top border and its
-/// first body row, both cropped to the box.
+/// One boxed card on the grid: its divider line, which carries its number, name
+/// and status (issue #104), and the line below it.
 pub struct CardHeading {
-    /// Column of the name row's first cell, for a click.
+    /// A column inside the card on its divider, for a click.
     pub col: u16,
-    /// Row of the name row.
+    /// Row of the divider.
     pub line: u16,
-    /// The top border, which carries the agent badge and the status.
+    /// The divider and, after a newline, the inside of the first content line,
+    /// which carries the agent badge and the directory.
     pub top: String,
-    /// The first body row, which is the card's name (issue #13), read up to the
-    /// card's right edge with trailing blanks removed.
+    /// The card's name, and a dispatcher's label after it, as the divider
+    /// writes them.
     pub row: String,
+}
+
+/// The glyphs a card's divider can start with: a top-left corner, or the join of
+/// a line shared with the card above, thin or thick.
+const CARD_LEFT: &str = "┌┏╔├┝┞┟┠┡┢┣╠";
+
+/// The glyphs a card's divider can end with.
+const CARD_RIGHT: &str = "┐┓╗┤┥┦┧┨┩┪┫╣";
+
+/// The name a divider writes after `▸` and the card's number, or `None` where
+/// `title` is not a card's (a pane's or a dialog's box has no number).
+fn card_title_name(title: &str) -> Option<String> {
+    let rest = title.strip_prefix(' ')?;
+    let rest = rest.strip_prefix("▸ ").unwrap_or(rest);
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    if after.len() == rest.len() {
+        return None;
+    }
+    let after = after.strip_prefix(' ')?;
+    let end = after
+        .char_indices()
+        .find(|(_, c)| is_box_horizontal(*c))
+        .map_or(after.len(), |(index, _)| index);
+    let mut name = after[..end].trim_end();
+    for marker in [" history", " view-only", " orphaned"] {
+        name = name.strip_suffix(marker).unwrap_or(name);
+    }
+    Some(name.to_string())
 }
 
 /// Every boxed card on the grid.
@@ -5140,42 +5169,44 @@ pub fn card_headings(grid: &str) -> Vec<CardHeading> {
     let mut cards = Vec::new();
     for (y, pair) in lines.windows(2).enumerate() {
         let (top, body) = (&pair[0], &pair[1]);
-        for weight in BORDER_WEIGHTS.iter() {
-            for (start, _) in top
-                .iter()
-                .enumerate()
-                .filter(|(_, ch)| **ch == weight.top_left)
-            {
-                let Some(end) = (start + 1..top.len()).find(|i| top[*i] == weight.top_right) else {
-                    continue;
-                };
-                // Screen columns, not character counts: a wide character takes
-                // two columns and is one character of the grid's text. The
-                // card's edges are where its corners are, so a vertical inside
-                // the name does not end the row.
-                let left = columns(&top[..start]);
-                let right = columns(&top[..end]);
-                let mut column = 0;
-                let mut left_edge = false;
-                let mut row = String::new();
-                for ch in body {
-                    if column == left {
-                        left_edge = *ch == weight.vertical;
-                    } else if column > left && column < right {
-                        row.push(*ch);
-                    }
-                    column += ch.width().unwrap_or(0);
+        for (start, _) in top
+            .iter()
+            .enumerate()
+            .filter(|(_, ch)| CARD_LEFT.contains(**ch))
+        {
+            let Some(end) = (start + 1..top.len()).find(|i| CARD_RIGHT.contains(top[*i])) else {
+                continue;
+            };
+            let Some(row) = card_title_name(&top[start + 1..end].iter().collect::<String>()) else {
+                continue;
+            };
+            // Screen columns, not character counts: a wide character takes two
+            // columns and is one character of the grid's text. The card's edges
+            // are where its corners are, so a vertical inside the content does
+            // not end the line.
+            let left = columns(&top[..start]);
+            let right = columns(&top[..end]);
+            let mut column = 0;
+            let mut left_edge = false;
+            let mut content = String::new();
+            for ch in body {
+                if column == left {
+                    left_edge = is_box_vertical(*ch);
+                } else if column > left && column < right {
+                    content.push(*ch);
                 }
-                if !left_edge {
-                    continue;
-                }
-                cards.push(CardHeading {
-                    col: start as u16 + 1,
-                    line: y as u16 + 1,
-                    top: top[start..=end].iter().collect(),
-                    row: row.trim_end().to_string(),
-                });
+                column += ch.width().unwrap_or(0);
             }
+            if !left_edge {
+                continue;
+            }
+            let divider: String = top[start..=end].iter().collect();
+            cards.push(CardHeading {
+                col: start as u16 + 1,
+                line: y as u16,
+                top: format!("{divider}\n{}", content.trim_end()),
+                row,
+            });
         }
     }
     cards
@@ -5186,14 +5217,14 @@ fn columns(chars: &[char]) -> usize {
     chars.iter().map(|ch| ch.width().unwrap_or(0)).sum()
 }
 
-/// The card whose name row is `name`, alone or followed by what the deck puts
-/// after a name: two spaces (the inbox line, `Dir:` or a status) or ` \u{b7} `
-/// (a dispatcher's label). A longer name that starts with `name` does not match.
+/// The card named `name`, alone or followed by what the deck puts after a name,
+/// ` \u{b7} ` and a dispatcher's label. A longer name that starts with `name`
+/// does not match.
 pub fn card_heading(grid: &str, name: &str) -> Option<CardHeading> {
     card_headings(grid).into_iter().find(|card| {
-        card.row.strip_prefix(name).is_some_and(|rest| {
-            rest.is_empty() || rest.starts_with("  ") || rest.starts_with(" \u{b7} ")
-        })
+        card.row
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(" \u{b7} "))
     })
 }
 
@@ -5202,21 +5233,22 @@ pub fn card_is_named(grid: &str, name: &str) -> bool {
     card_heading(grid, name).is_some()
 }
 
-/// Whether the card named `name` shows `text` on its top border: its agent
-/// badge, its status or the held marker.
+/// Whether the card named `name` shows `text` on its divider or its first
+/// content line: its status, the held marker or its agent badge.
 pub fn card_title_has(grid: &str, name: &str, text: &str) -> bool {
     card_heading(grid, name).is_some_and(|card| card.top.contains(text))
 }
 
-/// Whether any card's top border shows `text`, such as an agent badge. Only the
-/// deck's own card borders count, not the rounded boxes an agent draws.
+/// Whether any card shows `text` on its divider or its first content line, such
+/// as an agent badge. Only the deck's own numbered cards count, not the boxes an
+/// agent draws.
 pub fn any_card_title_has(grid: &str, text: &str) -> bool {
     card_headings(grid)
         .iter()
-        .any(|card| card.top.starts_with(['┌', '┏']) && card.top.contains(text))
+        .any(|card| card.top.contains(text))
 }
 
-/// Wait for the card named `name` and return the cell its name starts at.
+/// Wait for the card named `name` and return a cell on its divider.
 pub fn wait_for_card(deck: &TuiDeck, name: &str) -> (u16, u16) {
     let mut found = None;
     let deadline = Instant::now() + WAIT_TIMEOUT;

@@ -3687,17 +3687,17 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the removed art path itself (deleted, with no seam left to drive); the flash period, covered by the `flash_dot` unit test.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/density/006 — A card column is compact as soon as its shortest card has two content lines or fewer (issue #104).
+##### dashboard/density/006 — Every card writes number, name and status on its divider at every height (issue #104).
 - **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
 - **Agent:** none.
-- **Asserts:** seven boxed cards in 42, 29, 28 and 22 lines. With every card four lines or more the badge opens each card and the name is a row inside, above `Dir:`; with any card at three lines every card writes number, name and status on its opening line and agent type and directory inside.
-- **Does not assert:** uneven divisions (`dashboard/grid/005`); the bottom-border counters.
+- **Asserts:** seven boxed idle cards in 42, 29, 28 and 22 lines: each divider has number, name and status, and the first line inside has agent type and directory.
+- **Does not assert:** uneven divisions (`dashboard/grid/005`); the counters (`dashboard/density/010`).
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/density/007 — On a compact card a Blocked reason or `Orphaned` warning takes the directory's place (issue #1568).
+##### dashboard/density/007 — A Blocked reason or `Orphaned` warning takes the directory's place, and its card grows (issue #104).
 - **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
 - **Agent:** none.
-- **Asserts:** seven three-line cards: the Blocked card shows its `⚠ Credits …` reason and the orphaned card `Orphaned — delegation unavailable` in place of the directory; the other five keep it.
+- **Asserts:** seven cards in 22 lines: the Blocked and the orphaned card are 6 and 5 lines and show their warning in place of the directory; the other five are 2 lines and keep it.
 - **Does not assert:** two-line cards with an inbox line (`dashboard/density/011`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -3718,15 +3718,15 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/density/010 — A boxed card's content grows with the height it is given (issue #104).
 - **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
 - **Agent:** none.
-- **Asserts:** one card at every height from 2 to 13 lines. At 2 and 3 the name is on the top border and the lines show agent type and directory, then the last prompt; from 4 they gain the name row, `Dir:`, the last prompt, one to three tools, a blank separator, then the second and third prompts.
-- **Does not assert:** status rows.
+- **Asserts:** one working card at every height from 2 to 13 lines: name and status on the divider, then agent type and directory, the last prompt and tool lines, and by 11 lines all three prompts and tools. `Last:`/`Tools:` end the directory line up to 6 lines and take a free line from 11; the closing line is plain.
+- **Does not assert:** where the counters go from 7 to 10 lines; the order of the earlier prompts; status rows.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/density/011 — Two-line cards carry the inbox line and warnings on their content line (issue #104).
+##### dashboard/density/011 — Two-line cards carry the inbox line, counters and warnings on their content line (issue #104).
 - **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
 - **Agent:** none.
-- **Asserts:** four cards in 9 lines: the inbox line ends the content line; an orphaned warning or a waiting question takes the directory's place.
-- **Does not assert:** colours; the status shown beside a warning.
+- **Asserts:** four cards in 9 lines: the inbox line and then `Last:`/`Tools:` end the content line; an orphaned warning or a waiting question takes the directory's place; the closing line is plain.
+- **Does not assert:** colours; the counters beside a warning.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/density/012 — A compact card with room adds tool lines after the last prompt (issue #104).
@@ -3736,12 +3736,33 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** which tool lines a taller compact card shows.
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/density/013 — The real binary fits an orchestrator and fifteen workers on one screen (issue #104).
+##### dashboard/density/013 — The real binary fits an orchestrator and fifteen workers on one screen, and a working one grows (issue #104).
 - **Layer:** L2 (PTY + vt100, real binary, `tests/e2e_card_density.rs`, fixture `orch-many-workers`).
 - **Agent:** none.
-- **Asserts:** in a 160x45 terminal all fifteen workers are boxed on screen with no scroll marker, two or three lines each, the orchestrator about twice that; a click on a worker in command mode puts `▸` on its divider.
-- **Does not assert:** how the lines left over are shared (`dashboard/lead-card/003`); real agents.
+- **Asserts:** in a 160x45 terminal all fifteen workers are boxed on screen with no scroll marker, two or three lines each, the orchestrator about twice that; a click on a worker in command mode puts `▸` on its divider. After a synthetic thinking hook for one worker, the other workers are 2 lines, that worker and the orchestrator (counting as two) split the spare lines, and a click on a moved card's line marks it.
+- **Does not assert:** several dispatchers; real agents.
 - **Platform coverage:** mac+linux.
+
+##### dashboard/density/014 — Active cards take the spare lines and idle cards are two lines (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** ten cards, eight of them thinking, working, compacting, waiting for input, errored, blocked, asking a question or orphaned, in 37 and 40 lines: the two idle ones are 2 lines and the others differ by at most one, the earlier ones taking the odd lines.
+- **Does not assert:** an exited role, which the seam cannot draw; lead cards (`dashboard/density/013`).
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/density/015 — Card heights follow a status change (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** four cards in 17 lines: equal with none working; the working card takes every spare line, two working cards halve them, and number, name and status stay on the divider.
+- **Does not assert:** click targets (`dashboard/density/013`).
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/density/016 — A narrow card shortens the counters after the inbox count (issue #104).
+- **Layer:** L1 (ratatui `TestBackend`, buffer inspection, through `render_card_grid_to_buffer`).
+- **Agent:** none.
+- **Asserts:** a two-line card with queued messages on a 46-column deck keeps directory and inbox count and ends with a shorter form of the counters than `Last:`/`Tools:`.
+- **Does not assert:** which shorter form is used.
+- **Platform coverage:** mac+linux+windows.
 
 #### dashboard/grid
 

@@ -5896,55 +5896,49 @@ fn grid_006_widening_is_spent_only_on_showing_every_card() {
 // dashboard/density — boxed cards sharing dividers (issue #104)
 // ---------------------------------------------------------------------------
 
-/// Scenario: Render the seven-role deck in one column at four heights. Where
-/// every card has three content lines or more, the badge is on the opening line
-/// and the name on the line below; as soon as the shortest card has two or
-/// fewer, every card writes its number, name and status on its opening line and
-/// its agent type and directory inside.
+/// Scenario: Render the seven-role deck in one column at four heights, from
+/// two or three lines a card up to five or six. At every height each card
+/// writes its number, name and status on its divider line and its agent type
+/// and directory on the first line inside.
 #[spec("dashboard/density/006")]
 #[test]
-fn density_006_a_column_turns_compact_together() {
+fn density_006_every_card_writes_its_name_on_the_divider() {
     let sessions = reported_role_sessions();
 
-    // (card lines, heights, compact)
-    let cases: [(u16, [usize; 7], bool); 4] = [
-        (42, [6, 6, 6, 6, 6, 6, 5], false),
-        (29, [4; 7], false),
-        (28, [4, 4, 4, 4, 4, 4, 3], true),
-        (22, [3; 7], true),
+    // (card lines, heights)
+    let cases: [(u16, [usize; 7]); 4] = [
+        (42, [6, 6, 6, 6, 6, 6, 5]),
+        (29, [4; 7]),
+        (28, [4, 4, 4, 4, 4, 4, 3]),
+        (22, [3; 7]),
     ];
-    for (card_lines, heights, compact) in cases {
+    for (card_lines, heights) in cases {
         let rendered = fit_deck(&sessions, Some(0), 79, card_lines);
         assert_eq!(boxed_heights(&rendered), heights, "{rendered}");
         assert_no_scroll_marker(&rendered);
-        for (card, role) in boxed_cards(&rendered).iter().zip(REPORTED_ROLES) {
-            assert!(card[0].contains("Idle"), "{role}: status:\n{rendered}");
-            if compact {
-                assert!(
-                    card[0].contains(role) && !card[0].contains("ClaudeCode"),
-                    "{role}: number, name and status open the card:\n{rendered}"
-                );
-                assert!(
-                    card[1].contains("ClaudeCode") && card[1].contains("dot-agent-deck"),
-                    "{role}: agent type and directory come first:\n{rendered}"
-                );
-            } else {
-                assert!(
-                    card[0].contains("ClaudeCode") && !card[0].contains(role),
-                    "{role}: the badge opens the card:\n{rendered}"
-                );
-                assert!(
-                    inside(card[1]).starts_with(role) && card[2].contains("Dir:"),
-                    "{role}: name row inside:\n{rendered}"
-                );
-            }
+        for (i, (card, role)) in boxed_cards(&rendered)
+            .iter()
+            .zip(REPORTED_ROLES)
+            .enumerate()
+        {
+            assert!(
+                card[0].contains(&format!("{} {role}", i + 1))
+                    && card[0].contains("Idle")
+                    && !card[0].contains("ClaudeCode"),
+                "{role}: number, name and status open the card:\n{rendered}"
+            );
+            assert!(
+                card[1].contains("ClaudeCode") && card[1].contains("dot-agent-deck"),
+                "{role}: agent type and directory come first:\n{rendered}"
+            );
         }
     }
 }
 
-/// Scenario: Render the seven-role deck with three lines a card, the second role
-/// Blocked on depleted credits and the third orphaned. Those two cards show the
-/// warning where the directory would be; the other five keep the directory.
+/// Scenario: Render the seven-role deck in 22 lines, the second role Blocked on
+/// depleted credits and the third orphaned. Those two cards grow into the spare
+/// lines and show the warning where the directory would be; the other five are
+/// two lines and keep the directory.
 #[spec("dashboard/density/007")]
 #[test]
 fn density_007_a_warning_takes_the_directorys_place() {
@@ -5959,7 +5953,11 @@ fn density_007_a_warning_takes_the_directorys_place() {
     sessions[2].orchestration_orphaned = true;
 
     let rendered = fit_deck(&sessions, Some(0), 79, 22);
-    assert_eq!(boxed_heights(&rendered), vec![3; 7], "{rendered}");
+    assert_eq!(
+        boxed_heights(&rendered),
+        vec![2, 6, 5, 2, 2, 2, 2],
+        "{rendered}"
+    );
     let cards = boxed_cards(&rendered);
 
     assert!(cards[1][0].contains("Blocked"), "{rendered}");
@@ -6022,51 +6020,21 @@ fn density_008_two_line_cards_are_boxed_and_mark_the_selected_one() {
     }
 }
 
-/// Scenario: Render one card with three prompts and three tools at every height
-/// from 2 to 13 lines. A 2 or 3 line card has its name on the top border and
-/// shows agent type and directory, then the last prompt. From 4 lines the name
-/// is a row inside, followed by the directory, the last prompt, one to three
-/// tool lines, a blank separator and the second and third prompts.
+/// Scenario: Render one working card with three prompts and three tools at
+/// every height from 2 to 13 lines. The name and status stay on the divider;
+/// inside come the directory, then the last prompt, then tool lines, and on the
+/// tall cards the earlier prompts. `Last:`/`Tools:` end the directory line while
+/// no line is free and move to a line of their own on a tall card, and the
+/// closing line stays plain.
 #[spec("dashboard/density/010")]
 #[test]
 fn density_010_a_bordered_card_fills_the_height_it_is_given() {
     const BASH: &str = "Bash — cargo test";
     const EDIT: &str = "Edit — src/ui.rs";
     const READ: &str = "Read — src/main.rs";
-    const LAST: &str = "Prmt: third prompt";
     let session = filled_session();
 
     for height in 2..=13u16 {
-        let expected: Vec<&str> = match height {
-            2 => vec!["example-project"],
-            3 => vec!["example-project", "third prompt"],
-            4 => vec!["fill", "Dir:", LAST],
-            5 => vec!["fill", "Dir:", LAST, BASH],
-            6 => vec!["fill", "Dir:", LAST, EDIT, BASH],
-            7 => vec!["fill", "Dir:", LAST, READ, EDIT, BASH],
-            8 => vec!["fill", "Dir:", LAST, "", READ, EDIT, BASH],
-            9 => vec![
-                "fill",
-                "Dir:",
-                "Prmt: second prompt",
-                "third prompt",
-                "",
-                READ,
-                EDIT,
-                BASH,
-            ],
-            _ => vec![
-                "fill",
-                "Dir:",
-                "Prmt: first prompt",
-                "second prompt",
-                "third prompt",
-                "",
-                READ,
-                EDIT,
-                BASH,
-            ],
-        };
         let cards = [(&session, Some("fill"))];
         let (buffer, _) = render_card_grid_to_buffer(&cards, None, 0, render_now(), 80, height + 3);
         let rendered = buffer_to_text(&buffer);
@@ -6076,27 +6044,71 @@ fn density_010_a_bordered_card_fills_the_height_it_is_given() {
             "the only card takes all {height} lines:\n{rendered}"
         );
         let card = &boxed_cards(&rendered)[0];
-        assert_eq!(
-            card[0].contains("fill"),
-            height < 4,
-            "where the name is written:\n{rendered}"
+        assert!(
+            card[0].contains("1 fill") && card[0].contains("Working"),
+            "height {height}: number, name and status on the divider:\n{rendered}"
         );
         let inner: Vec<&str> = card[1..].iter().map(|line| inside(line)).collect();
-        for (i, line) in inner.iter().enumerate() {
-            let needle = expected.get(i).copied().unwrap_or("");
-            if needle.is_empty() {
-                assert!(line.is_empty(), "height {height}, line {i}:\n{rendered}");
-            } else {
+        assert!(
+            inner[0].contains("ClaudeCode") && inner[0].contains("example-project"),
+            "height {height}: the directory line comes first:\n{rendered}"
+        );
+        // The lines a short card has, after the directory line.
+        let expected: &[&str] = match height {
+            2 => &[],
+            3 => &["third prompt"],
+            4 => &["third prompt", BASH],
+            5 => &["third prompt", EDIT, BASH],
+            6 => &["third prompt", READ, EDIT, BASH],
+            _ => &[],
+        };
+        for (i, needle) in expected.iter().enumerate() {
+            assert!(
+                inner[i + 1].contains(needle),
+                "height {height}, line {} must carry {needle:?}:\n{rendered}",
+                i + 1
+            );
+        }
+        if height <= 6 {
+            assert!(
+                inner[0].ends_with("Tools: 12"),
+                "height {height}: no line is free, so the counters end the directory line:\n{rendered}"
+            );
+        }
+        if height >= 11 {
+            let all = inner.join("\n");
+            for needle in [
+                "first prompt",
+                "second prompt",
+                "third prompt",
+                READ,
+                EDIT,
+                BASH,
+            ] {
                 assert!(
-                    line.contains(needle),
-                    "height {height}, line {i} must carry {needle:?}:\n{rendered}"
+                    all.contains(needle),
+                    "height {height}: {needle:?}:\n{rendered}"
                 );
             }
+            assert!(
+                !inner[0].contains("Tools:") && all.contains("Tools: 12"),
+                "height {height}: the counters take a free line:\n{rendered}"
+            );
         }
-        if height < 4 {
-            assert!(inner[0].contains("ClaudeCode"), "{rendered}");
-        }
+        assert_plain_closing_line(&rendered);
     }
+}
+
+/// The line that closes the column carries border glyphs only.
+fn assert_plain_closing_line(rendered: &str) {
+    let closing = rendered
+        .lines()
+        .find(|line| line.starts_with(|c| COLUMN_CLOSERS.contains(c)))
+        .expect("a closing line");
+    assert!(
+        closing.trim_end().chars().all(|c| "└┕┖┗─━┘┙┚┛".contains(c)),
+        "the closing line carries nothing:\n{rendered}"
+    );
 }
 
 /// A question an agent raised at [`render_now`] and still waits on.
@@ -6127,9 +6139,10 @@ fn small_card_sessions() -> Vec<SessionState> {
     vec![role_session(1, "card-01"), queued, orphaned, asking]
 }
 
-/// Scenario: Render four cards with two lines each. The inbox line ends the
-/// content line of the card that has messages, and on the orphaned and the
-/// asking card the warning or question takes the directory's place.
+/// Scenario: Render four cards with two lines each. On the card that has
+/// messages the inbox line is followed by `Last:`/`Tools:` at the end of the
+/// content line, on the orphaned and the asking card the warning or question
+/// takes the directory's place, and the closing line is plain.
 #[spec("dashboard/density/011")]
 #[test]
 fn density_011_two_line_cards_carry_inbox_and_warnings() {
@@ -6144,10 +6157,15 @@ fn density_011_two_line_cards_carry_inbox_and_warnings() {
         );
     }
     assert!(cards[0][1].contains("dot-agent-deck"), "{rendered}");
+    let queued = inside(cards[1][1]);
     assert!(
-        inside(cards[1][1]).ends_with("✉2 queued") && cards[1][1].contains("api-svc"),
-        "the inbox line ends the content line:\n{rendered}"
+        queued.contains("api-svc")
+            && queued.ends_with("Tools: 14")
+            && queued.find("✉2 queued") < queued.find("Last:")
+            && queued.contains("✉2 queued"),
+        "the inbox line, then the counters, end the content line:\n{rendered}"
     );
+    assert_plain_closing_line(&rendered);
     assert!(
         cards[2][1].contains("Orphaned") && !cards[2][1].contains("dot-agent-deck"),
         "the warning takes the directory's place:\n{rendered}"
@@ -6165,11 +6183,15 @@ fn density_011_two_line_cards_carry_inbox_and_warnings() {
 #[spec("dashboard/density/012")]
 #[test]
 fn density_012_a_compact_card_with_room_adds_tool_lines() {
-    let session = filled_session();
+    // Distinct ids: the seam keys display names by session id.
+    let [one, two, three] = ["one", "two", "three"].map(|id| SessionState {
+        session_id: format!("sess-{id}"),
+        ..filled_session()
+    });
     let cards = [
-        (&session, Some("one")),
-        (&session, Some("two")),
-        (&session, Some("three")),
+        (&one, Some("one")),
+        (&two, Some("two")),
+        (&three, Some("three")),
     ];
     let (buffer, _) = render_card_grid_to_buffer(&cards, None, 0, render_now(), 80, 14);
     let rendered = buffer_to_text(&buffer);
@@ -6189,6 +6211,94 @@ fn density_012_a_compact_card_with_room_adds_tool_lines() {
             assert!(tool.contains("Bash — cargo test"), "{name}:\n{rendered}");
         }
     }
+}
+
+/// Scenario: Render ten cards, two of them idle and the others thinking,
+/// working, compacting, waiting for input, errored, blocked, asking a question
+/// and orphaned. The idle cards are two lines and the others split the spare
+/// lines, differing by at most one, the earlier ones taking the odd lines.
+#[spec("dashboard/density/014")]
+#[test]
+fn density_014_working_and_waiting_cards_take_the_spare_lines() {
+    let mut sessions = numbered_sessions(10);
+    for (i, status) in [
+        (1, SessionStatus::Thinking),
+        (2, SessionStatus::Working),
+        (3, SessionStatus::Compacting),
+        (4, SessionStatus::WaitingForInput),
+        (5, SessionStatus::Error),
+        (7, SessionStatus::Blocked),
+    ] {
+        sessions[i].status = status;
+    }
+    sessions[8].pending_question = Some(waiting_question());
+    sessions[9].orchestration_orphaned = true;
+
+    for (card_lines, heights) in [
+        (37, [2, 4, 4, 4, 4, 4, 2, 4, 4, 4]),
+        (40, [2, 5, 5, 5, 4, 4, 2, 4, 4, 4]),
+    ] {
+        let rendered = fit_deck(&sessions, Some(0), 80, card_lines);
+        name_lines(&rendered, &card_names(10));
+        assert_eq!(boxed_heights(&rendered), heights, "{rendered}");
+        assert_no_scroll_marker(&rendered);
+    }
+}
+
+/// Scenario: Render four cards in 17 lines and change which of them is working.
+/// With none working they share equally; the working card takes every spare
+/// line, two working cards halve them, and each card keeps its place with its
+/// name and status on its divider.
+#[spec("dashboard/density/015")]
+#[test]
+fn density_015_card_heights_follow_a_status_change() {
+    let cases: [(&[usize], [usize; 4]); 4] = [
+        (&[], [4, 4, 4, 4]),
+        (&[1], [2, 10, 2, 2]),
+        (&[2], [2, 2, 10, 2]),
+        (&[1, 2], [2, 6, 6, 2]),
+    ];
+    for (working, heights) in cases {
+        let mut sessions = numbered_sessions(4);
+        for &i in working {
+            sessions[i].status = SessionStatus::Working;
+        }
+        let rendered = fit_deck(&sessions, Some(0), 80, 17);
+        assert_eq!(boxed_heights(&rendered), heights, "{rendered}");
+        for (i, card) in boxed_cards(&rendered).iter().enumerate() {
+            let status = if working.contains(&i) {
+                "Working"
+            } else {
+                "Idle"
+            };
+            assert!(
+                card[0].contains(&format!("{} card-{:02}", i + 1, i + 1))
+                    && card[0].contains(status),
+                "card {i}:\n{rendered}"
+            );
+        }
+    }
+}
+
+/// Scenario: Render a two-line card with queued messages on a 46-column deck.
+/// Its content line keeps the directory and the inbox count and ends with the
+/// `Last`/`Tools` counters in a shorter form.
+#[spec("dashboard/density/016")]
+#[test]
+fn density_016_a_narrow_card_shortens_the_counters_after_the_inbox_count() {
+    let queued = inbox_card_session(2, 0, false);
+    let rendered = fit_deck(std::slice::from_ref(&queued), None, 46, 3);
+    assert_eq!(boxed_heights(&rendered), vec![2], "{rendered}");
+    let line = inside(boxed_cards(&rendered)[0][1]);
+    assert!(
+        line.contains("api-svc")
+            && line.contains("✉2")
+            && !line.contains("Last:")
+            && line.contains("1h")
+            && line.find("✉2") < line.rfind("14"),
+        "directory, inbox count, then the short counters:\n{rendered}"
+    );
+    assert_plain_closing_line(&rendered);
 }
 
 /// Scenario: Feed Inbox broadcasts through the real TUI subscriber, followed by ordinary tool events as ordered ingestion barriers. The rendered card must count a queued message once, keep that count when fetched, and replace it with delivered on acknowledgement without a ListAgents refresh.

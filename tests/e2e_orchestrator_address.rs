@@ -477,6 +477,9 @@ fn orchestration_roles_001_lists_seats_and_filters() {
     }
 }
 
+/// The glyphs a sidebar card's divider can start with, thin or thick.
+const CARD_OPENERS: [char; 12] = ['┌', '┏', '├', '┝', '┞', '┟', '┠', '┡', '┢', '┣', '╔', '╠'];
+
 /// Scenario: Open a two-role orchestration with a long start-role name, Working status and a queued inbox at both 220 and 120 terminal columns using the default sidebar width. The orchestrator's live card is titled Orchestrator, with no ORCHESTRATOR badge, while the worker's card keeps its role name.
 #[spec("orchestration/roles/002")]
 #[test]
@@ -493,7 +496,7 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
         fixture.deck.send_keys(b"\r");
         assert!(common::wait_until(WAIT, || fixture.records().len() == 2));
         let sidebar_width = usize::from(cols) * 34 / 100;
-        // The name has its own row below the status, so it is whole at both
+        // The name shares the divider with the status and is whole at both
         // widths.
         let name = "Orchestrator";
         fixture
@@ -506,7 +509,7 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
                 let worker = sidebar
                     .iter()
                     .enumerate()
-                    .filter(|(_, line)| line.starts_with(['┏', '┌']))
+                    .filter(|(_, line)| line.starts_with(CARD_OPENERS))
                     .nth(1)
                     .map(|(index, _)| index);
                 worker.is_some_and(|worker| {
@@ -514,7 +517,7 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
                     leader.contains(name)
                         && leader.contains("Working")
                         && leader.contains("queued")
-                        && sidebar.join("\n").matches("Orchestrator  ").count() == 1
+                        && sidebar.join("\n").matches("1 Orchestrator ").count() == 1
                 })
             });
         let grid = fixture.deck.snapshot_grid();
@@ -525,7 +528,7 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
         let cards: Vec<_> = sidebar
             .iter()
             .enumerate()
-            .filter(|(_, line)| line.starts_with(['┏', '┌']))
+            .filter(|(_, line)| line.starts_with(CARD_OPENERS))
             .map(|(index, _)| index)
             .collect();
         assert_eq!(
@@ -544,9 +547,7 @@ fn orchestration_roles_002_sidebar_names_only_orchestrator() {
             "the name belongs on the orchestrator card\n{grid}"
         );
         assert!(
-            sidebar[worker..]
-                .iter()
-                .any(|line| line.starts_with("│worker ")),
+            sidebar[worker].contains("2 worker "),
             "the worker keeps its role name\n{grid}"
         );
         assert!(

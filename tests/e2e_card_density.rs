@@ -13,6 +13,7 @@
 dot_agent_deck_test_harness::link!();
 
 use common::{TuiDeck, write_hook_line};
+use dot_agent_deck::agent_pty::TabMembership;
 use spec::spec;
 
 /// Eight cards: a 30-row terminal gives each three or four lines, so the column
@@ -131,14 +132,17 @@ fn open_orchestration(deck: &TuiDeck) {
 /// Scenario: Open an orchestration of an orchestrator and fifteen `cat` workers
 /// in a 160x45 terminal. All sixteen cards are on screen, boxed with shared
 /// dividers and no scroll marker, each worker two or three lines and the
-/// orchestrator about twice that; then clicking a worker in command mode marks
-/// its divider with `▸`.
+/// orchestrator about twice that; clicking a worker in command mode marks its
+/// divider with `▸`. Then one worker starts thinking: its card and the
+/// orchestrator's grow, the other workers drop to two lines, and a click on a
+/// card's new line marks that card.
 #[spec("dashboard/density/013")]
 #[test]
 fn density_013_real_binary_fits_fifteen_workers_on_one_screen() {
     const WORKERS: usize = 15;
     let deck = TuiDeck::builder()
         .with_pty_size(160, 45)
+        .impersonating_pane_signals()
         .launch_with_fixture("orch-many-workers");
     deck.wait_for_string("No active agents");
     open_orchestration(&deck);
@@ -190,5 +194,61 @@ fn density_013_real_binary_fits_fifteen_workers_on_one_screen() {
         grid.lines()
             .nth(clicked)
             .is_some_and(|line| line.contains('▸') && line.contains("worker-12"))
+    });
+
+    // One worker starts working. Every card starts at two lines and the spare
+    // lines go to it and, counting as two, to the orchestrator.
+    let spare = heights.iter().sum::<usize>() - 2 * (WORKERS + 1);
+    let lead = (4 * spare + 3) / 6;
+    let mut expected = vec![2; WORKERS + 1];
+    expected[0] += lead;
+    expected[12] += spare - lead;
+    let worker = common::agent_records_on(deck.attach_socket_path())
+        .into_iter()
+        .find(|record| {
+            matches!(
+                &record.tab_membership,
+                Some(TabMembership::Orchestration { role_name, .. }) if role_name == "worker-12"
+            )
+        })
+        .expect("worker-12 is registered");
+    let event = serde_json::json!({
+        "session_id": "density-worker-12",
+        "agent_type": "claude_code",
+        "event_type": "thinking",
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "pane_id": worker.pane_id_env,
+        "agent_id": worker.id,
+    });
+    write_hook_line(deck.hook_socket_path(), &event.to_string())
+        .expect("write the thinking hook to the per-test socket");
+
+    let left = |grid: &str| -> String {
+        grid.lines()
+            .map(|line| line.chars().take(edge).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let grid = deck.capture_screen_when("worker-12's card grown", |screen| {
+        let grid = screen.contents();
+        (card_heights(&left(&grid)) == expected).then_some(grid)
+    });
+    let row_of = |name: &str| {
+        grid.lines()
+            .position(|line| line.contains(name))
+            .unwrap_or_else(|| panic!("{name} is not on screen:\n{grid}"))
+    };
+    assert!(
+        grid.lines()
+            .nth(row_of("worker-12"))
+            .is_some_and(|line| line.contains("Thinking")),
+        "the grown card shows its status on its divider:\n{grid}"
+    );
+    let moved = row_of("worker-14");
+    deck.click(6, moved as u16);
+    deck.wait_until_grid("the card clicked on its new line marked", |grid| {
+        grid.lines()
+            .nth(moved)
+            .is_some_and(|line| line.contains('▸') && line.contains("worker-14"))
     });
 }
