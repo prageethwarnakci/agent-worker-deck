@@ -3919,6 +3919,62 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the terminal's mouse events, or the focus the second click dispatches.
 - **Platform coverage:** all.
 
+##### dashboard/card-views/016 — A wheel notch over cards that all fit does not hold the window.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** in all three views, after such a notch a shorter column still shows the selected last card, and added cards do not push the selected first card off.
+- **Does not assert:** a wheel notch over cards that overflow (`dashboard/card-views/007`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/017 — `o`, `T` or `Enter` on a card the wheel hid brings it back into view.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `handle_key_event` and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** in all three views each key answers for the selected card, and the next frame shows it; `Enter` is pressed on a view-only card, which stays in command mode.
+- **Does not assert:** opening a browser, sending a saved task, or `Enter` focusing a live pane.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/018 — A model name holding `QUESTION ` does not hide an Ext 1 card's question.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** at each width from 24 to 100 where the card shows the question with a plain model name, it shows it with such a name too.
+- **Does not assert:** how the title itself is cut.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/019 — Ext 1 cards of 2 and 3 lines label their directory `Dir:`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** at 2, 3 and 4 lines a card reads `Dir:` before the directory.
+- **Does not assert:** columns too narrow for the label.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/020 — Very small sizes and unusual card text draw in all three views without a panic.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** long, control-character, wide and combining text, on a Dashboard and an orchestration tab, at sizes down to nothing, with a wheel notch and a press.
+- **Does not assert:** what is drawn.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/021 — The `+N idle` line appearing under a double click is not clicked.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the line lands under the pointer after the first press, and the two conditions the run loop checks read the second press as the card's.
+- **Does not assert:** the run loop's own routing: over a PTY this needs a redraw between the presses inside the 400 ms double-click window, which load can miss.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/022 — A mouse double click focuses a card in Ext 1 and in Ext 2.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** both clicks of each pair, sent as SGR reports in one write, focus the clicked worker's pane and leave the view.
+- **Does not assert:** a redraw between the two clicks (`dashboard/card-views/013`).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/card-views/023 — A real agent shows as working under Ext 1 and Ext 2.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_card_views_live.rs`, `orch-real-worker` fixture).
+- **Agent:** REAL interactive Claude Code on `claude-haiku-4-5-20251001`, with onboarding and folder trust seeded and `--allowedTools Bash`.
+- **Asserts:** the worker's card reads `Working` then `Idle` in Ext 1, is hidden behind `+1 idle` in Ext 2, returns while it works and hides again; each task writes its proof file from the sentinel.
+- **Does not assert:** the agent's wording, or card heights.
+- **Platform coverage:** mac+linux.
+
 #### dashboard/lead-card
 
 ##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names, and the ` · Dispatcher` label, are bold light cyan, and a worker's name is not.

@@ -151,3 +151,65 @@ fn card_views_011_the_wheel_over_the_cards_scrolls_them() {
         c.contains("▸ 1 ") && c.contains("worker-1") && !c.contains("worker-9")
     });
 }
+
+/// The cell of the first `needle` in the card column.
+fn cell_of(deck: &TuiDeck, width: usize, needle: &str) -> (u16, u16) {
+    let column = cards(&deck.snapshot_grid(), width);
+    column
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.find(needle)
+                .map(|at| (line[..at].chars().count() as u16, row as u16))
+        })
+        .unwrap_or_else(|| panic!("no {needle:?} in the card column:\n{column}"))
+}
+
+/// Two left clicks on one 0-based cell as SGR reports in one write, so no load
+/// on the machine can put them further apart than the double-click window.
+fn double_click(deck: &TuiDeck, (col, row): (u16, u16)) {
+    let (col, row) = (col + 1, row + 1);
+    let click = format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m");
+    deck.send_bytes(format!("{click}{click}").as_bytes());
+}
+
+/// Scenario: In command mode on an orchestration of nine idle workers, change to
+/// Ext 1 and double-click a worker's card with the mouse, then change to Ext 2,
+/// show the idle cards and double-click another. Each double click focuses that
+/// worker's pane.
+#[spec("dashboard/card-views/022")]
+#[test]
+fn card_views_022_a_mouse_double_click_focuses_a_card_in_ext1_and_ext2() {
+    let (deck, width) = open_orchestration(40);
+    let wait = |what: &str, pred: &dyn Fn(&str) -> bool| {
+        deck.wait_until_grid(what, |grid| pred(&cards(grid, width)));
+    };
+    let command_mode = || {
+        deck.send_keys(CTRL_D);
+        deck.wait_for_absence(PANE_INPUT_HINT);
+    };
+
+    command_mode();
+    deck.send_keys(CTRL_A);
+    wait("Ext 1", &|c| c.contains('├') && workers_shown(c) == 9);
+    // Card 3 is the second worker.
+    double_click(&deck, cell_of(&deck, width, "worker-2"));
+    deck.wait_for_string(PANE_INPUT_HINT);
+    wait("the double-clicked card is selected in Ext 1", &|c| {
+        c.contains("▸ 3 ") && c.contains('├')
+    });
+
+    command_mode();
+    deck.send_keys(CTRL_A);
+    wait("Ext 2", &|c| c.contains(" idle") && !c.contains('├'));
+    let (col, row) = cell_of(&deck, width, " idle");
+    deck.click(col + 1, row);
+    wait("every card again", &|c| {
+        c.contains("hide idle") && workers_shown(c) == 9
+    });
+    double_click(&deck, cell_of(&deck, width, "worker-5"));
+    deck.wait_for_string(PANE_INPUT_HINT);
+    wait("the double-clicked card is selected in Ext 2", &|c| {
+        c.contains("▸ 6 ") && c.contains("hide idle")
+    });
+}

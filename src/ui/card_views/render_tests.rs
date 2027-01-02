@@ -4,6 +4,7 @@
 
 use super::super::tests::make_session;
 use super::*;
+use crate::event::{AgentEvent, LiveTarget, TargetKind, Writable};
 use spec::spec;
 
 const WIDTH: u16 = 60;
@@ -17,6 +18,7 @@ struct TestDeck {
     dispatchers: HashMap<String, String>,
     observing: HashSet<String>,
     now: DateTime<Utc>,
+    width: u16,
     height: u16,
 }
 
@@ -48,6 +50,7 @@ impl TestDeck {
             dispatchers: HashMap::new(),
             observing: HashSet::new(),
             now,
+            width: WIDTH,
             height,
         }
     }
@@ -81,7 +84,7 @@ impl TestDeck {
         let sessions: Vec<&SessionState> = self.sessions.iter().collect();
         let ids: Vec<&String> = self.sessions.iter().map(|s| &s.session_id).collect();
         let mut terminal =
-            Terminal::new(TestBackend::new(WIDTH, self.height)).expect("test terminal");
+            Terminal::new(TestBackend::new(self.width, self.height)).expect("test terminal");
         terminal
             .draw(|frame| {
                 render_card_grid(
@@ -154,6 +157,118 @@ impl TestDeck {
         };
         wheel(&mut self.ui, &event)
     }
+
+    /// One key press in command mode, through the run loop's key handler.
+    fn key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        let (ctrl, _input) =
+            EmbeddedPaneController::for_scroll_seam_with_focused_pane("unused", 5, 20, b"", false);
+        let ctrl = Arc::new(ctrl);
+        let pane = Arc::clone(&ctrl) as Arc<dyn PaneController>;
+        let mut tab_manager = TabManager::new(pane);
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let mut snapshot = AppState::default();
+        for session in &self.sessions {
+            snapshot
+                .sessions
+                .insert(session.session_id.clone(), session.clone());
+        }
+        let filtered: Vec<(&String, &SessionState)> = self
+            .sessions
+            .iter()
+            .map(|session| (&session.session_id, session))
+            .collect();
+        // As a drawn frame with the card column on screen leaves it.
+        self.ui.sidebar_drawn = true;
+        self.ui.status_message = None;
+        handle_key_event(
+            KeyEvent::new(code, modifiers),
+            &mut self.ui,
+            &*ctrl,
+            &state,
+            &mut tab_manager,
+            &snapshot,
+            &filtered,
+            Rect::new(0, 0, 120, 40),
+        );
+    }
+
+    fn status(&self) -> Option<&str> {
+        self.ui
+            .status_message
+            .as_ref()
+            .map(|(text, _)| text.as_str())
+    }
+}
+
+/// An agent event carrying what a card reads from its recent events.
+fn card_event(session_id: &str) -> AgentEvent {
+    AgentEvent {
+        session_id: session_id.to_string(),
+        agent_type: AgentType::ClaudeCode,
+        event_type: EventType::ToolStart,
+        tool_name: Some("Bash".to_string()),
+        tool_detail: Some("ls".to_string()),
+        cwd: None,
+        timestamp: Utc::now(),
+        user_prompt: None,
+        metadata: HashMap::new(),
+        pane_id: None,
+        agent_id: None,
+        agent_version: None,
+        schema_version: None,
+        live_target: None,
+        background: None,
+        background_revision: None,
+        model: None,
+    }
+}
+
+/// `count` idle cards named `card-01` onwards.
+fn numbered_deck(count: usize, height: u16) -> TestDeck {
+    let names: Vec<String> = (1..=count).map(|n| format!("card-{n:02}")).collect();
+    let cards: Vec<(&str, SessionStatus)> = names
+        .iter()
+        .map(|name| (name.as_str(), SessionStatus::Idle))
+        .collect();
+    TestDeck::new(DeckKey::Dashboard, height, &cards)
+}
+
+/// Give `deck` an attached daemon's list that holds a saved task for agent
+/// `held`, so `T` is bound.
+fn hold_saved_task(deck: &mut TestDeck, held: &str) {
+    use crate::interrupted_work::{
+        AutoRestoreOutcome, AutoRestoreOutcomeKind, AutoRestorePhase, AutoRestoreStatus,
+        InterruptedList,
+    };
+    let list = InterruptedList {
+        auto_restore: Some(AutoRestoreStatus {
+            process: "daemon".into(),
+            phase: AutoRestorePhase::Settled,
+            claimed: Vec::new(),
+            outcomes: vec![AutoRestoreOutcome {
+                attempt: "attempt".into(),
+                name: None,
+                outcome: AutoRestoreOutcomeKind::StartedOver,
+                reason: None,
+                message: None,
+                successor_agent: Some(held.into()),
+                saved_task_held: true,
+            }],
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+            decided_runs: None,
+            dismissed: false,
+        }),
+        ..InterruptedList::default()
+    };
+    let incarnation = crate::daemon_client::Incarnation::from(Some("daemon".to_string()));
+    interrupted_work_view::seam_record(&mut deck.ui);
+    interrupted_work_view::sync(&mut deck.ui, &incarnation);
+    let answer =
+        interrupted_work_view::seam_answer(&deck.ui, Some(0), &InterruptedSeamStep::Listed(list))
+            .expect("the list was asked for");
+    interrupted_work_view::apply(&mut deck.ui, answer);
 }
 
 /// The rows of `screen` that start with one of `glyphs`, in the card column's
@@ -645,4 +760,309 @@ fn card_views_015_classic_a_double_click_after_an_undrawn_notch_stays_on_its_car
     assert_eq!(deck.rect_of(6), card, "the window moved");
     let later = now + std::time::Duration::from_millis(100);
     assert_eq!(deck.press(card.x + 3, card.y + 1, later), Some((5, 2)));
+}
+
+/// Scenario: In each view, draw cards that all fit, turn the wheel down over
+/// the column, then shrink the column with the last card selected, or add cards
+/// with the first selected. The selected card is still on screen.
+#[spec("dashboard/card-views/016")]
+#[test]
+fn card_views_016_a_wheel_notch_with_every_card_shown_does_not_hold_the_window() {
+    let mut lost = Vec::new();
+    for view in 0..3 {
+        // A shorter column, with the last card selected.
+        for notch in [false, true] {
+            let mut deck = numbered_deck(6, 60);
+            deck.cycle(view);
+            deck.ui.selected_index = Some(5);
+            let screen = deck.draw();
+            assert!(
+                shows(&screen, "card-01") && shows(&screen, "card-06"),
+                "view {view}: every card fits: {screen:#?}"
+            );
+            if notch {
+                assert!(deck.wheel(false, 3), "view {view}");
+                deck.draw();
+            }
+            deck.height = 10;
+            let screen = deck.draw();
+            if !shows(&screen, "card-06") {
+                assert!(notch, "view {view}: lost without the wheel: {screen:#?}");
+                lost.push(format!(
+                    "view {view}, shorter column:\n{}",
+                    screen.join("\n")
+                ));
+            }
+        }
+        // New cards, with the first card selected.
+        let mut deck = numbered_deck(3, 14);
+        deck.cycle(view);
+        deck.ui.selected_index = Some(0);
+        let screen = deck.draw();
+        assert!(shows(&screen, "card-03"), "view {view}: {screen:#?}");
+        assert!(deck.wheel(false, 3), "view {view}");
+        deck.draw();
+        deck.sessions
+            .extend(numbered_deck(12, 14).sessions.split_off(3));
+        let screen = deck.draw();
+        if !shows(&screen, "card-01") {
+            lost.push(format!("view {view}, new cards:\n{}", screen.join("\n")));
+        }
+    }
+    assert!(
+        lost.is_empty(),
+        "a wheel notch over cards that all fit held the window and left the selected card off \
+         screen:\n{}",
+        lost.join("\n")
+    );
+}
+
+/// Scenario: In each view, wheel the selected first card out of sight and press
+/// `o`, `T` or, on a view-only card, `Enter`. Each key answers for the selected
+/// card, and the next frame shows that card again.
+#[spec("dashboard/card-views/017")]
+#[test]
+fn card_views_017_a_key_on_a_card_the_wheel_hid_brings_it_back() {
+    let keys = [
+        ("o", KeyCode::Char('o'), KeyModifiers::NONE),
+        ("T", KeyCode::Char('T'), KeyModifiers::SHIFT),
+        ("Enter", KeyCode::Enter, KeyModifiers::NONE),
+    ];
+    let mut hidden = Vec::new();
+    for view in 0..3 {
+        for (name, code, modifiers) in keys {
+            let mut deck = numbered_deck(10, 14);
+            deck.cycle(view);
+            deck.ui.selected_index = Some(0);
+            // Only the selected card has no pull request and no held task.
+            for session in deck.sessions.iter_mut().skip(1) {
+                session.pull_request = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "number": 7,
+                        "url": "https://example.invalid/pr/7",
+                        "state": "open"
+                    }))
+                    .expect("a pull request"),
+                );
+            }
+            deck.sessions[0].agent_id = Some("agent-selected".to_string());
+            let mut view_only = card_event("card-01");
+            view_only.live_target = Some(LiveTarget {
+                kind: TargetKind::Process,
+                writable: Writable::HistoryOnly,
+            });
+            deck.sessions[0].recent_events.push_back(view_only);
+            hold_saved_task(&mut deck, "agent-elsewhere");
+            let expected = match name {
+                "o" => "This agent has no pull request.",
+                "T" => crate::interrupted_work::SAVED_TASK_SELECT,
+                _ => non_live_input_feedback(Writable::HistoryOnly).expect("view-only feedback"),
+            };
+
+            deck.draw();
+            for _ in 0..8 {
+                assert!(deck.wheel(false, 3), "view {view}");
+                deck.draw();
+            }
+            let screen = deck.draw();
+            assert!(!shows(&screen, "card-01"), "view {view}: {screen:#?}");
+
+            deck.key(code, modifiers);
+            assert_eq!(
+                deck.status(),
+                Some(expected),
+                "view {view}: {name} acts on the selected card"
+            );
+            assert_eq!(deck.ui.selected_index, Some(0), "view {view}: {name}");
+            let screen = deck.draw();
+            if !shows(&screen, "card-01") {
+                hidden.push(format!("view {view} {name}"));
+            }
+        }
+    }
+    assert!(
+        hidden.is_empty(),
+        "keys acted on a selected card left out of sight by the wheel: {hidden:?}"
+    );
+}
+
+/// Scenario: Draw a card in Ext 1 that waits on a question, at widths from 24 to
+/// 100 columns, with a model named `opus` and again with one named
+/// `QUESTION v2`. Wherever the first shows the question, so does the second.
+#[spec("dashboard/card-views/018")]
+#[test]
+fn card_views_018_ext1_a_model_name_does_not_hide_the_question() {
+    let draw = |model: &str, width: u16| {
+        let mut deck = TestDeck::new(
+            DeckKey::Dashboard,
+            12,
+            &[("asker", SessionStatus::WaitingForInput)],
+        );
+        deck.width = width;
+        let mut event = card_event("asker");
+        event.model = Some(model.to_string());
+        deck.sessions[0].recent_events.push_back(event);
+        deck.sessions[0].pending_question = Some(
+            serde_json::from_value(serde_json::json!({
+                "id": "q1",
+                "kind": "permission",
+                "questions": [{ "prompt": "Allow?", "options": [] }],
+                "raised_at_ms": deck.now.timestamp_millis() - 300_000,
+                "channel": "unsupported"
+            }))
+            .expect("a pending question"),
+        );
+        deck.cycle(1);
+        deck.draw()
+    };
+    let mut control = 0;
+    let mut lost = Vec::new();
+    for width in 24..=100 {
+        if !shows(&draw("opus", width), "QUESTION 5m") {
+            continue;
+        }
+        control += 1;
+        if !shows(&draw("QUESTION v2", width), "QUESTION 5m") {
+            lost.push(width);
+        }
+    }
+    assert!(control > 0, "the question is drawn at some width");
+    assert!(
+        lost.is_empty(),
+        "a model name holding `QUESTION ` hid the question at widths {lost:?}:\n{}",
+        draw("QUESTION v2", lost[0]).join("\n")
+    );
+}
+
+/// Scenario: Draw four idle cards in Ext 1 on columns that give each 2 lines,
+/// 3 lines and 4 lines. Every card names its directory after `Dir:`.
+#[spec("dashboard/card-views/019")]
+#[test]
+fn card_views_019_ext1_short_cards_label_the_directory() {
+    let mut unlabelled = Vec::new();
+    for (height, lines) in [(11, 2), (15, 3), (19, 4)] {
+        let mut deck = numbered_deck(4, height);
+        deck.cycle(1);
+        let screen = deck.draw();
+        let borders = rows_starting(&screen, EXT1_BORDERS);
+        assert_eq!(
+            borders.windows(2).map(|p| p[1] - p[0]).collect::<Vec<_>>(),
+            [lines; 4],
+            "{screen:#?}"
+        );
+        let row = &screen[borders[0] + 1];
+        assert!(row.contains("api-svc"), "{screen:#?}");
+        if !row
+            .split_once("api-svc")
+            .is_some_and(|(before, _)| before.trim_end().ends_with("Dir:"))
+        {
+            unlabelled.push(format!("{lines} lines: {row}"));
+        }
+    }
+    assert!(
+        unlabelled.is_empty(),
+        "cards showing the directory without a label:\n{}",
+        unlabelled.join("\n")
+    );
+}
+
+/// Scenario: Draw cards with very long, control-character and wide-character
+/// names, directories, models, prompts and tool calls in all three views, on
+/// both kinds of tab, at sizes down to nothing, then wheel and click them.
+/// Nothing panics.
+#[spec("dashboard/card-views/020")]
+#[test]
+fn card_views_020_small_sizes_and_unusual_text_draw_without_panic() {
+    let texts = [
+        "x".repeat(600),
+        "a\u{1b}[31mb\n\r\tc\u{7}\u{0}d\u{9b}e".to_string(),
+        "漢字のとても長い名前🚀👩‍👩‍👧‍👦".repeat(12),
+        "e\u{301}\u{200b}\u{200d}\u{202e}אבג".repeat(20),
+        String::new(),
+        "   ".to_string(),
+    ];
+    let widths = [0u16, 1, 2, 3, 4, 5, 6, 8, 12, 20, 40, 41, 60, 83, 200];
+    let heights = [0u16, 1, 2, 3, 4, 5, 6, 8, 12, 30];
+    let now = std::time::Instant::now();
+    for tab in [DeckKey::Dashboard, ORCHESTRATION] {
+        for view in 0..3 {
+            let cards = [
+                ("c0", SessionStatus::Working),
+                ("c1", SessionStatus::WaitingForInput),
+                ("c2", SessionStatus::Blocked),
+                ("c3", SessionStatus::Idle),
+                ("c4", SessionStatus::Idle),
+                ("c5", SessionStatus::Error),
+            ];
+            let mut deck = TestDeck::new(tab, 30, &cards).with_lead("c0");
+            deck.dispatchers.insert("c1".to_string(), texts[2].clone());
+            for (session, text) in deck.sessions.iter_mut().zip(&texts) {
+                deck.ui
+                    .display_names
+                    .insert(session.session_id.clone(), text.clone());
+                session.cwd = Some(format!("/work/{text}"));
+                session.last_user_prompt = Some(text.clone());
+                session.first_prompts = vec![text.clone(); 3];
+                let mut event = card_event(&session.session_id);
+                event.model = Some(text.clone());
+                event.tool_name = Some(text.clone());
+                event.tool_detail = Some(text.clone());
+                session.recent_events.push_back(event);
+                session.tool_count = u32::MAX;
+            }
+            deck.cycle(view);
+            for width in widths {
+                for height in heights {
+                    deck.width = width;
+                    deck.height = height;
+                    deck.ui.selected_index = Some(5);
+                    deck.draw();
+                    deck.wheel(false, 0);
+                    deck.draw();
+                    deck.press(0, 2, now);
+                    deck.draw();
+                }
+            }
+        }
+    }
+}
+
+/// Scenario: On an orchestration tab in Ext 2 with an idle worker selected,
+/// press the bottom line of a working card and draw. The idle worker hides and
+/// its `+1 idle` line appears under the pointer, and the second press is still a
+/// double click on the card rather than a click on the line.
+#[spec("dashboard/card-views/021")]
+#[test]
+fn card_views_021_the_idle_line_appearing_under_a_double_click_is_not_clicked() {
+    let mut deck = TestDeck::new(
+        ORCHESTRATION,
+        20,
+        &[
+            ("captain", SessionStatus::Working),
+            ("sleeper", SessionStatus::Idle),
+            ("bravo", SessionStatus::Working),
+        ],
+    )
+    .with_lead("captain");
+    deck.cycle(2);
+    deck.ui.selected_index = Some(1);
+    let screen = deck.draw();
+    assert!(!shows(&screen, " idle"), "{screen:#?}");
+
+    let card = deck.rect_of(2);
+    let (column, row) = (card.x + 3, card.bottom() - 1);
+    let now = std::time::Instant::now();
+    assert!(!deck.ui.card_views.toggle_at(column, row));
+    assert_eq!(deck.press(column, row, now), Some((2, 1)));
+    let screen = deck.draw();
+    assert!(screen[usize::from(row)].contains("+1 idle"), "{screen:#?}");
+
+    // The two the run loop asks before it toggles the idle cards.
+    let later = now + std::time::Duration::from_millis(100);
+    assert!(deck.ui.card_views.toggle_at(column, row));
+    assert!(press_repeats(&deck.ui, column, row, later));
+    assert_eq!(deck.press(column, row, later), Some((2, 2)));
+    // Once the double click is over, the line is clickable.
+    let after = now + std::time::Duration::from_millis(900);
+    assert!(!press_repeats(&deck.ui, column, row, after));
 }
