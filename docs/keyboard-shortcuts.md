@@ -85,6 +85,7 @@ Command mode (press `Ctrl+D` first if you are typing in a pane).
 | `y` / `n` | Send nothing when the selected card shows **Needs Input**; press `Enter` and answer in the agent's pane (otherwise `n` starts a new agent) |
 | `v` | Open [copy mode](#copy-mode) |
 | `b` | Hide or show the agent type and model on every card ([What a TUI card shows](session-management.md#what-a-tui-card-shows)) |
+| `Ctrl+A` | Switch this tab's cards between the Classic, Ext 1 and Ext 2 [card views](session-management.md#card-views) |
 | `I` / `X` | Open the [Interrupted work](interrupted-work.md) list / hide the row that counts its items |
 | `?` | Toggle the help overlay |
 
@@ -278,6 +279,7 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `send_saved_task` | `T` | Send the selected agent its [saved task](interrupted-work.md#send-saved-task) |
 | `whats_new` / `dismiss_whats_new` | `W` / `H` | Open the What's new list (what changed since the version you ran before) / dismiss its footer hint |
 | `toggle_agent_badge` | `b` | Hide or show the agent type and model on every card |
+| `cycle_card_view` | `Ctrl+a` | Switch this tab's [card view](session-management.md#card-views) |
 
 Not remappable, and working alongside your bindings: `Down` / `Up` for cards, `Tab` / `Shift+Tab` / `Left` / `Right` for tabs, `Ctrl+PageUp` / `Ctrl+PageDown`, `S` for Schedules, and `Ctrl+C`, which always opens the quit dialog from command mode.
 

@@ -3812,6 +3812,113 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** exact Claude prose beyond the discovered sentinel filename; exact elapsed-time text; multiple cards or density changes caused by terminal height.
 - **Platform coverage:** mac+linux.
 
+#### dashboard/card-views
+
+##### dashboard/card-views/001 — Ext 1 cards share divider lines; idle cards take one content line and a working card more.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** four cards draw five border rows that fill the column; each name is inside its card; an idle card's one line holds the directory and counters.
+- **Does not assert:** every split of the spare lines (unit tests in `ext1.rs`) or colours.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/002 — An Ext 1 dispatcher card keeps its `· Dispatcher` label after the name.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the name and label are on the first line inside the card, and a worker's line has no label.
+- **Does not assert:** how a dispatcher is detected (`dispatch/card-label/*`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/003 — Ext 1 counts the cards that do not fit as `+N more`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** a column that holds three of ten cards reads `+7 more`, and a selected card past them is drawn.
+- **Does not assert:** a wheel-moved window (`dashboard/card-views/007`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/004 — Ext 2 boxes have equal heights, the orchestrator's taking the remainder, down to 3 lines.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** box top and bottom rows at two column heights, with each name inside its box.
+- **Does not assert:** a column too short for 3-line boxes (`dashboard/card-views/007`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/005 — Ext 2 hides idle workers of an orchestration tab behind `+N idle`.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the orchestrator, working, `Idle (delegated)`, `Observing`, warned and selected cards stay, cards keep their numbers, and a Dashboard hides nothing.
+- **Does not assert:** each kind of warning, question or background work.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/006 — The Ext 2 `+N idle` and `hide idle` lines are clickable toggles.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the hit test answers on the drawn line only, and toggling shows every card and hides the idle ones again.
+- **Does not assert:** the mouse event's route through the run loop (`dashboard/card-views/010`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/007 — The mouse wheel over the card column scrolls the cards in all three views and leaves the selection.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** one notch moves the window and it stays on later frames, the selected index is unchanged, the notch back restores the frame, and a notch outside the column is not taken.
+- **Does not assert:** the run loop's routing (`dashboard/card-views/011`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/008 — Classic is the card grid unchanged, and each tab keeps its own view.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** a deck in Classic, at start and after three `Ctrl+A`, matches `render_card_grid_to_buffer` cell for cell; an orchestration tab's view does not move the Dashboard's.
+- **Does not assert:** what upstream's grid itself draws (`dashboard/grid/*`).
+- **Platform coverage:** all.
+
+##### dashboard/card-views/009 — `Ctrl+A` changes the view in command mode and reaches the agent from a focused pane.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, `handle_key_event` and `draw_frame` through `CopyModeSeam`).
+- **Agent:** none.
+- **Asserts:** the card grows to the column after `Ctrl+A`; in PaneInput the pane receives byte `0x01` and the view stays.
+- **Does not assert:** a rebound key.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/010 — `Ctrl+A` cycles an orchestration tab's three views in the real TUI, with the idle line clickable.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** `Ctrl+A` typed into a pane reaches it; Classic, Ext 1, Ext 2 and Classic follow in command mode; clicks open and close the idle cards; a digit reaches a hidden card; the tab keeps its view across a visit to the Dashboard.
+- **Does not assert:** exact card heights, or a real agent's statuses.
+- **Platform coverage:** mac+linux.
+
+##### dashboard/card-views/011 — The mouse wheel over the card column scrolls the cards in the real TUI.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_card_views.rs`, `card-views` fixture).
+- **Agent:** none (`cat` stand-in roles).
+- **Asserts:** cards past the column come into view and back, and the orchestrator's card stays the selected one.
+- **Does not assert:** the wheel over an agent's pane (`mode/scroll/*`).
+- **Platform coverage:** mac+linux.
+
+##### dashboard/card-views/012 — A double click in Ext 1 after wheel scrolling stays on its card.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** after the wheel, the first press on a card leaves it where it was, and the second press, on the redrawn deck, is click two on the same card.
+- **Does not assert:** the terminal's mouse events, or the focus the second click dispatches.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/013 — A double click stays on the card its first press selected, even where the cards move.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** an Ext 2 idle card hiding moves another card under the pointer and the second press still goes to the first card; a quick press on a different card is a single click; a card gone before the second press gets none.
+- **Does not assert:** the terminal's mouse events, or the focus the second click dispatches.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/014 — A wheel notch between two presses in Classic starts a new click.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** after a wheel notch moves the window, a second press in the same place is a single click on the card now there.
+- **Does not assert:** the terminal's mouse events, or the focus a click dispatches.
+- **Platform coverage:** all.
+
+##### dashboard/card-views/015 — A double click in Classic begun before a wheel notch is drawn stays on its card.
+- **Layer:** Fast (`src/ui/card_views/render_tests.rs`, the run loop's card press and `render_card_grid` into a ratatui `TestBackend`).
+- **Agent:** none.
+- **Asserts:** where the first press is read before the notch is drawn, the second press, on the moved deck, is click two on the same card.
+- **Does not assert:** the terminal's mouse events, or the focus the second click dispatches.
+- **Platform coverage:** all.
+
 #### dashboard/lead-card
 
 ##### dashboard/lead-card/001 — An orchestrator's and a dispatcher's card names, and the ` · Dispatcher` label, are bold light cyan, and a worker's name is not.
@@ -14734,7 +14841,7 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Layer:** L1 (in-process production dashboard layout + render seam, whose recorded `focused_pane_rect` and `card_rects` feed the production wheel-routing seam over a real vt100 parser with a recording child-input channel; no PTY subprocess). L1 rather than L2 because every claim is about which in-process function receives which coordinates and which bytes the pane queues for the child — the routing decision, the real dashboard geometry and "the agent received nothing" are all directly observable in process, whereas a PTY-attached deck could only infer routing from rendered output and could not observe a non-forwarded event at all.
 - **Agent:** none (synthetic newline-terminated pane history; one focused pane beside synthetic Idle session cards).
 - **Asserts:** a wheel at an off-centre point inside the focused pane's content area is delivered as exactly that cell in all four mode × child-mouse cells, with the forwarded SGR report carrying the pointer's own 1-based cell and a deck-owned scroll genuinely moving the view; a wheel at the corners and centre of every deck card the production dashboard painted — each one proven disjoint from the pane's content area first, so "over a card" and "over the pane" are genuinely different questions — is dropped entirely, with nothing delivered, no bytes to the child and the deck's view unmoved, in both PaneInput-with-child-mouse and command mode, against a fixture with nonzero retained depth so "unmoved" is not vacuous; a sweep of **every cell of a whole frame** delivers to exactly the content area's cells and to nothing else, and every delivered cell equals the pointer's own offset rather than a saturated one; and a frame that drew no pane at all drops the wheel rather than falling back to raw screen coordinates.
-- **Does not assert:** that a wheel over the deck's card list scrolls the card grid (it is dropped, by decision — `UiState::scroll_offset` is written only in the render pass, so there is no card-grid scroll model to route to); real terminal mouse-report decoding; which pane the deck considers focused; or real-agent behavior.
+- **Does not assert:** that a wheel over the deck's card column scrolls the cards (the event loop takes it before the routing seam this test drives, issue #104); real terminal mouse-report decoding; which pane the deck considers focused; or real-agent behavior.
 - **Platform coverage:** mac+linux+windows.
 
 ##### mode/scroll/008 — A full-screen pane re-attached through the daemon's replay does not claim there is nothing to scroll.
