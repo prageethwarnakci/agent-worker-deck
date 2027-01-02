@@ -51722,8 +51722,17 @@ mod tests {
         ui.display_names.remove(&format!("session-{pane}"));
     }
 
+    /// The name on a card's divider line, if `line` is one: the first word
+    /// after the corner, the selection marker and the card number.
+    fn card_divider_name(line: &str) -> Option<&str> {
+        line.strip_prefix(['┌', '├', '┏', '┡', '┢', '┣'])?
+            .split_whitespace()
+            .find(|word| *word != "▸" && !word.chars().all(|c| c.is_ascii_digit()))
+            .filter(|word| !word.starts_with(['─', '━']))
+    }
+
     /// The names of the cards one full dashboard frame draws for `state`: the
-    /// first word of the name row under each `ClaudeCode` title, in name order.
+    /// name on each divider line, in name order.
     fn drawn_card_names(state: &AppState, ui: &mut UiState) -> Vec<String> {
         let backend = TestBackend::new(80, 60);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -51759,18 +51768,10 @@ mod tests {
             .unwrap();
         let drawn = buffer_to_string(terminal.backend().buffer());
         assert!(!drawn.contains("ORCHESTRATOR"), "{drawn}");
-        let rows: Vec<&str> = drawn.lines().collect();
-        let mut names: Vec<String> = rows
-            .windows(2)
-            .filter(|pair| pair[0].contains("ClaudeCode"))
-            .map(|pair| {
-                pair[1]
-                    .trim_start_matches(['│', '┃'])
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or_default()
-                    .into()
-            })
+        let mut names: Vec<String> = drawn
+            .lines()
+            .filter_map(card_divider_name)
+            .map(String::from)
             .collect();
         names.sort();
         names
@@ -53860,26 +53861,6 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
-    /// The name row of the card whose name row opens with `name`: its `y`, and
-    /// the text between its borders.
-    fn lead_name_row(buffer: &ratatui::buffer::Buffer, name: &str) -> (u16, String) {
-        let drawn = buffer_to_string(buffer);
-        let opening = format!("│{name}");
-        let (y, row) = drawn
-            .lines()
-            .enumerate()
-            .find(|(_, line)| line.starts_with(&opening))
-            .unwrap_or_else(|| panic!("no name row opens with {name:?}:\n{drawn}"));
-        let inner = row.trim_end().trim_start_matches('│').trim_end_matches('│');
-        (y as u16, inner.to_string())
-    }
-
-    /// `left` and `line` at the two ends of a name row of [`lead_card_grid`].
-    fn spread_row(left: &str, line: &str) -> String {
-        let pad = usize::from(LEAD_DECK_WIDTH) - 2 - drawn_width(left) - drawn_width(line);
-        format!("{left}{}{line}", " ".repeat(pad))
-    }
-
     /// Scenario: draw an orchestrator's card, titled by its seat and then by a
     /// name the user typed, a dispatcher's card and a worker's card, 2 lines
     /// tall and taller. The orchestrator's and dispatcher's names are bold
@@ -53921,51 +53902,58 @@ mod tests {
     }
 
     /// Scenario: draw an orchestrator's, a dispatcher's and a worker's card
-    /// with two messages queued, taller and then 2 lines tall. On the taller
-    /// deck the inbox line ends the orchestrator's and dispatcher's name rows
-    /// and follows the worker's name; on the short one it ends every card's
-    /// content line, after the directory or a warning, and a long directory is
-    /// cut to leave it its room.
+    /// with two messages queued, taller and then 2 lines tall. Each name is on
+    /// its card's divider line and the inbox line ends the right of its first
+    /// content line, followed there only by the `Last`/`Tools` counters when
+    /// the card has no free line for them; a long directory or a warning
+    /// leaves the inbox line its room.
     #[spec("dashboard/lead-card/002")]
     #[test]
-    fn lead_card_002_the_inbox_line_ends_an_orchestrator_or_dispatcher_name_row() {
+    fn lead_card_002_the_inbox_line_ends_a_cards_directory_line() {
         const LINE: &str = "✉2 queued";
         let queued = session_with_inbox(SessionStatus::Idle, &two_queued());
         let [short_card, tall_card] = LEAD_DECK_HEIGHTS;
-        let leads = ["Orchestrator", "my-project · Dispatcher"];
-
-        let buffer = lead_card_grid(&queued, None, "api-svc", tall_card);
-        assert_eq!(
-            lead_name_row(&buffer, "coder").1.trim_end(),
-            "coder  ✉2 queued"
-        );
-        for left in leads {
-            assert_eq!(
-                lead_name_row(&buffer, left).1,
-                spread_row(left, LINE),
-                "a taller card"
-            );
-        }
 
         // The content line under the divider that carries `name`.
         let content = |buffer: &ratatui::buffer::Buffer, name: &str| {
             let drawn = buffer_to_string(buffer);
             let at = drawn
                 .lines()
-                .position(|line| line.contains(name))
+                .position(|line| card_divider_name(line) == Some(name))
                 .unwrap_or_else(|| panic!("no card {name:?}:\n{drawn}"));
             let line = drawn.lines().nth(at + 1).expect("a content line");
             line.trim_end().trim_matches('│').trim().to_string()
         };
+        // What follows the inbox line: nothing, or the counters in one of
+        // their forms. Returns whether the counters are there.
+        let counters_after = |row: &str| {
+            let (_, after) = row
+                .rsplit_once(LINE)
+                .unwrap_or_else(|| panic!("no inbox line: {row:?}"));
+            assert!(
+                after.is_empty()
+                    || (after.starts_with("  ")
+                        && (after.contains("Tools: ") || after.contains(" · "))),
+                "only the counters follow the inbox line: {row:?}"
+            );
+            !after.is_empty()
+        };
         let names = ["Orchestrator", "my-project", "coder"];
 
-        let buffer = lead_card_grid(&queued, None, "api-svc", short_card);
+        let buffer = lead_card_grid(&queued, None, "api-svc", tall_card);
         for name in names {
             let row = content(&buffer, name);
             assert!(
                 row.contains("api-svc") && row.ends_with(LINE),
-                "{name}: {row:?}"
+                "a taller card, {name}: {row:?}"
             );
+        }
+
+        let buffer = lead_card_grid(&queued, None, "api-svc", short_card);
+        for name in names {
+            let row = content(&buffer, name);
+            assert!(row.contains("api-svc"), "{name}: {row:?}");
+            assert!(counters_after(&row), "{name}: {row:?}");
         }
 
         let long = "a-very-long-working-directory-name-that-the-row-cannot-hold-whole";
@@ -53973,9 +53961,10 @@ mod tests {
         for name in names {
             let row = content(&buffer, name);
             assert!(
-                row.contains("a-very-long") && row.contains('…') && row.ends_with(LINE),
+                row.contains("a-very-long") && row.contains('…'),
                 "the directory is cut to leave the line its room: {row:?}"
             );
+            counters_after(&row);
         }
 
         let mut orphaned = queued.clone();
@@ -53983,11 +53972,10 @@ mod tests {
         let buffer = lead_card_grid(&orphaned, None, "api-svc", short_card);
         let row = content(&buffer, "Orchestrator");
         assert!(
-            row.contains("Orphaned — delegation unavailable")
-                && !row.contains("api-svc")
-                && row.ends_with(LINE),
+            row.contains("Orphaned — delegation unavailable") && !row.contains("api-svc"),
             "a card with a warning: {row:?}"
         );
+        counters_after(&row);
     }
 
     /// An OpenCode card carrying the daemon's agent notice `notice` (beside a
@@ -65072,7 +65060,7 @@ mod tests {
     }
 
     /// The names in `expected`, in the top-to-bottom order the frame draws
-    /// their cards. Each name is matched on a card name row, so a name that
+    /// their cards. Each name is matched on a card's divider line, so a name that
     /// is missing from the frame fails loudly rather than being skipped.
     fn order_drawn_names<'a>(rows: &[String], expected: &[&'a str]) -> Vec<&'a str> {
         let mut found: Vec<(usize, &str)> = expected
@@ -65080,9 +65068,7 @@ mod tests {
             .map(|name| {
                 let row = rows
                     .iter()
-                    .position(|row| {
-                        row.contains(&format!("│{name} ")) || row.contains(&format!("┃{name} "))
-                    })
+                    .position(|row| card_divider_name(row) == Some(*name))
                     .unwrap_or_else(|| {
                         panic!("`{name}` has no card in the frame:\n{}", rows.join("\n"))
                     });

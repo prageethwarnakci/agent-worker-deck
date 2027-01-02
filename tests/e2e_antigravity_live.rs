@@ -236,17 +236,29 @@ impl Agy {
     }
     fn card(&self, status: &str) {
         assert!(
-            self.deck
-                .wait_for_grid_predicate_within(BUDGET, |grid| grid.lines().any(|line| {
-                    let title = line.split(['┐', '┓']).next().unwrap_or(line);
-                    (title.starts_with('┌') || title.starts_with('┏'))
-                        && title.contains("Antigravity")
+            self.deck.wait_for_grid_predicate_within(BUDGET, |grid| {
+                let lines: Vec<&str> = grid.lines().collect();
+                // The status is on the card's divider line, the agent on
+                // the line under it.
+                lines.windows(2).any(|pair| {
+                    let title = pair[0]
+                        .split(['┐', '┓', '┤', '┩', '┪', '┫'])
+                        .next()
+                        .unwrap_or(pair[0]);
+                    title.starts_with(['┌', '┏', '├', '┡', '┢', '┣'])
                         && title.contains(status)
-                })),
+                        && card_content(pair[1]).is_some_and(|text| text.contains("Antigravity"))
+                })
+            }),
             "Antigravity card must show {status}: {}",
             self.evidence()
         );
     }
+}
+
+/// The text between a card's two sides, if `line` is a content line of one.
+fn card_content(line: &str) -> Option<&str> {
+    line.strip_prefix(['│', '┃'])?.split(['│', '┃']).next()
 }
 
 /// Scenario: Type a directive into real interactive Antigravity through the attached TUI asking it to create a uniquely named sentinel. Its Antigravity card shows the submitted prompt, a nonzero completed-tool count and final Idle status, and the sentinel contains the requested unique content.
@@ -273,8 +285,9 @@ fn antigravity_live_001_attached_real_agent_creates_a_sentinel_with_visible_stat
     assert!(
         agy.deck
             .wait_for_grid_predicate_within(Duration::from_secs(10), |grid| grid.lines().any(
-                |line| (line.starts_with("│Prmt:") || line.starts_with("┃Prmt:"))
-                    && line.contains("AGY-LIVE-91cf4a")
+                |line| card_content(line).is_some_and(|text| {
+                    text.starts_with(" Prmt:") && text.contains("AGY-LIVE-91cf4a")
+                })
             )),
         "Antigravity card must show the submitted prompt from its native hook: {}",
         agy.evidence()
@@ -284,11 +297,10 @@ fn antigravity_live_001_attached_real_agent_creates_a_sentinel_with_visible_stat
     assert!(
         agy.deck.wait_for_grid_predicate_within(BUDGET, |grid| {
             grid.lines().any(|line| {
-                if !line.starts_with(['└', '┗']) {
+                let Some(text) = card_content(line) else {
                     return false;
-                }
-                let bottom = line.split(['┘', '┛']).next().unwrap_or(line);
-                bottom.split_once("Tools: ").is_some_and(|(_, rest)| {
+                };
+                text.split_once("Tools: ").is_some_and(|(_, rest)| {
                     rest.chars()
                         .take_while(char::is_ascii_digit)
                         .collect::<String>()

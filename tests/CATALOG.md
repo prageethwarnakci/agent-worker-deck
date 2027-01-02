@@ -3868,10 +3868,10 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** ratatui title placement or styling (covered by `/001` and `/002`).
 - **Platform coverage:** mac+linux+windows.
 
-##### dashboard/card-stats/005 — A real interactive Haiku card keeps its height while opening its pane narrows the card and degrades the bottom-border counters.
+##### dashboard/card-stats/005 — A real interactive Haiku card keeps its height while opening its pane narrows the card and degrades the counters inside the card.
 - **Layer:** L2 PTY-attached (the real `dot-agent-deck` binary driven through the vt100 `TuiDeck` harness, with recording enabled for a `full-stream.cast`).
 - **Agent:** REAL interactive Claude Code on `claude-haiku-4-5-20251001`, with onboarding/project trust seeded and `--allowedTools Bash`; no `-p`. A second real client on the observer's daemon performs the ordinary Ctrl+N flow and types the prefix-only prompt after Claude's native editor becomes ready; the recorded client observes the live card and later attaches that same daemon pane on demand.
-- **Asserts:** the sentinel response and native Thinking/Working/Idle plus Bash hook prove the genuine spawn → agent → work path; at one fixed 68×16 recording size, the unattached card shows a nonzero, right-aligned full `Last: … Tools: …` label only in its bottom border, then attaching the real pane narrows the dashboard and selects the shorter `… · … tools` rung while preserving matching-weight intact bottom corners (`└`/`┘` or `┗`/`┛`), the tool count, the `Dir:`/`Prmt:`/`Bash` row offsets, and card height.
+- **Asserts:** the sentinel response and native Thinking/Working/Idle plus Bash hook prove the genuine spawn → agent → work path; at one fixed 68×16 recording size, the unattached card shows a nonzero, right-aligned full `Last: … Tools: …` label only on its last content line, then attaching the real pane narrows the dashboard and selects the shorter `… · … tools` rung while preserving matching-weight intact closing corners (`└`/`┘` or `┗`/`┛`), the tool count, the `Dir:`/`Prmt:`/`Bash` row offsets, and card height.
 - **Does not assert:** exact Claude prose beyond the discovered sentinel filename; exact elapsed-time text; multiple cards or density changes caused by terminal height.
 - **Platform coverage:** mac+linux.
 
@@ -3884,10 +3884,10 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a selected card, or which panes hold a seat or are dispatchers (`orchestration/card-names/*`, `dispatch/card-label/*`).
 - **Platform coverage:** all.
 
-##### dashboard/lead-card/002 — An orchestrator's and a dispatcher's inbox line ends the name row, and a compact card's ends its content line.
+##### dashboard/lead-card/002 — A card's inbox line ends its directory line, with only the counters after it (issue #104).
 - **Layer:** Fast (`src/ui.rs`, `render_card_grid` into a ratatui `TestBackend`).
 - **Agent:** none.
-- **Asserts:** on a tall deck the inbox line of an orchestrator's or dispatcher's card ends at the last inner column of the name row and a worker's follows its name; on a compact deck it ends every card's content line, after the directory or the orphaned warning, and a long directory is cut to leave it room.
+- **Asserts:** with each card's name on its divider line, on a tall deck the inbox line ends every card's first content line; on a compact deck it follows the directory or the orphaned warning there, with only the `Last`/`Tools` counters after it, and a long directory is cut to leave it room.
 - **Does not assert:** rows too narrow for the whole line, or which parts are cut first (`inbox/status/048`).
 - **Platform coverage:** all.
 

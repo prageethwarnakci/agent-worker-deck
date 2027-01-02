@@ -46,9 +46,14 @@ impl CardSnapshot {
         self.rows[0].chars().count().saturating_sub(2)
     }
 
-    fn bottom_label_is_right_aligned(&self, label: &str) -> bool {
-        self.bottom()
-            .ends_with(&format!("{label} {}", self.border.bottom_right))
+    fn counters_are_right_aligned(&self, label: &str) -> bool {
+        self.counters_row()
+            .ends_with(&format!("{label} {}", self.border.vertical))
+    }
+
+    /// The card's last content line, which holds the counters when it is free.
+    fn counters_row(&self) -> &str {
+        &self.rows[self.rows.len() - 2]
     }
 
     fn row_of(&self, needle: &str) -> usize {
@@ -186,26 +191,28 @@ fn first_card(grid: &str) -> CardSnapshot {
     try_first_card(grid).unwrap_or_else(|| panic!("grid has no complete card border:\n{grid}"))
 }
 
-fn tools_from_full_label(bottom: &str) -> usize {
-    bottom
-        .split_once("Tools: ")
+fn tools_from_full_label(row: &str) -> usize {
+    row.split_once("Tools: ")
         .and_then(|(_, rest)| {
             let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
             digits.parse().ok()
         })
-        .unwrap_or_else(|| panic!("bottom border has no full Tools counter: {bottom:?}"))
+        .unwrap_or_else(|| panic!("the card has no full Tools counter: {row:?}"))
 }
 
-fn assert_stats_are_border_only(card: &CardSnapshot, context: &str) {
-    let inner = card.inner().join("\n");
+fn assert_stats_are_on_the_counters_row_only(card: &CardSnapshot, context: &str) {
+    let other = card.rows[1..card.rows.len() - 2].join("\n");
+    let closing = card.bottom();
     assert!(
-        !inner.contains("Last:") && !inner.contains("Tools:"),
-        "{context} card must keep Last/Tools out of content rows:\n{}",
+        [other.as_str(), closing]
+            .iter()
+            .all(|text| !text.contains("Last:") && !text.contains("Tools:")),
+        "{context} card must keep Last/Tools on its last content line and its closing line plain:\n{}",
         card.rows.join("\n")
     );
 }
 
-/// Scenario: Launch a fixed laptop-proportioned dashboard plus a second real client on the same daemon, then use that client's Ctrl+N flow to run interactive Claude Haiku and discover a uniquely named sentinel with Bash. Hold the observer's full-width real-agent card, attach its live pane without resizing the recorded PTY, and return to the narrowed dashboard so the bottom-border counters visibly degrade while every content row and both corners remain intact.
+/// Scenario: Launch a fixed laptop-proportioned dashboard plus a second real client on the same daemon, then use that client's Ctrl+N flow to run interactive Claude Haiku and discover a uniquely named sentinel with Bash. Hold the observer's full-width real-agent card, attach its live pane without resizing the recorded PTY, and return to the narrowed dashboard so the counters on the card's last content line visibly degrade while its other rows and both closing corners remain intact.
 #[spec("dashboard/card-stats/005")]
 #[test]
 fn card_stats_005_real_agent_card_narrows_without_restructuring() {
@@ -305,8 +312,8 @@ fn card_stats_005_real_agent_card_narrows_without_restructuring() {
         "the live card must show the real Working badge and Bash tool line:\n{}",
         working_wide.rows.join("\n")
     );
-    tools_from_full_label(working_wide.bottom());
-    assert_stats_are_border_only(&working_wide, "working wide");
+    tools_from_full_label(working_wide.counters_row());
+    assert_stats_are_on_the_counters_row_only(&working_wide, "working wide");
     common::wait_until(Duration::from_secs(2), || false);
 
     assert!(
@@ -330,16 +337,16 @@ fn card_stats_005_real_agent_card_narrows_without_restructuring() {
     );
 
     let wide = first_card(&deck.snapshot_grid());
-    let tool_count = tools_from_full_label(wide.bottom());
+    let tool_count = tools_from_full_label(wide.counters_row());
     assert!(tool_count > 0, "wide card must retain the real tool count");
     // Successful extraction from the raw grid already requires matching-weight
     // bottom corners at the exact columns of this card's top corners.
     assert!(
-        wide.bottom_label_is_right_aligned(&format!(" Tools: {tool_count}")),
-        "the full stats label must be right-aligned against the wide card's bottom-right corner:\n{}",
+        wide.counters_are_right_aligned(&format!(" Tools: {tool_count}")),
+        "the full stats label must be right-aligned on the wide card's last content line:\n{}",
         wide.rows.join("\n")
     );
-    assert_stats_are_border_only(&wide, "idle wide");
+    assert_stats_are_on_the_counters_row_only(&wide, "idle wide");
     common::wait_until(Duration::from_secs(6), || false);
 
     drop(control);
@@ -359,9 +366,9 @@ fn card_stats_005_real_agent_card_narrows_without_restructuring() {
                     && ["Dir:", "Prmt:", "Bash"]
                         .iter()
                         .all(|field| card.rows.iter().any(|row| row.contains(field)));
-                let degraded = card.bottom().contains('·')
-                    && !card.bottom().contains("Last:")
-                    && !card.bottom().contains("Tools:");
+                let degraded = card.counters_row().contains('·')
+                    && !card.counters_row().contains("Last:")
+                    && !card.counters_row().contains("Tools:");
                 if complete && degraded {
                     narrowed_snapshot.replace(Some(card));
                     true
@@ -379,11 +386,11 @@ fn card_stats_005_real_agent_card_narrows_without_restructuring() {
     // The successful try_first_card extraction is itself the raw-grid corner
     // check: both matching-weight bottom corners had to align with the top span.
     assert!(
-        narrow.bottom_label_is_right_aligned(&format!(" · {tool_count} tools")),
+        narrow.counters_are_right_aligned(&format!(" · {tool_count} tools")),
         "narrow card must right-align the shorter stats rung and retain the same tool count:\n{}",
         narrow.rows.join("\n")
     );
-    assert_stats_are_border_only(&narrow, "narrow");
+    assert_stats_are_on_the_counters_row_only(&narrow, "narrow");
     assert!(
         narrow.inner_width() < wide.inner_width(),
         "opening the pane must narrow the same card without resizing the recording PTY\nWIDE ({} inner cols):\n{}\nNARROW ({} inner cols):\n{}",
